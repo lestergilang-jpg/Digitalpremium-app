@@ -2164,6 +2164,9 @@ export class PublicService {
         }
       } else {
         searchConditions.push({ buyer_whatsapp: cleanIdentifier });
+        // Shopee username tersimpan di buyer_name — tambahkan ke pencarian
+        searchConditions.push({ buyer_name: cleanIdentifier });
+        searchConditions.push({ buyer_name: { [Op.iLike]: `%${cleanIdentifier}%` } });
       }
 
       // Ambil daftar voucher yang lunas (PAID) atau sudah digunakan (USED)
