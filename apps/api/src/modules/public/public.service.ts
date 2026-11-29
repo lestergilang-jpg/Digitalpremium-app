@@ -2244,8 +2244,79 @@ export class PublicService {
         };
       });
 
+      // === Query 2: Order Shopee langsung (non-voucher) dari tabel transaction ===
+      const directOrders = await this.transactionRepository.findAll({
+        where: {
+          [Op.or]: [
+            { customer: cleanIdentifier },
+            { customer: { [Op.iLike]: `%${cleanIdentifier}%` } },
+          ],
+        },
+        include: [
+          {
+            model: TransactionItem,
+            as: 'items',
+            include: [
+              {
+                model: AccountUser,
+                as: 'user',
+                include: [
+                  {
+                    model: Account,
+                    as: 'account',
+                    include: [{ model: Email, as: 'email' }],
+                  },
+                  {
+                    model: AccountProfile,
+                    as: 'profile',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        order: [['created_at', 'DESC']],
+        transaction,
+      });
+
+      const directResults = directOrders.flatMap((trx: any) => {
+        const items = trx.items ?? [];
+        return items.map((item: any) => {
+          const user = item.user;
+          const isExpired = user && user.expired_at && new Date() > new Date(user.expired_at);
+          const accountData = (user && !isExpired) ? {
+            email: user.account?.email?.email,
+            password: user.account?.account_password,
+            profile_name: user.profile?.name,
+            expired_at: user.expired_at,
+            metadata: (() => {
+              try {
+                return user.profile?.metadata ? JSON.parse(user.profile.metadata) : {};
+              } catch (e) {
+                return {};
+              }
+            })(),
+          } : null;
+
+          return {
+            id: trx.id,
+            status: 'DIRECT',
+            payment_status: 'PAID',
+            buyer_name: trx.customer,
+            buyer_email: null,
+            buyer_whatsapp: trx.buyer_whatsapp ?? null,
+            created_at: trx.getDataValue('created_at'),
+            expired_at: user?.expired_at ?? null,
+            access_token: null,
+            product_variant: { name: item.name },
+            account: accountData,
+            is_expired: isExpired,
+          };
+        });
+      });
+
       await transaction.commit();
-      return results;
+      return [...results, ...directResults];
     } catch (error) {
       await transaction.rollback();
       throw error;
