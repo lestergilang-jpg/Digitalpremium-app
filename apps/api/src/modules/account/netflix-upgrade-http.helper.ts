@@ -4,7 +4,10 @@ const MOBILE_UA =
   'Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36';
 
 const DEFAULT_BUILD_ID = process.env.NETFLIX_WEB_APP_VERSION || 'vf7eddfd4';
+const HAWKINS_VERSION = process.env.NETFLIX_HAWKINS_VERSION || '6.1.1';
 const DEFAULT_PREMIUM_PLAN_ID = process.env.NETFLIX_PREMIUM_PLAN_ID || '3108';
+const MFA_FLOW_PQ_ID =
+  process.env.NETFLIX_PQ_MFA_FLOW || 'babf907e-fb1f-4064-985c-f0b4b3d1040b';
 
 const AUI_PATH_EVALUATOR_URL =
   'https://www.netflix.com/api/aui/pathEvaluator/web/%5E2.0.0?landingURL=%2Fchangeplan&landingOrigin=https%3A%2F%2Fwww.netflix.com&inapp=false&languages=id-ID&netflixClientPlatform=browser&method=call&callPath=%5B%22aui%22%2C%22moneyball%22%2C%22next%22%5D&falcor_server=0.1.0';
@@ -14,6 +17,7 @@ export interface NetflixUpgradeHttpResult {
   status:
     | 'SUCCESS'
     | 'ALREADY_PREMIUM'
+    | 'MFA_REQUIRED'
     | 'SESSION_EXPIRED'
     | 'RATE_LIMITED'
     | 'NOT_ELIGIBLE'
@@ -349,6 +353,84 @@ export async function upgradeNetflixToPremiumHttp(
     };
   }
 
+  // Step 1.5: POST /graphql GrowthGetNextNodeForMfaFlow (exact pre-check browser runs before continueAction)
+  log(`[UpgradeHttp] Step 1.5: POST /graphql GrowthGetNextNodeForMfaFlow (product_choice=${resolvedTargetPlanId})`);
+  try {
+    const mfaRes = await fetch('https://www.netflix.com/graphql', {
+      method: 'POST',
+      headers: {
+        Accept: '*/*',
+        'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+        'Content-Type': 'application/json',
+        Origin: 'https://www.netflix.com',
+        Referer: 'https://www.netflix.com/changeplan',
+        'User-Agent': MOBILE_UA,
+        'x-netflix.context.app-version': buildId,
+        'x-netflix.context.form-factor': 'phone',
+        'x-netflix.context.from-app': 'false',
+        'x-netflix.context.hawkins-version': HAWKINS_VERSION,
+        'x-netflix.context.is-android-stub-app': 'false',
+        'x-netflix.context.is-android-webview': 'false',
+        'x-netflix.context.is-consumption-only': 'false',
+        'x-netflix.context.is-inapp-browser': 'false',
+        'x-netflix.context.is-ios-webview': 'false',
+        'x-netflix.context.locales': 'id-id',
+        'x-netflix.context.operation-name': 'GrowthGetNextNodeForMfaFlow',
+        'x-netflix.context.ui-flavor': 'akira',
+        'x-netflix.request.attempt': '1',
+        'x-netflix.request.client.context': JSON.stringify({ appstate: 'foreground' }),
+        'x-netflix.request.id': crypto.randomUUID().replace(/-/g, ''),
+        'x-netflix.request.originating.url': 'https://www.netflix.com/changeplan',
+        'x-netflix.request.toplevel.uuid': crypto.randomUUID(),
+        Cookie: activeCookieHeader,
+      },
+      body: JSON.stringify({
+        operationName: 'GrowthGetNextNodeForMfaFlow',
+        variables: {
+          currentNode: 'CHANGE_PLAN_ACCOUNT',
+          growthActionName: 'CHANGE_PLAN',
+          sessionId: '',
+          extraContextMap: [
+            {
+              key: 'product_choice',
+              value: String(resolvedTargetPlanId),
+            },
+          ],
+        },
+        extensions: {
+          persistedQuery: {
+            id: MFA_FLOW_PQ_ID,
+            version: 102,
+          },
+        },
+      }),
+    });
+
+    const mfaSetCookies = extractSetCookies(mfaRes.headers);
+    if (mfaSetCookies.length > 0) {
+      activeCookieHeader = mergeCookieHeader(activeCookieHeader, mfaSetCookies);
+    }
+
+    const mfaText = await mfaRes.text();
+    let mfaJson: any = null;
+    try {
+      mfaJson = JSON.parse(mfaText);
+    } catch {}
+    const nextNode: string | undefined =
+      mfaJson?.data?.growthGetNextNodeForMfaFlow?.userJourneyNodeName;
+    log(`[UpgradeHttp] Step 1.5 MFA check: HTTP ${mfaRes.status}, nextNode=${nextNode || 'unknown'}`);
+
+    if (nextNode && nextNode !== 'CHANGE_PLAN_ACCOUNT') {
+      return {
+        ok: false,
+        status: 'MFA_REQUIRED',
+        message: `Netflix meminta verifikasi MFA/OTP email (${nextNode}) sebelum upgrade paket.`,
+      };
+    }
+  } catch (mfaErr: any) {
+    log(`[UpgradeHttp] Step 1.5 MFA check non-fatal error: ${mfaErr?.message || mfaErr}`);
+  }
+
   // Step 2: POST continueAction -> get changeSubscriptionQuoteId
   log(`[UpgradeHttp] Step 2: POST continueAction (productChoice=${resolvedTargetPlanId})`);
   const step2Body = new URLSearchParams({
@@ -461,6 +543,9 @@ export async function upgradeNetflixToPremiumHttp(
     `[UpgradeHttp] Step 2 OK: mode=${step2Result.mode}, flwssn=${step2Result.flwssn || '-'}, quoteId=${quoteId}, ${previousPlanName || '?'} -> ${targetPlanName || 'Premium'} (${targetPlanPrice || '-'}), isImmediateCharge=${isImmediateCharge}`,
   );
 
+  // Jeda singkat sebelum konfirmasi agar tidak terdeteksi terlalu cepat oleh anti-fraud Netflix
+  await new Promise((resolve) => setTimeout(resolve, 700));
+
   // Step 3: POST changePlanAction -> finalize upgrade
   log('[UpgradeHttp] Step 3: POST changePlanAction (konfirmasi upgrade Premium)');
   const step3Body = new URLSearchParams({
@@ -559,14 +644,18 @@ export async function upgradeNetflixToPremiumHttp(
   if (!isSuccess) {
     const errMsg = extractMoneyballError(step3Result);
     log(
-      `[UpgradeHttp] Step 3 NOT confirmed (mode=${finalMode}, flwssn=${step3Result.flwssn || '-'}, fields=${Object.keys(step3Result.fields || {}).join(',')}): ${step3Raw.slice(0, 600)}`,
+      `[UpgradeHttp] Step 3 NOT confirmed (mode=${finalMode}, flwssn=${step3Result.flwssn || '-'}, err=${errMsg || '-'}, fields=${Object.keys(step3Result.fields || {}).join(',')}): ${step3Raw.slice(0, 600)}`,
+    );
+    const isFraudOrMfa = Boolean(
+      errMsg && /fraud|mfa|challenge|verify|otp|blocked|risk|security/i.test(errMsg),
     );
     return {
       ok: false,
-      status: 'ERROR',
-      message:
-        errMsg ||
-        `Upgrade ke Premium ditolak/belum terkonfirmasi oleh Netflix (mode: ${finalMode || 'unknown'}).`,
+      status: isFraudOrMfa ? 'MFA_REQUIRED' : 'ERROR',
+      message: isFraudOrMfa
+        ? `Netflix memblokir / meminta verifikasi keamanan (${errMsg}) saat upgrade via HTTP.`
+        : errMsg ||
+          `Upgrade ke Premium ditolak/belum terkonfirmasi oleh Netflix (mode: ${finalMode || 'unknown'}).`,
     };
   }
 

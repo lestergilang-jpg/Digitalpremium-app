@@ -3446,7 +3446,10 @@ export class AccountService {
       };
     }
 
-    if (options?.auto_fallback_bot && res.status === 'SESSION_EXPIRED') {
+    if (
+      options?.auto_fallback_bot &&
+      (res.status === 'SESSION_EXPIRED' || res.status === 'MFA_REQUIRED')
+    ) {
       this.logger.warn(
         `[UpgradeHttp][${email}] ${res.message} — fallback otomatis ke Bot Upgrade Premium`,
         'AccountService',
@@ -3456,7 +3459,7 @@ export class AccountService {
         success: true,
         method: 'bot_fallback',
         status: 'FALLBACK_BOT',
-        message: `${res.message} Tugas Upgrade Premium otomatis dialihkan ke Bot.`,
+        message: `${res.message} Tugas Upgrade Premium otomatis dialihkan ke Bot (untuk verifikasi OTP/browser).`,
         email,
       };
     }
