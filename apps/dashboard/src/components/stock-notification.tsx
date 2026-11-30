@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, AlertCircle, PackageSearch, Wallet, CheckCircle2, Copy, Trash2 } from 'lucide-react'
 import { publicStatsServiceGenerator } from '@/dashboard/services/public-stats.service'
 import { AccountServiceGenerator } from '@/dashboard/services/account.service'
@@ -20,6 +20,7 @@ import { toast } from 'sonner'
 
 export function StockNotification() {
   const auth = useAuth()
+  const queryClient = useQueryClient()
   const publicStatsService = publicStatsServiceGenerator(API_URL, auth.tenant!.id)
   const accountService = AccountServiceGenerator(
     API_URL, 
@@ -47,12 +48,14 @@ export function StockNotification() {
   // 3. Mutation Konfirmasi Bayar
   const confirmTopupMutation = useMutation({
     mutationFn: (accountId: string) => accountService.confirmTopup(accountId),
-    onSuccess: () => {
-      toast.success('Konfirmasi pembayaran berhasil dikirim!')
+    onSuccess: (res) => {
+      toast.success(res?.message || 'Konfirmasi pembayaran berhasil dikirim!')
       refetchTopups()
+      queryClient.invalidateQueries({ queryKey: ['accounts'] })
     },
     onError: (error: any) => {
       toast.error(`Gagal konfirmasi: ${error.message}`)
+      refetchTopups()
     },
   })
 
@@ -127,7 +130,7 @@ export function StockNotification() {
                     <div className="flex-1 min-w-0">
                       <div className="flex justify-between items-start">
                         <p className="text-xs font-bold text-red-500 uppercase tracking-wider">
-                          Konfirmasi Pembayaran
+                          {topup.mode === 'http' ? 'Reload HTTP • Top Up' : 'Konfirmasi Pembayaran'}
                         </p>
                         <button 
                           onClick={() => cancelTopupMutation.mutate(topup.accountId)}

@@ -58,6 +58,7 @@ import {
   Wallet,
   Warehouse,
   X,
+  Zap,
   Ban,
 } from 'lucide-react'
 import { useState, useEffect } from 'react'
@@ -1125,6 +1126,25 @@ function RouteComponent() {
     },
   })
 
+  const prepareHttpReloadMutation = useMutation({
+    mutationFn: async (account: Account) => {
+      toast.loading(`Menyiapkan Reload via HTTP untuk ${account.email.email}...`, {
+        id: `http-reload-${account.id}`,
+      })
+      return accountService.prepareHttpReload(account.id)
+    },
+    onSuccess: (res, account) => {
+      toast.success(res.message, { id: `http-reload-${account.id}`, duration: 6000 })
+      queryClient.invalidateQueries({ queryKey: ['pendingTopups'] })
+    },
+    onError: (error: Error, account) => {
+      toast.error(`Reload via HTTP gagal: ${error.message}`, {
+        id: `http-reload-${account.id}`,
+        duration: 7000,
+      })
+    },
+  })
+
   const triggerUpgradeMutation = useMutation({
     mutationFn: (accountId: string) => {
       const targetBot = localStorage.getItem('local_target_bot') || undefined
@@ -1346,6 +1366,23 @@ function RouteComponent() {
       confirmText: 'Mulai Auto Reload',
       isConfirming: triggerReloadMutation.isPending,
       onConfirm: () => triggerReloadMutation.mutate(account.id),
+    })
+  }
+
+  const handleTriggerHttpReload = (account: Account) => {
+    showAlertDialog({
+      title: 'Reload Akun Netflix via HTTP?',
+      description: (
+        <>
+          Sistem akan menyiapkan halaman checkout Netflix langsung lewat HTTP (tanpa browser/bot) untuk akun{' '}
+          <span className="font-bold">{account.email.email}</span> ({account.product_variant.name}). Sebelum tombol{' '}
+          <span className="font-bold">Mulai Keanggotaan</span> dijalankan, notifikasi top-up akan muncul untuk billing{' '}
+          <span className="font-bold">{account.billing || 'DANA tersimpan'}</span>.
+        </>
+      ),
+      confirmText: 'Siapkan Reload HTTP',
+      isConfirming: prepareHttpReloadMutation.isPending,
+      onConfirm: () => prepareHttpReloadMutation.mutate(account),
     })
   }
 
@@ -1879,6 +1916,18 @@ function RouteComponent() {
                                     </span>
                                     {' '}
                                     Auto Reload
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    disabled={prepareHttpReloadMutation.isPending && prepareHttpReloadMutation.variables?.id === account.id}
+                                    onSelect={() => handleTriggerHttpReload(account)}
+                                  >
+                                    <span>
+                                      {prepareHttpReloadMutation.isPending && prepareHttpReloadMutation.variables?.id === account.id
+                                        ? <Loader2 className="animate-spin" />
+                                        : <Zap />}
+                                    </span>
+                                    {' '}
+                                    Reload via HTTP
                                   </DropdownMenuItem>
                                   <DropdownMenuItem
                                     onSelect={() => handleTriggerUpgrade(account)}

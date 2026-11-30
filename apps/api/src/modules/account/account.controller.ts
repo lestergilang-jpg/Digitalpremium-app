@@ -277,6 +277,16 @@ export class AccountController {
     return this.accountService.triggerReload(request.tenant_id!, id, body?.target_bot);
   }
 
+  @Post(':id/reload-http')
+  @RequirePermissions('account.edit')
+  prepareHttpReload(
+    @Param('id') id: string,
+    @Body() body: { plan_id?: string },
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.prepareHttpReload(request.tenant_id!, id, body?.plan_id);
+  }
+
   @Post(':id/upgrade')
   @RequirePermissions('account.edit')
   upgradeAccount(

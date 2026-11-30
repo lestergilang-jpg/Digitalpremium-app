@@ -361,6 +361,11 @@ export class PublicController {
     if (!accountId)
       throw new BadRequestException('account_id is required');
 
+    // Jika sedang ada sesi Reload via HTTP aktif, langsung eksekusi pembayaran via HTTP
+    if (this.accountService.hasActiveHttpReload(tenantId, accountId)) {
+      return this.accountService.confirmHttpReload(tenantId, accountId);
+    }
+
     // Emit event ke bot yang sedang menunggu konfirmasi top-up
     const eventName = `${accountId}:NETFLIX_TOPUP_CONFIRM`;
     this.socketGateway.sendEvent(eventName, { accountId, tenantId });
@@ -382,6 +387,11 @@ export class PublicController {
     const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
     if (!accountId)
       throw new BadRequestException('account_id is required');
+
+    // Jika sedang ada sesi Reload via HTTP aktif, batalkan sesi HTTP-nya
+    if (this.accountService.hasActiveHttpReload(tenantId, accountId)) {
+      return this.accountService.cancelHttpReload(tenantId, accountId);
+    }
 
     // Emit event pembatalan ke bot
     const eventName = `${accountId}:NETFLIX_TOPUP_CANCEL`;

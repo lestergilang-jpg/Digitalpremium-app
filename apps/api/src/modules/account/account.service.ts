@@ -69,11 +69,47 @@ import {
   resolveNetflixPlanName,
   submitSimpleSetupProfiles,
 } from './netflix-http.helper';
+import {
+  calculateReloadExpiryDate,
+  executeNetflixHttpReloadPayment,
+  HttpReloadPreparedState,
+  prepareNetflixHttpReload,
+  resolveReloadPlanIdFromVariant,
+} from './netflix-reload-http.helper';
 
 @Injectable()
 export class AccountService {
   // In-memory store for pending topup requests (auto-cleared after 15 min)
-  private pendingTopupStore: Map<string, { accountId: string; email: string; billing: string; taskId: string; tenantId: string; createdAt: Date }> = new Map();
+  private pendingTopupStore: Map<
+    string,
+    {
+      accountId: string;
+      email: string;
+      billing: string;
+      taskId: string;
+      tenantId: string;
+      createdAt: Date;
+      mode?: 'bot' | 'http';
+      planName?: string;
+      planPrice?: string;
+      maskedPayment?: string;
+    }
+  > = new Map();
+  // In-memory store for stateful 2-phase HTTP reload sessions (TTL 15 min)
+  private httpReloadSessions: Map<
+    string,
+    {
+      tenantId: string;
+      accountId: string;
+      email: string;
+      variantName: string;
+      billing: string;
+      prepared: HttpReloadPreparedState;
+      isConfirming: boolean;
+      createdAt: Date;
+    }
+  > = new Map();
+  private readonly HTTP_RELOAD_SESSION_TTL_MS = 15 * 60 * 1000;
   // In-memory cache for Netflix live details (anti-spam + fast reopen)
   private netflixDetailsCache: Map<string, { data: NetflixLiveDetailsResult; cachedAt: number }> = new Map();
   private readonly NETFLIX_DETAILS_CACHE_TTL_MS = 3 * 60 * 1000;
@@ -2766,6 +2802,221 @@ export class AccountService {
         appliedAt: new Date().toISOString(),
       };
     }
+  }
+
+  hasActiveHttpReload(tenantId: string, accountId: string): boolean {
+    const key = `${tenantId}:${accountId}`;
+    const sess = this.httpReloadSessions.get(key);
+    if (!sess) return false;
+    if (Date.now() - sess.createdAt.getTime() > this.HTTP_RELOAD_SESSION_TTL_MS) {
+      this.httpReloadSessions.delete(key);
+      this.pendingTopupStore.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  async prepareHttpReload(
+    tenantId: string,
+    accountId: string,
+    overridePlanId?: string,
+  ) {
+    // 1. Ambil data akun + email + varian + billing
+    const accountTx = await this.postgresProvider.transaction();
+    let email = '';
+    let billing = '';
+    let variantName = '';
+    try {
+      await this.postgresProvider.setSchema(tenantId, accountTx);
+      const account = await this.accountRepository.findByPk(accountId, {
+        include: [
+          { model: Email, as: 'email' },
+          { model: ProductVariant, as: 'product_variant' },
+        ],
+        transaction: accountTx,
+      });
+      if (!account) {
+        throw new NotFoundException('Account not found');
+      }
+      email = account.email?.email || '';
+      billing = account.billing || '';
+      variantName = account.product_variant?.name || '';
+      await accountTx.commit();
+    } catch (error) {
+      await accountTx.rollback();
+      throw error;
+    }
+
+    // 2. Ambil cookie sesi Netflix dari DB
+    const emailFileName = email.toLowerCase().replace(/[.@]/g, '_');
+    let sessionData: any = null;
+    const sessionTx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, sessionTx);
+      const session = await this.accountSessionRepository.findOne({
+        where: { platform: 'netflix', identifier: emailFileName },
+        transaction: sessionTx,
+      });
+      sessionData = session?.session_data || null;
+      await sessionTx.commit();
+    } catch (error: any) {
+      await sessionTx.rollback();
+      this.logger.error(`[HttpReload] Failed to get session: ${error.message}`, error.stack, 'AccountService');
+    }
+
+    const cookieHeader = buildNetflixWebCookieHeader(sessionData?.cookies || []);
+    if (!cookieHeader) {
+      throw new BadRequestException(
+        'Cookie sesi Netflix belum tersedia untuk akun ini. Silakan Import Cookies terlebih dahulu.',
+      );
+    }
+
+    const targetPlanId = resolveReloadPlanIdFromVariant(variantName, overridePlanId);
+    this.logger.log(
+      `[HttpReload] Preparing HTTP reload for ${email} (variant=${variantName}, targetPlanId=${targetPlanId}, billing=${billing})`,
+      'AccountService',
+    );
+
+    const prepRes = await prepareNetflixHttpReload(cookieHeader, targetPlanId, (msg) =>
+      this.logger.log(`[${email}] ${msg}`, 'AccountService'),
+    );
+
+    if (!prepRes.ok || !prepRes.prepared) {
+      throw new BadRequestException(prepRes.message);
+    }
+
+    const key = `${tenantId}:${accountId}`;
+    const now = new Date();
+    this.httpReloadSessions.set(key, {
+      tenantId,
+      accountId,
+      email,
+      variantName,
+      billing,
+      prepared: prepRes.prepared,
+      isConfirming: false,
+      createdAt: now,
+    });
+
+    // Daftarkan ke pendingTopupStore agar notifikasi merah + lonceng dashboard langsung muncul!
+    this.pendingTopupStore.set(key, {
+      accountId,
+      email,
+      billing: billing || prepRes.prepared.maskedPayment || 'DANA Tersimpan',
+      taskId: `http-reload-${Date.now()}`,
+      tenantId,
+      createdAt: now,
+      mode: 'http',
+      planName: prepRes.prepared.planName,
+      planPrice: prepRes.prepared.planPrice,
+      maskedPayment: prepRes.prepared.maskedPayment,
+    });
+
+    return {
+      status: 'AWAITING_TOPUP',
+      message: prepRes.message,
+      email,
+      billing: billing || prepRes.prepared.maskedPayment || 'DANA Tersimpan',
+      planId: prepRes.prepared.planId,
+      planName: prepRes.prepared.planName,
+      planPrice: prepRes.prepared.planPrice,
+      maskedPayment: prepRes.prepared.maskedPayment,
+      wasCancelledFirst: prepRes.prepared.wasCancelledFirst,
+    };
+  }
+
+  async confirmHttpReload(tenantId: string, accountId: string) {
+    const key = `${tenantId}:${accountId}`;
+    const sess = this.httpReloadSessions.get(key);
+    if (!sess) {
+      throw new NotFoundException(
+        'Sesi Reload via HTTP tidak ditemukan atau sudah kedaluwarsa (>15 menit). Silakan klik Reload via HTTP lagi.',
+      );
+    }
+
+    if (Date.now() - sess.createdAt.getTime() > this.HTTP_RELOAD_SESSION_TTL_MS) {
+      this.httpReloadSessions.delete(key);
+      this.pendingTopupStore.delete(key);
+      throw new BadRequestException(
+        'Sesi Reload via HTTP sudah kedaluwarsa (>15 menit). Silakan ulangi Reload via HTTP.',
+      );
+    }
+
+    if (sess.isConfirming) {
+      throw new BadRequestException('Pembayaran sedang diproses ke Netflix, mohon tunggu...');
+    }
+
+    sess.isConfirming = true;
+    try {
+      this.logger.log(
+        `[HttpReload] Executing payment confirmation for ${sess.email} (${sess.prepared.planName} ${sess.prepared.planPrice})`,
+        'AccountService',
+      );
+
+      const payRes = await executeNetflixHttpReloadPayment(sess.prepared, (msg) =>
+        this.logger.log(`[${sess.email}] ${msg}`, 'AccountService'),
+      );
+
+      if (!payRes.ok) {
+        // Jika ditolak karena saldo kurang / error, bersihkan sesi agar bisa prepare ulang bersih
+        this.httpReloadSessions.delete(key);
+        this.pendingTopupStore.delete(key);
+        throw new BadRequestException(payRes.message);
+      }
+
+      // Hitung subscription_expiry baru (aturan identik dengan bot2)
+      const newExpiry = calculateReloadExpiryDate(sess.variantName);
+
+      // Update status & subscription_expiry di DB
+      const updateTx = await this.postgresProvider.transaction();
+      try {
+        await this.postgresProvider.setSchema(tenantId, updateTx);
+        await this.accountRepository.update(
+          {
+            status: 'ready',
+            subscription_expiry: newExpiry,
+          },
+          { where: { id: accountId }, transaction: updateTx },
+        );
+        await updateTx.commit();
+      } catch (dbErr) {
+        await updateTx.rollback();
+        throw dbErr;
+      }
+
+      this.netflixDetailsCache.delete(key);
+      this.httpReloadSessions.delete(key);
+      this.pendingTopupStore.delete(key);
+
+      this.logger.log(
+        `[HttpReload] SUCCESS for ${sess.email}! orderId=${payRes.signupOrderId || '-'}, newExpiry=${newExpiry.toISOString()}`,
+        'AccountService',
+      );
+
+      return {
+        success: true,
+        mode: 'http',
+        message: payRes.message,
+        signupOrderId: payRes.signupOrderId,
+        planName: payRes.planName,
+        planPrice: payRes.planPrice,
+        newExpiry: newExpiry.toISOString(),
+      };
+    } catch (error) {
+      sess.isConfirming = false;
+      throw error;
+    }
+  }
+
+  cancelHttpReload(tenantId: string, accountId: string) {
+    const key = `${tenantId}:${accountId}`;
+    this.httpReloadSessions.delete(key);
+    this.pendingTopupStore.delete(key);
+    return {
+      success: true,
+      mode: 'http',
+      message: 'Reload via HTTP dibatalkan. Tidak ada pembayaran yang diproses.',
+    };
   }
 
   async syncCookiesFromBot(tenantId: string, email: string, botName: string, accountId: string) {

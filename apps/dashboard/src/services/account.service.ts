@@ -233,6 +233,29 @@ export interface NetflixLiveDetails {
   fetchedAt: string
 }
 
+export interface PendingTopupItem {
+  accountId: string
+  email: string
+  billing: string
+  taskId: string
+  mode?: 'bot' | 'http'
+  planName?: string
+  planPrice?: string
+  maskedPayment?: string
+}
+
+export interface PrepareHttpReloadResponse {
+  status: string
+  message: string
+  email: string
+  billing: string
+  planId: string
+  planName: string
+  planPrice: string
+  maskedPayment?: string
+  wasCancelledFirst?: boolean
+}
+
 export interface NetflixUpdateProfilesResponse {
   status: 'OK' | 'NO_SESSION' | 'SESSION_EXPIRED' | 'RATE_LIMITED' | 'COOLDOWN' | 'ERROR'
   message: string
@@ -824,7 +847,7 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
         throw new Error(errorData.message || 'Failed to trigger Login TV')
       }
     },
-    confirmTopup: async (accountId: string): Promise<void> => {
+    confirmTopup: async (accountId: string): Promise<{ message?: string; mode?: string; success?: boolean; signupOrderId?: string }> => {
       const response = await fetch(`${apiUrl}/public/reload/confirm-topup`, {
         method: 'POST',
         headers: {
@@ -834,12 +857,13 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
         },
         body: JSON.stringify({ account_id: accountId }),
       })
+      const data = await response.json().catch(() => ({})) as any
       if (!response.ok) {
-        const errorData = await response.json().catch(() => ({})) as any
-        throw new Error(errorData.message || 'Failed to confirm topup')
+        throw new Error(data.message || 'Failed to confirm topup')
       }
+      return data
     },
-    cancelTopup: async (accountId: string): Promise<void> => {
+    cancelTopup: async (accountId: string): Promise<{ message?: string }> => {
       const response = await fetch(`${apiUrl}/public/reload/cancel-topup`, {
         method: 'POST',
         headers: {
@@ -849,12 +873,13 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
         },
         body: JSON.stringify({ account_id: accountId }),
       })
+      const data = await response.json().catch(() => ({})) as any
       if (!response.ok) {
-        const errorData = await response.json().catch(() => ({})) as any
-        throw new Error(errorData.message || 'Failed to cancel topup')
+        throw new Error(data.message || 'Failed to cancel topup')
       }
+      return data
     },
-    getPendingTopups: async (): Promise<{ accountId: string, email: string, billing: string, taskId: string }[]> => {
+    getPendingTopups: async (): Promise<PendingTopupItem[]> => {
       const response = await generateApiFetch(
         apiUrl,
         accessToken,
@@ -865,6 +890,28 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
         return []
       }
       return await response.json()
+    },
+    prepareHttpReload: async (
+      accountId: string,
+      planId?: string,
+    ): Promise<PrepareHttpReloadResponse> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account/${accountId}/reload-http`,
+        undefined,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(planId ? { plan_id: planId } : {}),
+        },
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        throw new Error(data.message || 'Gagal menyiapkan Reload via HTTP')
+      }
+      return data
     },
     bulkAction: async (ids: string[], action: string, payload?: any): Promise<void> => {
       const response = await generateApiFetch(
