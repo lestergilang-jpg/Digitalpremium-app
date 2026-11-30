@@ -233,6 +233,18 @@ export interface NetflixLiveDetails {
   fetchedAt: string
 }
 
+export interface NetflixUpdateProfilesResponse {
+  status: 'OK' | 'NO_SESSION' | 'SESSION_EXPIRED' | 'RATE_LIMITED' | 'COOLDOWN' | 'ERROR'
+  message: string
+  actions?: {
+    renamed: string[]
+    deleted: string[]
+    added: string[]
+  }
+  profiles?: NetflixLiveProfile[]
+  appliedAt: string
+}
+
 export function AccountServiceGenerator(apiUrl: string, accessToken: string, tenantId: string) {
   const getAllAccount: GetAllServiceFn<Account, AccountFilter> = async (
     params,
@@ -982,6 +994,28 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
       const data = await parseApiResponse(response)
       if (!response.ok) {
         throw new Error(data.message || 'Gagal mengambil detail akun Netflix')
+      }
+      return data
+    },
+    updateNetflixProfiles: async (
+      accountId: string,
+      names: string[],
+    ): Promise<NetflixUpdateProfilesResponse> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account/${accountId}/netflix-profiles`,
+        undefined,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ names }),
+        },
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        throw new Error(data.message || 'Gagal mengubah profil Netflix')
       }
       return data
     },

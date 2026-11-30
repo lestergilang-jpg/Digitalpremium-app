@@ -32,6 +32,43 @@ const APP_VERSION = process.env.NETFLIX_WEB_APP_VERSION || 'vf7eddfd4';
 const HAWKINS_VERSION = process.env.NETFLIX_HAWKINS_VERSION || '6.1.1';
 const PROFILES_PQ_ID =
   process.env.NETFLIX_PROFILES_PQ_ID || '2d907549-08ae-495b-a2c8-6777d38e9e0f';
+const ADD_PROFILE_PQ_ID =
+  process.env.NETFLIX_ADD_PROFILE_PQ_ID || '489e9257-27cd-4ae1-84c3-e5a63d3bb86f';
+const DEFAULT_WEB_ESN =
+  process.env.NETFLIX_WEB_ESN || 'NFCDCH-02-NHRU5E5GFVAJXQ9FYX71002G4AWJPJ';
+const ALLOC_FALLBACK: Record<string, number> = {
+  '75536': 2,
+  '79085': 2,
+  '81388': 2,
+  '84488': 4,
+  '86515': 2,
+  '89676': 2,
+};
+const DEFAULT_AVATARS = ['icon25', 'icon26', 'icon27', 'icon28', 'icon29'];
+
+export interface SimpleSetupPageData {
+  ok: boolean;
+  expired?: boolean;
+  rateLimited?: boolean;
+  authURL?: string;
+  allocations?: Record<string, number>;
+  esn?: string;
+  guids: Record<string, string>;
+  currentNames: Record<string, string>;
+  newCookies: Record<string, string>;
+}
+
+export interface NetflixUpdateProfilesResult {
+  status: 'OK' | 'NO_SESSION' | 'SESSION_EXPIRED' | 'RATE_LIMITED' | 'COOLDOWN' | 'ERROR';
+  message: string;
+  actions?: {
+    renamed: string[];
+    deleted: string[];
+    added: string[];
+  };
+  profiles?: NetflixProfileSummary[];
+  appliedAt: string;
+}
 
 /**
  * Gabungkan SEMUA cookie domain netflix.com menjadi satu header Cookie:
@@ -301,4 +338,309 @@ export async function fetchNetflixSettingsDetail(
     isMembershipActive,
     detectedOwnerGuid,
   };
+}
+
+function decodeNetflixAuthUrl(raw: string): string {
+  return raw
+    .replace(/\\x3D/gi, '=')
+    .replace(/\\x2B/gi, '+')
+    .replace(/\\x2F/gi, '/')
+    .replace(/\\\//g, '/');
+}
+
+function mergeCookieHeader(baseCookieHeader: string, extra: Record<string, string>): string {
+  const map = new Map<string, string>();
+  for (const part of baseCookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      map.set(part.slice(0, idx).trim(), part.slice(idx + 1).trim());
+    }
+  }
+  for (const [k, v] of Object.entries(extra)) {
+    if (k && v !== undefined) {
+      map.set(k, v);
+    }
+  }
+  return Array.from(map.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
+/**
+ * Bagian 4 Langkah 1: GET /simplesetup/newprofiles
+ * Ambil authURL segar, abAllocations, GUID existing, nama saat ini, dan cookie baru (profilesNewSession).
+ */
+export async function fetchSimpleSetupPage(cookieHeader: string): Promise<SimpleSetupPageData> {
+  const response = await fetch('https://www.netflix.com/simplesetup/newprofiles', {
+    method: 'GET',
+    redirect: 'follow',
+    headers: {
+      'User-Agent': DEFAULT_UA,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+      Cookie: cookieHeader,
+    },
+    signal: AbortSignal.timeout(20000),
+  });
+
+  if (response.status === 429 || response.status === 403) {
+    return { ok: false, rateLimited: true, guids: {}, currentNames: {}, newCookies: {} };
+  }
+
+  const finalUrl = response.url || '';
+  const html = await response.text();
+
+  if (finalUrl.includes('/login') || finalUrl.includes('/id/login')) {
+    return { ok: false, expired: true, guids: {}, currentNames: {}, newCookies: {} };
+  }
+
+  const authMatch = html.match(/"authURL":"([^"]+)"/);
+  if (!authMatch) {
+    return { ok: false, expired: true, guids: {}, currentNames: {}, newCookies: {} };
+  }
+
+  const authURL = decodeNetflixAuthUrl(authMatch[1]);
+
+  let allocations = ALLOC_FALLBACK;
+  const allocMatch = html.match(/"abAllocations":(\{[^}]*\})/);
+  if (allocMatch) {
+    try {
+      allocations = JSON.parse(allocMatch[1]);
+    } catch {
+      // gunakan fallback
+    }
+  }
+
+  const esnMatch = html.match(/"esn"\s*:\s*"(NFCDCH-02-[A-Z0-9]+)"/);
+  const esn = esnMatch?.[1] || DEFAULT_WEB_ESN;
+
+  const guids: Record<string, string> = {};
+  const currentNames: Record<string, string> = {};
+
+  const guidKeys = ['ownerGuid', 'profile1Guid', 'profile2Guid', 'profile3Guid', 'profile4Guid'];
+  for (const key of guidKeys) {
+    const mm = html.match(new RegExp(`"${key}":\\{[^}]*"value":"([A-Z0-9]+)"`));
+    if (mm?.[1]) guids[key] = mm[1];
+  }
+
+  const nameKeys = ['ownerName', 'profile1Name', 'profile2Name', 'profile3Name', 'profile4Name'];
+  for (const key of nameKeys) {
+    const mm = html.match(new RegExp(`"${key}":\\{[^}]*"value":"([^"]*)"`));
+    if (mm?.[1] !== undefined) {
+      currentNames[key] = cleanNetflixJsonString(mm[1]) || '';
+    }
+  }
+
+  const newCookies: Record<string, string> = {};
+  const setCookies =
+    typeof response.headers.getSetCookie === 'function'
+      ? response.headers.getSetCookie()
+      : [];
+  for (const sc of setCookies) {
+    const pair = sc.split(';')[0]?.trim();
+    if (!pair) continue;
+    const eq = pair.indexOf('=');
+    if (eq > 0) {
+      const name = pair.slice(0, eq).trim();
+      const val = pair.slice(eq + 1).trim();
+      if (name) newCookies[name] = val;
+    }
+  }
+
+  return {
+    ok: true,
+    authURL,
+    allocations,
+    esn,
+    guids,
+    currentNames,
+    newCookies,
+  };
+}
+
+/**
+ * Bagian 4 Langkah 2: POST /api/aui/pathEvaluator/web/%5E2.0.0
+ * Bulk rename &/atau hapus profil (nama "" = hapus) dalam 1 request.
+ */
+export async function submitSimpleSetupProfiles(
+  cookieHeader: string,
+  setupData: SimpleSetupPageData,
+  slotNames: [string, string, string, string, string],
+): Promise<{ ok: boolean; unauthorized?: boolean; rateLimited?: boolean; rawPreview?: string }> {
+  const chPost = mergeCookieHeader(cookieHeader, setupData.newCookies);
+
+  const fields: Record<string, any> = {
+    ownerName: { value: slotNames[0] },
+    ownerGuid: { value: setupData.guids.ownerGuid || '' },
+    previousMode: '',
+  };
+
+  for (let i = 1; i <= 4; i++) {
+    const guidKey = `profile${i}Guid`;
+    const nameKey = `profile${i}Name`;
+    if (setupData.guids[guidKey]) {
+      fields[nameKey] = { value: slotNames[i] };
+      fields[guidKey] = { value: setupData.guids[guidKey] };
+    }
+  }
+
+  const param = {
+    flow: 'simplicityOnboarding',
+    mode: 'addprofiles',
+    action: 'nextAction',
+    fields,
+  };
+
+  const qs = new URLSearchParams({
+    landingURL: '/simplesetup/newprofiles',
+    landingOrigin: 'https://www.netflix.com',
+    inapp: 'false',
+    isConsumptionOnly: 'false',
+    logConsumptionOnly: 'false',
+    languages: 'id-ID',
+    netflixClientPlatform: 'browser',
+    supportCategory: 'innovation',
+    method: 'call',
+    callPath: JSON.stringify(['aui', 'moneyball', 'next']),
+    falcor_server: '0.1.0',
+  });
+
+  const url = `https://www.netflix.com/api/aui/pathEvaluator/web/%5E2.0.0?${qs.toString()}`;
+
+  const body = new URLSearchParams({
+    allocations: JSON.stringify(setupData.allocations || ALLOC_FALLBACK),
+    tracingId: APP_VERSION,
+    tracingGroupId: 'www.netflix.com',
+    authURL: setupData.authURL || '',
+    param: JSON.stringify(param),
+  });
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: '*/*',
+      'User-Agent': DEFAULT_UA,
+      Origin: 'https://www.netflix.com',
+      Referer: 'https://www.netflix.com/simplesetup/newprofiles',
+      'x-netflix.request.id': crypto.randomUUID().replace(/-/g, ''),
+      'x-netflix.request.client.context': '{"appstate":"foreground"}',
+      'x-netflix.clienttype': 'akira',
+      'x-netflix.uiversion': APP_VERSION,
+      'x-netflix.esn': setupData.esn || DEFAULT_WEB_ESN,
+      'x-netflix.esnprefix': 'NFCDCH-02-',
+      'x-netflix.nq.stack': 'prod',
+      'x-netflix.request.routing':
+        '{"path":"/nq/aui/endpoint/%5E1.0.0-web/pathEvaluator","control_tag":"auinqweb"}',
+      'x-netflix.request.attempt': '1',
+      'x-netflix.osname': 'Windows',
+      'x-netflix.browsername': 'Chrome',
+      'x-netflix.browserversion': '158',
+      'x-netflix.osversion': '10.0',
+      'x-netflix.osfullname': 'Windows 10',
+      Cookie: chPost,
+    },
+    body: body.toString(),
+    signal: AbortSignal.timeout(25000),
+  });
+
+  if (response.status === 429 || response.status === 403) {
+    return { ok: false, rateLimited: true };
+  }
+  if (response.status === 401) {
+    return { ok: false, unauthorized: true };
+  }
+
+  const out = await response.text();
+  if (out.includes('"code":"Unauthorized"')) {
+    return { ok: false, unauthorized: true, rawPreview: out.slice(0, 300) };
+  }
+
+  const ok =
+    out.includes('"mode":"kidsprofiles"') ||
+    out.includes('"mode":"secondarylanguages"');
+
+  return { ok, rawPreview: out.slice(0, 400) };
+}
+
+/**
+ * Bagian 5: Tambah profil baru via GraphQL AkiraAddProfileMutation
+ */
+export async function addNetflixProfile(
+  cookieHeader: string,
+  name: string,
+  slotIndex: number,
+): Promise<{ ok: boolean; rateLimited?: boolean; profiles?: NetflixProfileSummary[]; error?: string }> {
+  const avatarKey = DEFAULT_AVATARS[slotIndex] || 'icon29';
+  const body = {
+    operationName: 'AkiraAddProfileMutation',
+    variables: {
+      input: {
+        name,
+        avatarKey,
+        isKids: false,
+      },
+    },
+    extensions: {
+      persistedQuery: {
+        id: ADD_PROFILE_PQ_ID,
+        version: 102,
+      },
+    },
+  };
+
+  const response = await fetch('https://www.netflix.com/graphql', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: '*/*',
+      'User-Agent': DEFAULT_UA,
+      Origin: 'https://www.netflix.com',
+      Referer: 'https://www.netflix.com/ManageProfiles',
+      'x-netflix.context.app-version': APP_VERSION,
+      'x-netflix.context.hawkins-version': HAWKINS_VERSION,
+      'x-netflix.context.locales': 'id-id',
+      'x-netflix.context.operation-name': 'AkiraAddProfileMutation',
+      'x-netflix.context.ui-flavor': 'akira',
+      'x-netflix.request.attempt': '1',
+      'x-netflix.request.client.context': '{"appstate":"foreground"}',
+      'x-netflix.request.id': crypto.randomUUID().replace(/-/g, ''),
+      'x-netflix.request.toplevel.uuid': crypto.randomUUID(),
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (response.status === 429 || response.status === 403) {
+    return { ok: false, rateLimited: true, error: 'Rate limited by Netflix' };
+  }
+
+  const text = await response.text();
+  if (!response.ok) {
+    return { ok: false, error: `HTTP ${response.status}` };
+  }
+
+  try {
+    const json = JSON.parse(text);
+    if (json?.errors?.length) {
+      return { ok: false, error: json.errors[0]?.message || 'GraphQL error' };
+    }
+    const rawProfiles =
+      json?.data?.addProfile?.account?.profiles ||
+      json?.data?.account?.profiles;
+
+    const profiles: NetflixProfileSummary[] | undefined = Array.isArray(rawProfiles)
+      ? rawProfiles.map((p: any, idx: number) => ({
+          guid: String(p.guid || ''),
+          name: String(p.name || ''),
+          isPinLocked: Boolean(p.isPinLocked),
+          isOwner: Boolean(p.isAccountOwner ?? idx === 0),
+        }))
+      : undefined;
+
+    return { ok: true, profiles };
+  } catch {
+    return { ok: false, error: 'Invalid JSON response from Netflix' };
+  }
 }

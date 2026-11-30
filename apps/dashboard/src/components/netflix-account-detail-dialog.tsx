@@ -2,16 +2,22 @@ import type { NetflixLiveDetails } from '@/dashboard/services/account.service'
 import {
   AlertTriangle,
   Calendar,
+  Check,
   CheckCircle2,
   CreditCard,
   Loader2,
   Lock,
   MonitorPlay,
+  Pencil,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   Unlock,
   Users,
+  X,
 } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { PermissionGate } from '@/dashboard/components/permission-gate'
 import { Badge } from '@/dashboard/components/ui/badge'
 import { Button } from '@/dashboard/components/ui/button'
 import {
@@ -21,6 +27,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/dashboard/components/ui/dialog'
+import { Input } from '@/dashboard/components/ui/input'
 
 interface NetflixAccountDetailDialogProps {
   open: boolean
@@ -29,7 +36,22 @@ interface NetflixAccountDetailDialogProps {
   dbSubsEnd?: string
   data: NetflixLiveDetails | null
   isLoading: boolean
+  isSavingProfiles: boolean
   onRefresh: () => void
+  onSaveProfiles: (names: string[]) => Promise<boolean>
+}
+
+type FiveSlots = [string, string, string, string, string]
+
+function buildSlotsFromProfiles(data: NetflixLiveDetails | null): FiveSlots {
+  const list = data?.profiles || []
+  return [
+    list[0]?.name || '',
+    list[1]?.name || '',
+    list[2]?.name || '',
+    list[3]?.name || '',
+    list[4]?.name || '',
+  ]
 }
 
 export function NetflixAccountDetailDialog({
@@ -39,11 +61,61 @@ export function NetflixAccountDetailDialog({
   dbSubsEnd,
   data,
   isLoading,
+  isSavingProfiles,
   onRefresh,
+  onSaveProfiles,
 }: NetflixAccountDetailDialogProps) {
+  const [isEditingProfiles, setIsEditingProfiles] = useState(false)
+  const [draftNames, setDraftNames] = useState<FiveSlots>(['', '', '', '', ''])
+
+  const initialSlots = useMemo(() => buildSlotsFromProfiles(data), [data])
+
+  // Reset edit mode ketika modal ditutup atau pindah akun
+  useEffect(() => {
+    if (!open) {
+      setIsEditingProfiles(false)
+    }
+  }, [open, email])
+
+  const handleEnterEdit = () => {
+    setDraftNames(buildSlotsFromProfiles(data))
+    setIsEditingProfiles(true)
+  }
+
+  const handleSlotChange = (index: number, value: string) => {
+    setDraftNames((prev) => {
+      const next = [...prev] as FiveSlots
+      next[index] = value
+      return next
+    })
+  }
+
+  const slotStatuses = useMemo(() => {
+    return draftNames.map((raw, idx) => {
+      const curr = raw.trim()
+      const orig = (initialSlots[idx] || '').trim()
+      if (orig && !curr && idx > 0) return 'delete' as const
+      if (!orig && curr && idx > 0) return 'add' as const
+      if (orig && curr && orig !== curr) return 'rename' as const
+      return 'same' as const
+    })
+  }, [draftNames, initialSlots])
+
+  const hasChanges = slotStatuses.some(s => s !== 'same')
+  const deleteCount = slotStatuses.filter(s => s === 'delete').length
+  const ownerEmpty = draftNames[0].trim().length === 0
+
+  const handleApply = async () => {
+    if (ownerEmpty || !hasChanges || isSavingProfiles) return
+    const ok = await onSaveProfiles(draftNames.map(n => n.trim()))
+    if (ok) {
+      setIsEditingProfiles(false)
+    }
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <div className="flex items-center justify-between gap-2 pr-6">
             <div>
@@ -55,8 +127,11 @@ export function NetflixAccountDetailDialog({
             <Button
               variant="outline"
               size="sm"
-              disabled={isLoading}
-              onClick={onRefresh}
+              disabled={isLoading || isSavingProfiles}
+              onClick={() => {
+                setIsEditingProfiles(false)
+                onRefresh()
+              }}
               className="cursor-pointer"
             >
               <RefreshCw className={`size-3.5 mr-1.5 ${isLoading ? 'animate-spin' : ''}`} />
@@ -109,7 +184,9 @@ export function NetflixAccountDetailDialog({
                       </div>
 
                       {data.message && (
-                        <p className="text-xs text-amber-500">{data.message}</p>
+                        <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-400">
+                          {data.message}
+                        </div>
                       )}
 
                       {/* Grid Detail Paket & Billing */}
@@ -157,49 +234,212 @@ export function NetflixAccountDetailDialog({
                         </div>
                       </div>
 
-                      {/* Daftar Profil Real-Time */}
-                      {data.profiles && data.profiles.length > 0 && (
-                        <div className="space-y-2">
+                      {/* Bagian Profil Aktif / Mode Edit Profil */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                             <Users className="size-3.5" />
-                            Profil Aktif di Netflix (
-                            {data.profiles.length}
-                            )
+                            {isEditingProfiles
+                              ? 'Edit Profil Netflix (5 Slot)'
+                              : `Profil Aktif di Netflix (${data.profiles?.length || 0})`}
                           </div>
-                          <div className="rounded-md border divide-y">
-                            {data.profiles.map(prof => (
-                              <div
-                                key={prof.guid}
-                                className="flex items-center justify-between px-3 py-2 text-xs"
-                              >
-                                <div className="flex items-center gap-2">
-                                  <span className="font-medium">{prof.name}</span>
-                                  {prof.isOwner && (
-                                    <Badge variant="outline" className="text-[10px] py-0">
-                                      Owner
-                                    </Badge>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                  {prof.isPinLocked
-                                    ? (
-                                        <Badge variant="secondary" className="text-[10px] gap-1">
-                                          <Lock className="size-3" />
-                                          PIN Aktif
-                                        </Badge>
-                                      )
-                                    : (
-                                        <span className="text-muted-foreground flex items-center gap-1 text-[11px]">
-                                          <Unlock className="size-3" />
-                                          Tanpa PIN
+
+                          <PermissionGate permission="account.edit">
+                            {!isEditingProfiles
+                              ? (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={handleEnterEdit}
+                                    className="h-7 px-2.5 text-xs cursor-pointer"
+                                  >
+                                    <Pencil className="size-3 mr-1" />
+                                    Edit Profil
+                                  </Button>
+                                )
+                              : (
+                                  <div className="flex items-center gap-1.5">
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      disabled={isSavingProfiles}
+                                      onClick={() => setDraftNames(['A', 'B', 'C', 'D', 'E'])}
+                                      className="h-7 px-2 text-xs cursor-pointer"
+                                    >
+                                      <RotateCcw className="size-3 mr-1" />
+                                      Reset A–E
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      disabled={isSavingProfiles}
+                                      onClick={() => setIsEditingProfiles(false)}
+                                      className="h-7 px-2 text-xs cursor-pointer"
+                                    >
+                                      <X className="size-3 mr-1" />
+                                      Batal
+                                    </Button>
+                                  </div>
+                                )}
+                          </PermissionGate>
+                        </div>
+
+                        {!isEditingProfiles
+                          ? (
+                              data.profiles && data.profiles.length > 0
+                                ? (
+                                    <div className="rounded-md border divide-y">
+                                      {data.profiles.map(prof => (
+                                        <div
+                                          key={prof.guid}
+                                          className="flex items-center justify-between px-3 py-2 text-xs"
+                                        >
+                                          <div className="flex items-center gap-2">
+                                            <span className="font-medium">{prof.name}</span>
+                                            {prof.isOwner && (
+                                              <Badge variant="outline" className="text-[10px] py-0">
+                                                Owner
+                                              </Badge>
+                                            )}
+                                          </div>
+                                          <div className="flex items-center gap-1.5">
+                                            {prof.isPinLocked
+                                              ? (
+                                                  <Badge variant="secondary" className="text-[10px] gap-1">
+                                                    <Lock className="size-3" />
+                                                    PIN Aktif
+                                                  </Badge>
+                                                )
+                                              : (
+                                                  <span className="text-muted-foreground flex items-center gap-1 text-[11px]">
+                                                    <Unlock className="size-3" />
+                                                    Tanpa PIN
+                                                  </span>
+                                                )}
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )
+                                : (
+                                    <p className="text-xs text-muted-foreground border rounded-md p-3">
+                                      Daftar profil tidak tersedia.
+                                    </p>
+                                  )
+                            )
+                          : (
+                              <div className="rounded-md border p-3 space-y-3 bg-muted/20">
+                                <div className="space-y-2">
+                                  {draftNames.map((val, idx) => {
+                                    const status = slotStatuses[idx]
+                                    const isOwner = idx === 0
+                                    return (
+                                      <div key={idx} className="flex items-center gap-2">
+                                        <span className="w-24 shrink-0 text-xs text-muted-foreground">
+                                          {isOwner ? 'Slot 1 (Owner)' : `Slot ${idx + 1}`}
                                         </span>
-                                      )}
+                                        <Input
+                                          value={val}
+                                          disabled={isSavingProfiles}
+                                          onChange={e => handleSlotChange(idx, e.target.value)}
+                                          placeholder={
+                                            isOwner
+                                              ? 'Wajib diisi (Owner)'
+                                              : 'Kosongkan untuk hapus profil'
+                                          }
+                                          className={`h-8 text-xs ${
+                                            isOwner && ownerEmpty
+                                              ? 'border-destructive'
+                                              : status === 'delete'
+                                                ? 'border-destructive/60'
+                                                : ''
+                                          }`}
+                                        />
+                                        <div className="w-24 shrink-0 flex justify-end">
+                                          {isOwner && ownerEmpty && (
+                                            <Badge variant="destructive" className="text-[10px] py-0">
+                                              Wajib diisi
+                                            </Badge>
+                                          )}
+                                          {status === 'rename' && (
+                                            <Badge variant="secondary" className="text-[10px] py-0 text-sky-400">
+                                              Rename
+                                            </Badge>
+                                          )}
+                                          {status === 'delete' && (
+                                            <Badge variant="destructive" className="text-[10px] py-0">
+                                              Akan dihapus
+                                            </Badge>
+                                          )}
+                                          {status === 'add' && (
+                                            <Badge variant="secondary" className="text-[10px] py-0 text-emerald-400">
+                                              Tambah baru
+                                            </Badge>
+                                          )}
+                                        </div>
+                                      </div>
+                                    )
+                                  })}
+                                </div>
+
+                                <div className="rounded-md bg-muted/60 px-2.5 py-2 text-[11px] text-muted-foreground space-y-1">
+                                  <p>
+                                    • Mengosongkan kolom Slot 2–5 akan
+                                    {' '}
+                                    <strong className="text-foreground">menghapus</strong>
+                                    {' '}
+                                    profil tersebut di Netflix.
+                                  </p>
+                                  <p>
+                                    • Mengisi slot yang sebelumnya kosong akan
+                                    {' '}
+                                    <strong className="text-foreground">menambah</strong>
+                                    {' '}
+                                    profil baru otomatis.
+                                  </p>
+                                </div>
+
+                                <div className="flex items-center justify-end gap-2 pt-1">
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    disabled={isSavingProfiles}
+                                    onClick={() => setIsEditingProfiles(false)}
+                                    className="cursor-pointer"
+                                  >
+                                    Batal
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={deleteCount > 0 ? 'destructive' : 'default'}
+                                    disabled={isSavingProfiles || ownerEmpty || !hasChanges}
+                                    onClick={handleApply}
+                                    className="cursor-pointer"
+                                  >
+                                    {isSavingProfiles
+                                      ? (
+                                          <>
+                                            <Loader2 className="size-3.5 mr-1.5 animate-spin" />
+                                            Menerapkan...
+                                          </>
+                                        )
+                                      : (
+                                          <>
+                                            <Check className="size-3.5 mr-1.5" />
+                                            {deleteCount > 0
+                                              ? `Terapkan & Hapus ${deleteCount} Profil`
+                                              : 'Terapkan'}
+                                          </>
+                                        )}
+                                  </Button>
                                 </div>
                               </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
+                            )}
+                      </div>
 
                       <p className="text-[11px] text-muted-foreground text-right">
                         Dicek:

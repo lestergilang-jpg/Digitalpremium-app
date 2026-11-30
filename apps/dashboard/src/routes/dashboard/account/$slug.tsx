@@ -1171,11 +1171,55 @@ function RouteComponent() {
     },
   })
 
+  const updateNetflixProfilesMutation = useMutation({
+    mutationFn: async ({ accountId, names }: { accountId: string, names: string[] }) => {
+      return accountService.updateNetflixProfiles(accountId, names)
+    },
+    onError: (err: Error) => {
+      toast.error(err.message || 'Gagal menerapkan perubahan profil')
+    },
+  })
+
   const handleOpenNetflixDetail = (account: Account) => {
     setNetflixDetailAccount(account)
     setNetflixLiveDetail(null)
     setDialogNetflixDetailOpen(true)
     fetchNetflixDetailMutation.mutate({ accountId: account.id, refresh: false })
+  }
+
+  const handleSaveNetflixProfiles = async (names: string[]): Promise<boolean> => {
+    if (!netflixDetailAccount) return false
+    try {
+      const res = await updateNetflixProfilesMutation.mutateAsync({
+        accountId: netflixDetailAccount.id,
+        names,
+      })
+      if (res.status !== 'OK') {
+        toast.error(res.message)
+        return false
+      }
+      toast.success(res.message)
+      setNetflixLiveDetail((prev) => {
+        if (!prev) return prev
+        const oldPinByGuid = new Map(
+          (prev.profiles || []).map(p => [p.guid, p.isPinLocked]),
+        )
+        const nextProfiles = (res.profiles || []).map(p => ({
+          ...p,
+          isPinLocked: oldPinByGuid.get(p.guid) ?? p.isPinLocked,
+        }))
+        return {
+          ...prev,
+          profiles: nextProfiles,
+          source: 'live',
+          message: 'Perubahan sudah diterima Netflix. Server Netflix butuh ~1–2 menit sebelum tombol Refresh menampilkan nama terbaru.',
+          fetchedAt: res.appliedAt,
+        }
+      })
+      return true
+    } catch {
+      return false
+    }
   }
 
   const getNetflixTokenMutation = useMutation({
@@ -2747,6 +2791,7 @@ function RouteComponent() {
         }
         data={netflixLiveDetail}
         isLoading={fetchNetflixDetailMutation.isPending}
+        isSavingProfiles={updateNetflixProfilesMutation.isPending}
         onRefresh={() => {
           if (netflixDetailAccount) {
             fetchNetflixDetailMutation.mutate({
@@ -2755,6 +2800,7 @@ function RouteComponent() {
             })
           }
         }}
+        onSaveProfiles={handleSaveNetflixProfiles}
       />
     </>
   )

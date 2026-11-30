@@ -58,11 +58,16 @@ import { SubsEndNotifyMetadata } from './types/subs-end-notify-metadata.type';
 import { AppLoggerService } from '../logger/logger.service';
 import { SocketGateway } from '../socket/socket.gateway';
 import {
+  addNetflixProfile,
   buildNetflixWebCookieHeader,
   fetchNetflixProfilesSummary,
   fetchNetflixSettingsDetail,
+  fetchSimpleSetupPage,
   NetflixLiveDetailsResult,
+  NetflixProfileSummary,
+  NetflixUpdateProfilesResult,
   resolveNetflixPlanName,
+  submitSimpleSetupProfiles,
 } from './netflix-http.helper';
 
 @Injectable()
@@ -73,6 +78,8 @@ export class AccountService {
   private netflixDetailsCache: Map<string, { data: NetflixLiveDetailsResult; cachedAt: number }> = new Map();
   private readonly NETFLIX_DETAILS_CACHE_TTL_MS = 3 * 60 * 1000;
   private readonly NETFLIX_DETAILS_REFRESH_COOLDOWN_MS = 15 * 1000;
+  private netflixProfileMutateCooldown: Map<string, number> = new Map();
+  private readonly NETFLIX_PROFILE_MUTATE_COOLDOWN_MS = 30 * 1000;
 
   constructor(
     private readonly paginationProvider: PaginationProvider,
@@ -2532,6 +2539,231 @@ export class AccountService {
         email,
         dbSubscriptionExpiry,
         fetchedAt: new Date().toISOString(),
+      };
+    }
+  }
+
+  async updateNetflixProfiles(
+    tenantId: string,
+    accountId: string,
+    rawNames: string[],
+  ): Promise<NetflixUpdateProfilesResult> {
+    if (!Array.isArray(rawNames) || rawNames.length !== 5) {
+      throw new BadRequestException('Parameter names harus berupa array berisi 5 slot profil.');
+    }
+
+    const slotNames = rawNames.map((n) => (typeof n === 'string' ? n.trim() : '')) as [
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+
+    if (!slotNames[0]) {
+      throw new BadRequestException('Nama Profil 1 (Owner) tidak boleh kosong.');
+    }
+
+    const cooldownKey = `${tenantId}:${accountId}`;
+    const lastMutate = this.netflixProfileMutateCooldown.get(cooldownKey) || 0;
+    const elapsed = Date.now() - lastMutate;
+    if (elapsed < this.NETFLIX_PROFILE_MUTATE_COOLDOWN_MS) {
+      const waitSec = Math.ceil((this.NETFLIX_PROFILE_MUTATE_COOLDOWN_MS - elapsed) / 1000);
+      return {
+        status: 'COOLDOWN',
+        message: `Tunggu ${waitSec} detik sebelum mengubah profil akun ini lagi (proteksi anti-spam Netflix).`,
+        appliedAt: new Date().toISOString(),
+      };
+    }
+
+    const accountTx = await this.postgresProvider.transaction();
+    let email = '';
+    try {
+      await this.postgresProvider.setSchema(tenantId, accountTx);
+      const account = await this.accountRepository.findByPk(accountId, {
+        include: [{ model: Email, as: 'email' }],
+        transaction: accountTx,
+      });
+      if (!account) {
+        throw new NotFoundException('Account not found');
+      }
+      email = account.email?.email || '';
+      await accountTx.commit();
+    } catch (error) {
+      await accountTx.rollback();
+      throw error;
+    }
+
+    const emailFileName = email.toLowerCase().replace(/[.@]/g, '_');
+    let sessionData: any = null;
+    const sessionTx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, sessionTx);
+      const session = await this.accountSessionRepository.findOne({
+        where: { platform: 'netflix', identifier: emailFileName },
+        transaction: sessionTx,
+      });
+      sessionData = session?.session_data || null;
+      await sessionTx.commit();
+    } catch (error: any) {
+      await sessionTx.rollback();
+      this.logger.error(`[NetflixUpdateProfiles] Failed to get session: ${error.message}`, error.stack, 'AccountService');
+    }
+
+    const cookieHeader = buildNetflixWebCookieHeader(sessionData?.cookies || []);
+    if (!cookieHeader) {
+      return {
+        status: 'NO_SESSION',
+        message: 'Cookie sesi Netflix belum tersedia untuk akun ini.',
+        appliedAt: new Date().toISOString(),
+      };
+    }
+
+    try {
+      const setupData = await fetchSimpleSetupPage(cookieHeader);
+      if (setupData.rateLimited) {
+        return {
+          status: 'RATE_LIMITED',
+          message: 'Netflix membatasi request sementara (403/429). Tunggu beberapa menit.',
+          appliedAt: new Date().toISOString(),
+        };
+      }
+      if (!setupData.ok || setupData.expired) {
+        return {
+          status: 'SESSION_EXPIRED',
+          message: 'Cookie sesi Netflix sudah kedaluwarsa. Silakan perbarui cookie terlebih dahulu.',
+          appliedAt: new Date().toISOString(),
+        };
+      }
+
+      const renamed: string[] = [];
+      const deleted: string[] = [];
+      const added: string[] = [];
+
+      const guidKeys = ['ownerGuid', 'profile1Guid', 'profile2Guid', 'profile3Guid', 'profile4Guid'];
+      const nameKeys = ['ownerName', 'profile1Name', 'profile2Name', 'profile3Name', 'profile4Name'];
+
+      let needsSimpleSetupSubmit = false;
+      const slotsToAdd: Array<{ index: number; name: string }> = [];
+
+      for (let i = 0; i < 5; i++) {
+        const hasGuid = Boolean(setupData.guids[guidKeys[i]]);
+        const oldName = setupData.currentNames[nameKeys[i]] || '';
+        const newName = slotNames[i];
+
+        if (hasGuid) {
+          if (newName === '' && i > 0) {
+            needsSimpleSetupSubmit = true;
+            deleted.push(oldName || `Slot ${i + 1}`);
+          } else if (newName !== oldName) {
+            needsSimpleSetupSubmit = true;
+            renamed.push(`${oldName || `Slot ${i + 1}`} → ${newName}`);
+          }
+        } else if (newName !== '' && i > 0) {
+          slotsToAdd.push({ index: i, name: newName });
+        }
+      }
+
+      if (!needsSimpleSetupSubmit && slotsToAdd.length === 0) {
+        return {
+          status: 'OK',
+          message: 'Tidak ada perubahan nama profil yang perlu dikirim.',
+          actions: { renamed: [], deleted: [], added: [] },
+          appliedAt: new Date().toISOString(),
+        };
+      }
+
+      this.netflixProfileMutateCooldown.set(cooldownKey, Date.now());
+
+      if (needsSimpleSetupSubmit) {
+        const submitRes = await submitSimpleSetupProfiles(cookieHeader, setupData, slotNames);
+        if (submitRes.rateLimited) {
+          return {
+            status: 'RATE_LIMITED',
+            message: 'Netflix membatasi request saat submit perubahan profil (403/429).',
+            appliedAt: new Date().toISOString(),
+          };
+        }
+        if (submitRes.unauthorized) {
+          return {
+            status: 'SESSION_EXPIRED',
+            message: 'Netflix menolak sesi (Unauthorized). Cookie kemungkinan kedaluwarsa atau perlu perbarui NETFLIX_WEB_ESN.',
+            appliedAt: new Date().toISOString(),
+          };
+        }
+        if (!submitRes.ok) {
+          this.logger.warn(
+            `[NetflixUpdateProfiles] simpleSetup submit failed for ${email}: ${submitRes.rawPreview}`,
+            'AccountService',
+          );
+          return {
+            status: 'ERROR',
+            message: 'Perubahan profil tidak diterima oleh server Netflix. Coba cek ulang sesi cookie.',
+            appliedAt: new Date().toISOString(),
+          };
+        }
+      }
+
+      let latestProfiles: NetflixProfileSummary[] | undefined;
+      for (const item of slotsToAdd) {
+        const addRes = await addNetflixProfile(cookieHeader, item.name, item.index);
+        if (addRes.rateLimited) {
+          return {
+            status: 'RATE_LIMITED',
+            message: `Sebagian perubahan berhasil, tetapi penambahan profil "${item.name}" kena rate-limit Netflix.`,
+            actions: { renamed, deleted, added },
+            appliedAt: new Date().toISOString(),
+          };
+        }
+        if (!addRes.ok) {
+          this.logger.warn(
+            `[NetflixUpdateProfiles] Failed adding profile "${item.name}" for ${email}: ${addRes.error}`,
+            'AccountService',
+          );
+          return {
+            status: 'ERROR',
+            message: `Gagal menambah profil "${item.name}": ${addRes.error}`,
+            actions: { renamed, deleted, added },
+            appliedAt: new Date().toISOString(),
+          };
+        }
+        added.push(item.name);
+        if (addRes.profiles) latestProfiles = addRes.profiles;
+
+        if (slotsToAdd.length > 1) {
+          await new Promise((r) => setTimeout(r, 600));
+        }
+      }
+
+      this.netflixDetailsCache.delete(cooldownKey);
+
+      const optimisticProfiles: NetflixProfileSummary[] = slotNames
+        .map((name, idx) => ({
+          guid: setupData.guids[guidKeys[idx]] || `new-${idx}`,
+          name,
+          isPinLocked: false,
+          isOwner: idx === 0,
+        }))
+        .filter((p) => p.name !== '');
+
+      return {
+        status: 'OK',
+        message:
+          'Perubahan profil berhasil diterima Netflix! Sinkronisasi baca ulang di server Netflix membutuhkan ~1–2 menit.',
+        actions: { renamed, deleted, added },
+        profiles: latestProfiles || optimisticProfiles,
+        appliedAt: new Date().toISOString(),
+      };
+    } catch (err: any) {
+      this.logger.error(
+        `[NetflixUpdateProfiles] Error updating profiles for ${email}: ${err.message}`,
+        err.stack,
+        'AccountService',
+      );
+      return {
+        status: 'ERROR',
+        message: `Gagal menghubungi Netflix: ${err.message}`,
+        appliedAt: new Date().toISOString(),
       };
     }
   }

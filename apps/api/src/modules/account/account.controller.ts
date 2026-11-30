@@ -98,6 +98,20 @@ export class AccountController {
     );
   }
 
+  @Post(':id/netflix-profiles')
+  @RequirePermissions('account.edit')
+  updateNetflixProfiles(
+    @Param('id') id: string,
+    @Body('names') names: string[],
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.updateNetflixProfiles(
+      request.tenant_id!,
+      id,
+      names,
+    );
+  }
+
   @Post(':id/import-netflix-cookies')
   @RequirePermissions('account.view')
   importNetflixCookies(
