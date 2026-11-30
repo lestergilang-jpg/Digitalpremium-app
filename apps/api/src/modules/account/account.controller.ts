@@ -84,6 +84,20 @@ export class AccountController {
     return this.accountService.getNetflixToken(request.tenant_id!, id);
   }
 
+  @Get(':id/netflix-details')
+  @RequirePermissions('account.view')
+  getNetflixLiveDetails(
+    @Param('id') id: string,
+    @Query('refresh') refresh: string,
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.getNetflixLiveDetails(
+      request.tenant_id!,
+      id,
+      refresh === 'true',
+    );
+  }
+
   @Post(':id/import-netflix-cookies')
   @RequirePermissions('account.view')
   importNetflixCookies(

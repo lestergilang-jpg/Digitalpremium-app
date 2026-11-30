@@ -57,11 +57,22 @@ import { NetflixResetPasswordMetadata } from './types/netflix-reset-password-met
 import { SubsEndNotifyMetadata } from './types/subs-end-notify-metadata.type';
 import { AppLoggerService } from '../logger/logger.service';
 import { SocketGateway } from '../socket/socket.gateway';
+import {
+  buildNetflixWebCookieHeader,
+  fetchNetflixProfilesSummary,
+  fetchNetflixSettingsDetail,
+  NetflixLiveDetailsResult,
+  resolveNetflixPlanName,
+} from './netflix-http.helper';
 
 @Injectable()
 export class AccountService {
   // In-memory store for pending topup requests (auto-cleared after 15 min)
   private pendingTopupStore: Map<string, { accountId: string; email: string; billing: string; taskId: string; tenantId: string; createdAt: Date }> = new Map();
+  // In-memory cache for Netflix live details (anti-spam + fast reopen)
+  private netflixDetailsCache: Map<string, { data: NetflixLiveDetailsResult; cachedAt: number }> = new Map();
+  private readonly NETFLIX_DETAILS_CACHE_TTL_MS = 3 * 60 * 1000;
+  private readonly NETFLIX_DETAILS_REFRESH_COOLDOWN_MS = 15 * 1000;
 
   constructor(
     private readonly paginationProvider: PaginationProvider,
@@ -2349,10 +2360,179 @@ export class AccountService {
         this.logger.error(`Failed to save imported cookies to DB: ${err.message}`, err.stack, 'AccountServiceImportCookies');
       }
 
+      this.netflixDetailsCache.delete(`${tenantId}:${accountId}`);
       return { success: true, message: 'Cookies berhasil disimpan ke database' };
     } catch (error) {
       if (error instanceof NotFoundException) throw error;
       throw new Error(`Failed to import Netflix cookies: ${error.message}`);
+    }
+  }
+
+  async getNetflixLiveDetails(
+    tenantId: string,
+    accountId: string,
+    forceRefresh = false,
+  ): Promise<NetflixLiveDetailsResult> {
+    const cacheKey = `${tenantId}:${accountId}`;
+    const cached = this.netflixDetailsCache.get(cacheKey);
+    const now = Date.now();
+
+    if (cached) {
+      const age = now - cached.cachedAt;
+      if (!forceRefresh && age < this.NETFLIX_DETAILS_CACHE_TTL_MS) {
+        return { ...cached.data, source: 'cache' };
+      }
+      if (forceRefresh && age < this.NETFLIX_DETAILS_REFRESH_COOLDOWN_MS) {
+        const waitSec = Math.ceil((this.NETFLIX_DETAILS_REFRESH_COOLDOWN_MS - age) / 1000);
+        return {
+          ...cached.data,
+          source: 'cache',
+          message: `Tunggu ${waitSec} detik sebelum refresh ulang agar tidak kena rate-limit Netflix.`,
+        };
+      }
+    }
+
+    // 1. Ambil akun + email (read-only transaction, commit cepat)
+    const accountTx = await this.postgresProvider.transaction();
+    let email = '';
+    let dbSubscriptionExpiry: Date | null = null;
+    try {
+      await this.postgresProvider.setSchema(tenantId, accountTx);
+      const account = await this.accountRepository.findByPk(accountId, {
+        include: [{ model: Email, as: 'email' }],
+        transaction: accountTx,
+      });
+      if (!account) {
+        throw new NotFoundException('Account not found');
+      }
+      email = account.email?.email || '';
+      dbSubscriptionExpiry = account.subscription_expiry || null;
+      await accountTx.commit();
+    } catch (error) {
+      await accountTx.rollback();
+      throw error;
+    }
+
+    // 2. Ambil cookie sesi dari tabel account_session
+    const emailFileName = email.toLowerCase().replace(/[.@]/g, '_');
+    let sessionData: any = null;
+    const sessionTx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, sessionTx);
+      const session = await this.accountSessionRepository.findOne({
+        where: { platform: 'netflix', identifier: emailFileName },
+        transaction: sessionTx,
+      });
+      sessionData = session?.session_data || null;
+      await sessionTx.commit();
+    } catch (error: any) {
+      await sessionTx.rollback();
+      this.logger.error(`[NetflixLiveDetails] Failed to get session: ${error.message}`, error.stack, 'AccountService');
+    }
+
+    const cookieHeader = buildNetflixWebCookieHeader(sessionData?.cookies || []);
+    if (!cookieHeader) {
+      return {
+        status: 'NO_SESSION',
+        message: 'Cookie sesi Netflix belum tersimpan untuk akun ini. Silakan Import Cookies terlebih dahulu.',
+        email,
+        dbSubscriptionExpiry,
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+
+    try {
+      // 3. Langkah 1: Ambil daftar profil & GUID_OWNER via GraphQL
+      const profileRes = await fetchNetflixProfilesSummary(cookieHeader);
+      if (profileRes.rateLimited) {
+        return {
+          status: 'RATE_LIMITED',
+          message: 'Netflix membatasi request sementara (403/429). Tunggu beberapa menit sebelum mencoba lagi.',
+          email,
+          dbSubscriptionExpiry,
+          fetchedAt: new Date().toISOString(),
+        };
+      }
+      if (profileRes.expired) {
+        return {
+          status: 'SESSION_EXPIRED',
+          message: 'Cookie sesi Netflix sudah kedaluwarsa/logout. Silakan login ulang di bot atau import cookie baru.',
+          email,
+          dbSubscriptionExpiry,
+          fetchedAt: new Date().toISOString(),
+        };
+      }
+
+      // 4. Langkah 2: GET /settings/{GUID_OWNER} (fallback otomatis ke /youraccount jika GraphQL tidak mengembalikan GUID)
+      let settingsRes = await fetchNetflixSettingsDetail(cookieHeader, profileRes.ownerGuid);
+
+      if (!settingsRes.ok && !settingsRes.expired && !settingsRes.rateLimited && settingsRes.detectedOwnerGuid) {
+        settingsRes = await fetchNetflixSettingsDetail(cookieHeader, settingsRes.detectedOwnerGuid);
+      }
+
+      if (settingsRes.rateLimited) {
+        return {
+          status: 'RATE_LIMITED',
+          message: 'Netflix membatasi akses halaman settings (403/429). Tunggu beberapa menit.',
+          email,
+          dbSubscriptionExpiry,
+          fetchedAt: new Date().toISOString(),
+        };
+      }
+
+      if (settingsRes.expired) {
+        return {
+          status: 'SESSION_EXPIRED',
+          message: 'Cookie sesi Netflix sudah mati (diarahkan ke halaman login). Silakan perbarui cookie akun ini.',
+          email,
+          dbSubscriptionExpiry,
+          fetchedAt: new Date().toISOString(),
+        };
+      }
+
+      const result: NetflixLiveDetailsResult = {
+        status: settingsRes.ok ? 'OK' : 'ERROR',
+        message: settingsRes.ok
+          ? undefined
+          : 'Berhasil terhubung, namun detail paket tidak ditemukan di halaman settings (kemungkinan akun belum aktif/paused).',
+        email,
+        ownerGuid: profileRes.ownerGuid || settingsRes.detectedOwnerGuid || null,
+        planName:
+          settingsRes.localizedPlanName ||
+          resolveNetflixPlanName(
+            settingsRes.planId,
+            settingsRes.planPrice,
+            settingsRes.videoQuality,
+          ),
+        planId: settingsRes.planId,
+        planPrice: settingsRes.planPrice,
+        videoQuality: settingsRes.videoQuality,
+        nextBillingDate: settingsRes.nextBillingDate,
+        isMembershipActive: settingsRes.isMembershipActive,
+        profiles: profileRes.profiles,
+        dbSubscriptionExpiry,
+        source: 'live',
+        fetchedAt: new Date().toISOString(),
+      };
+
+      if (result.status === 'OK') {
+        this.netflixDetailsCache.set(cacheKey, { data: result, cachedAt: now });
+      }
+
+      return result;
+    } catch (err: any) {
+      this.logger.error(
+        `[NetflixLiveDetails] Error fetching details for ${email}: ${err.message}`,
+        err.stack,
+        'AccountService',
+      );
+      return {
+        status: 'ERROR',
+        message: `Gagal menghubungi Netflix: ${err.message}`,
+        email,
+        dbSubscriptionExpiry,
+        fetchedAt: new Date().toISOString(),
+      };
     }
   }
 

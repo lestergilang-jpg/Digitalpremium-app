@@ -209,6 +209,30 @@ export interface CountStatusAccount {
   accounts_reset_today: number
 }
 
+export interface NetflixLiveProfile {
+  guid: string
+  name: string
+  isPinLocked: boolean
+  isOwner: boolean
+}
+
+export interface NetflixLiveDetails {
+  status: 'OK' | 'NO_SESSION' | 'SESSION_EXPIRED' | 'RATE_LIMITED' | 'ERROR'
+  message?: string
+  email: string
+  ownerGuid?: string | null
+  planName?: string | null
+  planId?: string | null
+  planPrice?: string | null
+  videoQuality?: string | null
+  nextBillingDate?: string | null
+  isMembershipActive?: boolean
+  profiles?: NetflixLiveProfile[]
+  dbSubscriptionExpiry?: string | null
+  source?: 'live' | 'cache'
+  fetchedAt: string
+}
+
 export function AccountServiceGenerator(apiUrl: string, accessToken: string, tenantId: string) {
   const getAllAccount: GetAllServiceFn<Account, AccountFilter> = async (
     params,
@@ -942,6 +966,23 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
       )
       const data = await parseApiResponse(response)
       if (!response.ok) throw new Error(data.message || 'Gagal mengambil token')
+      return data
+    },
+    getNetflixLiveDetails: async (
+      accountId: string,
+      forceRefresh = false,
+    ): Promise<NetflixLiveDetails> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account/${accountId}/netflix-details`,
+        forceRefresh ? { refresh: 'true' } : undefined,
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        throw new Error(data.message || 'Gagal mengambil detail akun Netflix')
+      }
       return data
     },
     importNetflixCookies: async (accountId: string, cookies: any): Promise<{ success: boolean; message: string }> => {

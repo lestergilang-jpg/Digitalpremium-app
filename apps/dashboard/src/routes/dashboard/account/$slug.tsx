@@ -13,6 +13,7 @@ import type {
   CreateAccountProfilePayload,
   CreateAccountUserPayload,
   FreezeAccountPayload,
+  NetflixLiveDetails,
   UpdateAccountPayload,
   UpdateAccountProfilePayload,
   UpdateAccountUserPayload,
@@ -68,6 +69,7 @@ import { InsertUserModal } from '@/dashboard/components/insert-user-modal'
 import { AccountMoveHistoryModal } from '@/dashboard/components/account-move-history-modal'
 import { AccountStatus } from '@/dashboard/components/account-status'
 import { FinancialDetailDialog } from '@/dashboard/components/financial-detail-dialog'
+import { NetflixAccountDetailDialog } from '@/dashboard/components/netflix-account-detail-dialog'
 import { AccountEditForm } from '@/dashboard/components/forms/account-edit.form'
 import { AccountFreezeForm } from '@/dashboard/components/forms/account-freeze.form'
 import { AccountProfileForm } from '@/dashboard/components/forms/account-profile.form'
@@ -202,6 +204,9 @@ function RouteComponent() {
   const [dialogNetflixTokenOpen, setDialogNetflixTokenOpen] = useState<boolean>(false)
   const [netflixTokenData, setNetflixTokenData] = useState<{token: string, pcLink?: string, mobileLink?: string, tvLink?: string, generalLink?: string} | null>(null)
   const [netflixTokenCache, setNetflixTokenCache] = useState<Record<string, {token: string, pcLink?: string, mobileLink?: string, tvLink?: string, generalLink?: string}>>({})
+  const [dialogNetflixDetailOpen, setDialogNetflixDetailOpen] = useState<boolean>(false)
+  const [netflixDetailAccount, setNetflixDetailAccount] = useState<Account | null>(null)
+  const [netflixLiveDetail, setNetflixLiveDetail] = useState<NetflixLiveDetails | null>(null)
   const [dialogImportCookiesOpen, setDialogImportCookiesOpen] = useState<boolean>(false)
   const [importCookiesValue, setImportCookiesValue] = useState<string>('')
   const [dialogSyncCookiesOpen, setDialogSyncCookiesOpen] = useState<boolean>(false)
@@ -1154,6 +1159,25 @@ function RouteComponent() {
     },
   })
 
+  const fetchNetflixDetailMutation = useMutation({
+    mutationFn: async ({ accountId, refresh }: { accountId: string, refresh?: boolean }) => {
+      return accountService.getNetflixLiveDetails(accountId, refresh)
+    },
+    onSuccess: (data) => {
+      setNetflixLiveDetail(data)
+    },
+    onError: (err: Error) => {
+      toast.error(err.message || 'Gagal mengambil detail akun Netflix')
+    },
+  })
+
+  const handleOpenNetflixDetail = (account: Account) => {
+    setNetflixDetailAccount(account)
+    setNetflixLiveDetail(null)
+    setDialogNetflixDetailOpen(true)
+    fetchNetflixDetailMutation.mutate({ accountId: account.id, refresh: false })
+  }
+
   const getNetflixTokenMutation = useMutation({
     mutationFn: async (account: Account) => {
       toast.loading('Mengambil token Netflix dari Bot... mohon tunggu.', { id: `netflix-token-${account.id}` });
@@ -1987,17 +2011,30 @@ function RouteComponent() {
                             </div>
                           </PermissionGate>
                         </div>
-                        <Button
-                          variant="outline"
-                          onClick={() => handleProfileDetailClick(account)}
-                          className="w-full cursor-pointer"
-                        >
-                          <SquareUser className="size-4" />
-                          {' '}
-                          Profil
-                          {' '}
-                          {`( ${account.profile.length || 0} )`}
-                        </Button>
+                        <div className={isNetflixProduct ? 'grid grid-cols-2 gap-2' : ''}>
+                          <Button
+                            variant="outline"
+                            onClick={() => handleProfileDetailClick(account)}
+                            className="w-full cursor-pointer"
+                          >
+                            <SquareUser className="size-4" />
+                            {' '}
+                            Profil
+                            {' '}
+                            {`( ${account.profile.length || 0} )`}
+                          </Button>
+                          {isNetflixProduct && (
+                            <Button
+                              variant="outline"
+                              onClick={() => handleOpenNetflixDetail(account)}
+                              className="w-full cursor-pointer"
+                            >
+                              <Info className="size-4" />
+                              {' '}
+                              Detail Akun
+                            </Button>
+                          )}
+                        </div>
                         
                         <TvPinModal
                           isOpen={tvPinModalOpen && selectedAccount?.id === account.id}
@@ -2698,6 +2735,27 @@ function RouteComponent() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <NetflixAccountDetailDialog
+        open={dialogNetflixDetailOpen}
+        onOpenChange={setDialogNetflixDetailOpen}
+        email={netflixDetailAccount?.email.email}
+        dbSubsEnd={
+          netflixDetailAccount?.subscription_expiry
+            ? formatDateIdStandard(netflixDetailAccount.subscription_expiry, true)
+            : undefined
+        }
+        data={netflixLiveDetail}
+        isLoading={fetchNetflixDetailMutation.isPending}
+        onRefresh={() => {
+          if (netflixDetailAccount) {
+            fetchNetflixDetailMutation.mutate({
+              accountId: netflixDetailAccount.id,
+              refresh: true,
+            })
+          }
+        }}
+      />
     </>
   )
 }
