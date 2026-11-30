@@ -153,10 +153,13 @@ function extractNodeText(node: any): string | null {
   if (!node || typeof node !== 'object') return null;
   const val =
     node.text_plainContent?.value ||
+    node.text_richContent?.value ||
     node.plainContent?.value ||
     node.text_content?.value ||
     node.content?.value ||
     node.richContent?.value ||
+    node.heading_plainContent?.value ||
+    node.heading_content?.value ||
     node.text?.value;
   if (typeof val === 'string' && val.trim()) {
     // Strip simple HTML tags if richContent has markup
@@ -459,15 +462,40 @@ function inspectPollOrFinalResponse(res: {
   }
 
   for (const node of effectNodes) {
-    if (node?.__typename === 'CLCSShowSystemAlert') {
+    if (node?.__typename === 'CLCSShowSystemAlert' || node?.__typename === 'CLCSAlert') {
       const msg =
         node.showSystemAlert_message?.value ||
         node.alert?.message?.value ||
-        'Pembayaran gagal diproses oleh Netflix.';
+        node.message?.value ||
+        'Pembayaran gagal diproses oleh Netflix. Pastikan saldo mencukupi lalu coba lagi.';
       return {
         state: 'FAILED',
         status: 'PAYMENT_FAILED',
         message: String(msg),
+      };
+    }
+  }
+
+  // Cek jika Netflix mengembalikan effect lain saat gagal bayar (misal CLCSOpenWebView ke halaman update payment, CLCSRequestScreenUpdate, CLCSShowToast, dll)
+  for (const node of effectNodes) {
+    const anyMsg =
+      node?.showSystemAlert_message?.value ||
+      node?.alert?.message?.value ||
+      node?.toast_message?.value ||
+      node?.message?.value;
+    if (typeof anyMsg === 'string' && anyMsg.trim()) {
+      return {
+        state: 'FAILED',
+        status: 'PAYMENT_FAILED',
+        message: anyMsg.trim(),
+      };
+    }
+    if (node?.__typename === 'CLCSOpenWebView' || typeof node?.uri === 'string') {
+      return {
+        state: 'FAILED',
+        status: 'PAYMENT_FAILED',
+        message:
+          'Pembayaran ditolak Netflix (kemungkinan saldo belum mencukupi atau metode bayar perlu diperbarui). Isi saldo terlebih dahulu lalu coba lagi.',
       };
     }
   }
@@ -500,10 +528,14 @@ function inspectPollOrFinalResponse(res: {
     };
   }
 
+  const effectTypes = effectNodes
+    .map((n) => n?.__typename)
+    .filter(Boolean)
+    .join(', ');
   return {
     state: 'FAILED',
-    status: 'ERROR',
-    message: `Respon Netflix tidak dikenali (${update.__typename || 'unknown'}).`,
+    status: 'PAYMENT_FAILED',
+    message: `Pembayaran gagal diproses oleh Netflix (pastikan saldo mencukupi lalu coba lagi). [${effectTypes || update.__typename || 'effect'}]`,
   };
 }
 
@@ -654,7 +686,9 @@ export async function executeNetflixRetryPaymentHttp(
     };
   }
 
-  log(`[RetryPayHttp] Payment retry failed: ${outcome.status} | ${outcome.message}`);
+  log(
+    `[RetryPayHttp] Payment retry failed: ${outcome.status} | ${outcome.message} | raw=${currentRes.raw.slice(0, 500)}`,
+  );
   return {
     ok: false,
     status: outcome.status,
