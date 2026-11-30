@@ -335,9 +335,18 @@ export async function submitNetflixTvPinHttp(
     };
   }
 
-  const update = json?.data?.clcsScreenUpdate;
+  const update = json?.data?.result ?? json?.data?.clcsScreenUpdate;
   if (!update) {
-    log(`[LoginTvHttp] Empty clcsScreenUpdate: ${rawText.slice(0, 400)}`);
+    // If HTTP 200 with no GraphQL errors and explicit null result, Netflix dismissed the flow (success)
+    if (gqlRes.ok && json?.data && ('result' in json.data || 'clcsScreenUpdate' in json.data)) {
+      log(`[LoginTvHttp] Null screen update with HTTP ${gqlRes.status} and no errors -> treating as SUCCESS`);
+      return {
+        ok: true,
+        status: 'SUCCESS',
+        message: 'Login TV berhasil! Perangkat TV sudah terhubung ke akun Netflix.',
+      };
+    }
+    log(`[LoginTvHttp] Empty result/clcsScreenUpdate: ${rawText.slice(0, 400)}`);
     return {
       ok: false,
       status: 'ERROR',
@@ -345,7 +354,7 @@ export async function submitNetflixTvPinHttp(
     };
   }
 
-  const typename: string = update.__typename || '';
+  const typename: string = update.__typename || update.screenUpdateType || '';
 
   // Case A: CLCSScreenUpdateEffect (redirect / dismiss / alert)
   if (typename === 'CLCSScreenUpdateEffect') {
@@ -387,13 +396,15 @@ export async function submitNetflixTvPinHttp(
   const nodes: any[] = Array.isArray(update?.screen?.componentTree?.nodes)
     ? update.screen.componentTree.nodes
     : [];
-  const navMarker = update?.screen?.navigationMarker || '';
+  const navMarker = update?.screen?.navigationMarker || update?.screen?.loggingViewName || '';
   const errorMsg = findErrorMessageInNodes(nodes);
   const hasPinField = nodes.some(
     (n) =>
+      n?.__typename === 'CLCSInputPinCode' ||
+      n?.__typename === 'CLCSPinEntry' ||
       n?.key === 'field-rendezvousCode' ||
       n?.field?.id === 'rendezvousCode' ||
-      n?.__typename === 'CLCSPinEntry',
+      n?.inputPinCode_field?.id === 'rendezvousCode',
   );
 
   log(
