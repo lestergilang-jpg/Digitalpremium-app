@@ -214,6 +214,7 @@ export interface NetflixLiveProfile {
   name: string
   isPinLocked: boolean
   isOwner: boolean
+  pin?: string | null
 }
 
 export interface NetflixLiveDetails {
@@ -277,6 +278,15 @@ export interface NetflixUpdateProfilesResponse {
   }
   profiles?: NetflixLiveProfile[]
   appliedAt: string
+}
+
+export interface NetflixUpdateProfilePinResponse {
+  status: 'OK' | 'ERROR'
+  message: string
+  profileGuid: string
+  isPinLocked: boolean
+  pin?: string | null
+  mfaMethod?: 'passport_reused' | 'password' | 'otp_email'
 }
 
 export function AccountServiceGenerator(apiUrl: string, accessToken: string, tenantId: string) {
@@ -1160,6 +1170,30 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
       const data = await parseApiResponse(response)
       if (!response.ok) {
         throw new Error(data.message || 'Gagal mengubah profil Netflix')
+      }
+      return data
+    },
+    updateNetflixProfilePin: async (
+      accountId: string,
+      profileGuid: string,
+      pin: string,
+    ): Promise<NetflixUpdateProfilePinResponse> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account/${accountId}/netflix-profile-pin`,
+        undefined,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ profileGuid, pin }),
+        },
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        const msg = Array.isArray(data.message) ? data.message[0] : data.message
+        throw new Error(msg || 'Gagal mengubah PIN profil Netflix')
       }
       return data
     },

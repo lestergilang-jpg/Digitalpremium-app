@@ -112,6 +112,20 @@ export class AccountController {
     );
   }
 
+  @Post(':id/netflix-profile-pin')
+  @RequirePermissions('account.edit')
+  updateNetflixProfilePin(
+    @Param('id') id: string,
+    @Body() body: { profileGuid: string; pin: string; requirePinToCreateProfiles?: boolean },
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.updateNetflixProfilePin(
+      request.tenant_id!,
+      id,
+      body,
+    );
+  }
+
   @Post(':id/import-netflix-cookies')
   @RequirePermissions('account.view')
   importNetflixCookies(

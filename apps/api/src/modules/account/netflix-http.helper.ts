@@ -5,6 +5,7 @@ export interface NetflixProfileSummary {
   name: string;
   isPinLocked: boolean;
   isOwner: boolean;
+  pin?: string | null;
 }
 
 export interface NetflixLiveDetailsResult {
@@ -34,6 +35,8 @@ const PROFILES_PQ_ID =
   process.env.NETFLIX_PROFILES_PQ_ID || '2d907549-08ae-495b-a2c8-6777d38e9e0f';
 const ADD_PROFILE_PQ_ID =
   process.env.NETFLIX_ADD_PROFILE_PQ_ID || '489e9257-27cd-4ae1-84c3-e5a63d3bb86f';
+const LOCK_TEMPLATE_PQ_ID =
+  process.env.NETFLIX_PQ_LOCK_TEMPLATE || 'd821963d-5bb5-43c7-a2d1-2cf7eab9f44e';
 const DEFAULT_WEB_ESN =
   process.env.NETFLIX_WEB_ESN || 'NFCDCH-02-NHRU5E5GFVAJXQ9FYX71002G4AWJPJ';
 const ALLOC_FALLBACK: Record<string, number> = {
@@ -246,6 +249,70 @@ export async function fetchNetflixProfilesSummary(
   } catch {
     return { ok: false, profiles: [], ownerGuid: null };
   }
+}
+
+/**
+ * Ambil angka PIN (lockPin) real-time untuk semua profil via ProfileLockTemplate (non-fatal).
+ * Mengembalikan map guid -> 4-digit PIN (atau null jika tanpa PIN).
+ */
+export async function fetchNetflixProfilePins(
+  cookieHeader: string,
+  ownerGuid?: string | null,
+): Promise<Map<string, string | null>> {
+  const pinMap = new Map<string, string | null>();
+  try {
+    const referer = ownerGuid
+      ? `https://www.netflix.com/settings/lock/${ownerGuid}`
+      : 'https://www.netflix.com/settings';
+    const response = await fetch('https://www.netflix.com/graphql', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: '*/*',
+        'User-Agent': DEFAULT_UA,
+        Origin: 'https://www.netflix.com',
+        Referer: referer,
+        'x-netflix.context.app-version': APP_VERSION,
+        'x-netflix.context.hawkins-version': HAWKINS_VERSION,
+        'x-netflix.context.locales': 'id-id',
+        'x-netflix.context.operation-name': 'ProfileLockTemplate',
+        'x-netflix.context.ui-flavor': 'akira',
+        'x-netflix.request.attempt': '1',
+        'x-netflix.request.client.context': '{"appstate":"foreground"}',
+        'x-netflix.request.id': crypto.randomUUID().replace(/-/g, ''),
+        'x-netflix.request.originating.url': referer,
+        'x-netflix.request.toplevel.uuid': crypto.randomUUID(),
+        Cookie: cookieHeader,
+      },
+      body: JSON.stringify({
+        operationName: 'ProfileLockTemplate',
+        variables: {},
+        extensions: {
+          persistedQuery: {
+            id: LOCK_TEMPLATE_PQ_ID,
+            version: 102,
+          },
+        },
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+
+    if (!response.ok) return pinMap;
+    const json = await response.json();
+    const list: any[] = json?.data?.growthAccount?.profiles || [];
+    for (const p of list) {
+      if (p?.guid) {
+        pinMap.set(String(p.guid), p.lockPin ? String(p.lockPin) : null);
+      }
+    }
+    const curr = json?.data?.currentProfile;
+    if (curr?.guid && !pinMap.has(String(curr.guid))) {
+      pinMap.set(String(curr.guid), curr.lockPin ? String(curr.lockPin) : null);
+    }
+  } catch {
+    // Non-fatal: jangan gagalkan Detail Akun jika ProfileLockTemplate gagal
+  }
+  return pinMap;
 }
 
 /**

@@ -37,8 +37,10 @@ interface NetflixAccountDetailDialogProps {
   data: NetflixLiveDetails | null
   isLoading: boolean
   isSavingProfiles: boolean
+  savingPinGuid?: string | null
   onRefresh: () => void
   onSaveProfiles: (names: string[]) => Promise<boolean>
+  onSaveProfilePin?: (profileGuid: string, pin: string) => Promise<boolean>
 }
 
 type FiveSlots = [string, string, string, string, string]
@@ -62,11 +64,17 @@ export function NetflixAccountDetailDialog({
   data,
   isLoading,
   isSavingProfiles,
+  savingPinGuid = null,
   onRefresh,
   onSaveProfiles,
+  onSaveProfilePin,
 }: NetflixAccountDetailDialogProps) {
   const [isEditingProfiles, setIsEditingProfiles] = useState(false)
   const [draftNames, setDraftNames] = useState<FiveSlots>(['', '', '', '', ''])
+  const [editingPinGuid, setEditingPinGuid] = useState<string | null>(null)
+  const [draftPin, setDraftPin] = useState('')
+
+  const isSavingAnyPin = Boolean(savingPinGuid)
 
   const initialSlots = useMemo(() => buildSlotsFromProfiles(data), [data])
 
@@ -74,12 +82,39 @@ export function NetflixAccountDetailDialog({
   useEffect(() => {
     if (!open) {
       setIsEditingProfiles(false)
+      setEditingPinGuid(null)
+      setDraftPin('')
     }
   }, [open, email])
 
   const handleEnterEdit = () => {
+    setEditingPinGuid(null)
+    setDraftPin('')
     setDraftNames(buildSlotsFromProfiles(data))
     setIsEditingProfiles(true)
+  }
+
+  const handleTogglePinEditor = (guid: string) => {
+    if (isSavingAnyPin) return
+    if (editingPinGuid === guid) {
+      setEditingPinGuid(null)
+      setDraftPin('')
+      return
+    }
+    setEditingPinGuid(guid)
+    setDraftPin('')
+  }
+
+  const handleSubmitPin = async (guid: string, currentlyLocked: boolean) => {
+    if (!onSaveProfilePin || isSavingAnyPin) return
+    const clean = draftPin.replace(/\D/g, '').slice(0, 4)
+    if (clean.length > 0 && clean.length < 4) return
+    if (clean.length === 0 && !currentlyLocked) return
+    const ok = await onSaveProfilePin(guid, clean)
+    if (ok) {
+      setEditingPinGuid(null)
+      setDraftPin('')
+    }
   }
 
   const handleSlotChange = (index: number, value: string) => {
@@ -127,9 +162,11 @@ export function NetflixAccountDetailDialog({
             <Button
               variant="outline"
               size="sm"
-              disabled={isLoading || isSavingProfiles}
+              disabled={isLoading || isSavingProfiles || isSavingAnyPin}
               onClick={() => {
                 setIsEditingProfiles(false)
+                setEditingPinGuid(null)
+                setDraftPin('')
                 onRefresh()
               }}
               className="cursor-pointer"
@@ -291,36 +328,157 @@ export function NetflixAccountDetailDialog({
                               data.profiles && data.profiles.length > 0
                                 ? (
                                     <div className="rounded-md border divide-y">
-                                      {data.profiles.map(prof => (
-                                        <div
-                                          key={prof.guid}
-                                          className="flex items-center justify-between px-3 py-2 text-xs"
-                                        >
-                                          <div className="flex items-center gap-2">
-                                            <span className="font-medium">{prof.name}</span>
-                                            {prof.isOwner && (
-                                              <Badge variant="outline" className="text-[10px] py-0">
-                                                Owner
-                                              </Badge>
-                                            )}
-                                          </div>
-                                          <div className="flex items-center gap-1.5">
-                                            {prof.isPinLocked
-                                              ? (
-                                                  <Badge variant="secondary" className="text-[10px] gap-1">
-                                                    <Lock className="size-3" />
-                                                    PIN Aktif
-                                                  </Badge>
-                                                )
-                                              : (
-                                                  <span className="text-muted-foreground flex items-center gap-1 text-[11px]">
-                                                    <Unlock className="size-3" />
-                                                    Tanpa PIN
+                                      {data.profiles.map((prof) => {
+                                        const isEditingThisPin = editingPinGuid === prof.guid
+                                        const isSavingThisPin = savingPinGuid === prof.guid
+                                        const isDeletingPin = draftPin.length === 0 && prof.isPinLocked
+                                        const canSubmitPin =
+                                          !isSavingAnyPin &&
+                                          (draftPin.length === 4 || isDeletingPin)
+
+                                        const staticPinBadge = prof.isPinLocked
+                                          ? (
+                                              <Badge variant="secondary" className="text-[10px] gap-1">
+                                                <Lock className="size-3" />
+                                                <span>PIN Aktif</span>
+                                                {prof.pin && (
+                                                  <span className="font-mono font-semibold text-foreground">
+                                                    {prof.pin}
                                                   </span>
                                                 )}
+                                              </Badge>
+                                            )
+                                          : (
+                                              <span className="text-muted-foreground flex items-center gap-1 text-[11px]">
+                                                <Unlock className="size-3" />
+                                                Tanpa PIN
+                                              </span>
+                                            )
+
+                                        return (
+                                          <div key={prof.guid} className="px-3 py-2 text-xs space-y-2">
+                                            <div className="flex items-center justify-between gap-2">
+                                              <div className="flex items-center gap-2">
+                                                <span className="font-medium">{prof.name}</span>
+                                                {prof.isOwner && (
+                                                  <Badge variant="outline" className="text-[10px] py-0">
+                                                    Owner
+                                                  </Badge>
+                                                )}
+                                              </div>
+                                              <div className="flex items-center gap-1.5">
+                                                {onSaveProfilePin
+                                                  ? (
+                                                      <PermissionGate
+                                                        permission="account.edit"
+                                                        fallback={staticPinBadge}
+                                                      >
+                                                        <button
+                                                          type="button"
+                                                          disabled={isSavingAnyPin}
+                                                          onClick={() => handleTogglePinEditor(prof.guid)}
+                                                          title="Klik untuk pasang, ganti, atau hapus PIN profil"
+                                                          className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors cursor-pointer ${
+                                                            prof.isPinLocked
+                                                              ? 'border-border bg-secondary text-secondary-foreground hover:bg-secondary/80 font-medium'
+                                                              : 'border-border/70 bg-background/60 text-muted-foreground hover:bg-muted hover:text-foreground'
+                                                          } ${isEditingThisPin ? 'ring-1 ring-primary border-primary' : ''}`}
+                                                        >
+                                                          {isSavingThisPin
+                                                            ? <Loader2 className="size-3 animate-spin" />
+                                                            : prof.isPinLocked
+                                                              ? <Lock className="size-3" />
+                                                              : <Unlock className="size-3" />}
+                                                          <span>{prof.isPinLocked ? 'PIN Aktif' : 'Tanpa PIN'}</span>
+                                                          {prof.isPinLocked && prof.pin && (
+                                                            <span className="font-mono font-semibold tracking-wider text-foreground">
+                                                              {prof.pin}
+                                                            </span>
+                                                          )}
+                                                          <Pencil className="size-2.5 opacity-60" />
+                                                        </button>
+                                                      </PermissionGate>
+                                                    )
+                                                  : staticPinBadge}
+                                              </div>
+                                            </div>
+
+                                            {isEditingThisPin && (
+                                              <div className="rounded-md bg-muted/40 border p-2.5 space-y-2">
+                                                <div className="flex items-center gap-2">
+                                                  <Input
+                                                    type="text"
+                                                    inputMode="numeric"
+                                                    autoFocus
+                                                    disabled={isSavingAnyPin}
+                                                    value={draftPin}
+                                                    onChange={e => setDraftPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                                                    onKeyDown={(e) => {
+                                                      if (e.key === 'Enter' && canSubmitPin) {
+                                                        e.preventDefault()
+                                                        handleSubmitPin(prof.guid, prof.isPinLocked)
+                                                      }
+                                                      else if (e.key === 'Escape' && !isSavingAnyPin) {
+                                                        setEditingPinGuid(null)
+                                                        setDraftPin('')
+                                                      }
+                                                    }}
+                                                    placeholder={
+                                                      prof.isPinLocked
+                                                        ? (prof.pin ? `PIN saat ini ${prof.pin} (kosong = hapus)` : '4 digit baru (kosong = hapus PIN)')
+                                                        : 'Masukkan 4 digit PIN'
+                                                    }
+                                                    className="h-8 text-xs font-mono tracking-widest"
+                                                  />
+                                                  <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant={isDeletingPin ? 'destructive' : 'default'}
+                                                    disabled={!canSubmitPin}
+                                                    onClick={() => handleSubmitPin(prof.guid, prof.isPinLocked)}
+                                                    className="h-8 px-2.5 text-xs shrink-0 cursor-pointer"
+                                                  >
+                                                    {isSavingThisPin
+                                                      ? (
+                                                          <>
+                                                            <Loader2 className="size-3 mr-1 animate-spin" />
+                                                            Proses...
+                                                          </>
+                                                        )
+                                                      : isDeletingPin
+                                                        ? 'Hapus PIN'
+                                                        : prof.isPinLocked
+                                                          ? 'Ganti PIN'
+                                                          : 'Pasang PIN'}
+                                                  </Button>
+                                                  <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="ghost"
+                                                    disabled={isSavingAnyPin}
+                                                    onClick={() => {
+                                                      setEditingPinGuid(null)
+                                                      setDraftPin('')
+                                                    }}
+                                                    className="h-8 px-2 text-xs shrink-0 cursor-pointer"
+                                                  >
+                                                    Batal
+                                                  </Button>
+                                                </div>
+                                                <p className="text-[11px] text-muted-foreground">
+                                                  {isSavingThisPin
+                                                    ? 'Memverifikasi MFA Netflix & menyimpan PIN (bisa butuh 10–25 dtk jika perlu OTP email GAS)...'
+                                                    : draftPin.length > 0 && draftPin.length < 4
+                                                      ? 'PIN harus tepat 4 digit angka.'
+                                                      : prof.isPinLocked
+                                                        ? 'Isi 4 digit untuk ganti PIN, atau biarkan kosong lalu klik Hapus PIN.'
+                                                        : 'Isi 4 digit angka untuk mengunci profil ini dengan PIN.'}
+                                                </p>
+                                              </div>
+                                            )}
                                           </div>
-                                        </div>
-                                      ))}
+                                        )
+                                      })}
                                     </div>
                                   )
                                 : (

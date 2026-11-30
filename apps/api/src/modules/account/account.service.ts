@@ -60,6 +60,7 @@ import { SocketGateway } from '../socket/socket.gateway';
 import {
   addNetflixProfile,
   buildNetflixWebCookieHeader,
+  fetchNetflixProfilePins,
   fetchNetflixProfilesSummary,
   fetchNetflixSettingsDetail,
   fetchSimpleSetupPage,
@@ -85,6 +86,7 @@ import {
 } from './netflix-reset-http.helper';
 import { submitNetflixTvPinHttp } from './netflix-tv-http.helper';
 import { upgradeNetflixToPremiumHttp } from './netflix-upgrade-http.helper';
+import { updateNetflixProfilePinHttp } from './netflix-pin-http.helper';
 
 @Injectable()
 export class AccountService {
@@ -127,6 +129,7 @@ export class AccountService {
   private readonly NETFLIX_PROFILE_MUTATE_COOLDOWN_MS = 30 * 1000;
   private netflixResetHttpCooldown: Map<string, number> = new Map();
   private readonly NETFLIX_RESET_HTTP_COOLDOWN_MS = 30 * 1000;
+  private netflixPinInFlight: Set<string> = new Set();
 
   constructor(
     private readonly paginationProvider: PaginationProvider,
@@ -2520,8 +2523,12 @@ export class AccountService {
         };
       }
 
-      // 4. Langkah 2: GET /settings/{GUID_OWNER} (fallback otomatis ke /youraccount jika GraphQL tidak mengembalikan GUID)
-      let settingsRes = await fetchNetflixSettingsDetail(cookieHeader, profileRes.ownerGuid);
+      // 4. Langkah 2: GET /settings/{GUID_OWNER} + ambil angka lockPin paralel via ProfileLockTemplate
+      const [initialSettingsRes, pinMap] = await Promise.all([
+        fetchNetflixSettingsDetail(cookieHeader, profileRes.ownerGuid),
+        fetchNetflixProfilePins(cookieHeader, profileRes.ownerGuid),
+      ]);
+      let settingsRes = initialSettingsRes;
 
       if (!settingsRes.ok && !settingsRes.expired && !settingsRes.rateLimited && settingsRes.detectedOwnerGuid) {
         settingsRes = await fetchNetflixSettingsDetail(cookieHeader, settingsRes.detectedOwnerGuid);
@@ -2566,7 +2573,14 @@ export class AccountService {
         videoQuality: settingsRes.videoQuality,
         nextBillingDate: settingsRes.nextBillingDate,
         isMembershipActive: settingsRes.isMembershipActive,
-        profiles: profileRes.profiles,
+        profiles: profileRes.profiles.map((p) => {
+          const pin = pinMap.has(p.guid) ? (pinMap.get(p.guid) ?? null) : null;
+          return {
+            ...p,
+            isPinLocked: pin ? true : p.isPinLocked,
+            pin,
+          };
+        }),
         dbSubscriptionExpiry,
         source: 'live',
         fetchedAt: new Date().toISOString(),
@@ -3619,6 +3633,126 @@ export class AccountService {
       'AccountService',
     );
     return null;
+  }
+
+  async updateNetflixProfilePin(
+    tenantId: string,
+    accountId: string,
+    payload: { profileGuid: string; pin: string; requirePinToCreateProfiles?: boolean },
+  ) {
+    const profileGuid = String(payload?.profileGuid || '').trim();
+    const cleanPin = String(payload?.pin ?? '').trim();
+
+    if (!profileGuid) {
+      throw new BadRequestException('profileGuid wajib diisi.');
+    }
+    if (cleanPin !== '' && !/^\d{4}$/.test(cleanPin)) {
+      throw new BadRequestException(
+        'PIN harus tepat 4 digit angka, atau kosongkan untuk menghapus PIN.',
+      );
+    }
+
+    const lockKey = `${tenantId}:${accountId}`;
+    if (this.netflixPinInFlight.has(lockKey)) {
+      throw new BadRequestException(
+        'Proses ubah PIN untuk akun ini masih berjalan. Tunggu sampai selesai.',
+      );
+    }
+
+    this.netflixPinInFlight.add(lockKey);
+    try {
+      // 1. Ambil akun + email + password DB
+      const accountTx = await this.postgresProvider.transaction();
+      let email = '';
+      let accountPassword = '';
+      try {
+        await this.postgresProvider.setSchema(tenantId, accountTx);
+        const account = await this.accountRepository.findByPk(accountId, {
+          include: [{ model: Email, as: 'email' }],
+          transaction: accountTx,
+        });
+        if (!account) {
+          throw new NotFoundException('Account not found');
+        }
+        email = account.email?.email || '';
+        accountPassword = account.account_password || '';
+        await accountTx.commit();
+      } catch (error) {
+        await accountTx.rollback();
+        throw error;
+      }
+
+      // 2. Ambil cookie sesi Netflix dari DB
+      const emailFileName = email.toLowerCase().replace(/[.@]/g, '_');
+      let sessionData: any = null;
+      const sessionTx = await this.postgresProvider.transaction();
+      try {
+        await this.postgresProvider.setSchema(tenantId, sessionTx);
+        const session = await this.accountSessionRepository.findOne({
+          where: { platform: 'netflix', identifier: emailFileName },
+          transaction: sessionTx,
+        });
+        sessionData = session?.session_data || null;
+        await sessionTx.commit();
+      } catch (error: any) {
+        await sessionTx.rollback();
+        this.logger.error(
+          `[PinHttp] Failed to get session for ${email}: ${error.message}`,
+          error.stack,
+          'AccountService',
+        );
+      }
+
+      const cookieHeader = buildNetflixWebCookieHeader(sessionData?.cookies || []);
+      if (!cookieHeader) {
+        throw new BadRequestException(
+          'Cookie sesi Netflix belum tersedia untuk akun ini. Silakan Import Cookies terlebih dahulu.',
+        );
+      }
+
+      const baselineEmailId = await this.getLatestEmailMessageId(tenantId, email);
+
+      this.logger.log(
+        `[PinHttp] Updating profile PIN for ${email} (guid=${profileGuid.slice(0, 8)}..., action=${cleanPin ? 'SET' : 'DELETE'})`,
+        'AccountService',
+      );
+
+      const res = await updateNetflixProfilePinHttp(cookieHeader, {
+        profileGuid,
+        pin: cleanPin,
+        password: accountPassword,
+        requirePinToCreateProfiles: Boolean(payload?.requirePinToCreateProfiles),
+        waitForOtp: () =>
+          this.waitForNetflixVerificationOtp(tenantId, email, baselineEmailId, 52_000),
+        log: (msg) => this.logger.log(`[${email}] ${msg}`, 'AccountService'),
+      });
+
+      if (!res.ok) {
+        throw new BadRequestException(res.message);
+      }
+
+      // Optimistic update cache Detail Akun agar status & angka PIN langsung konsisten
+      const nextPin = res.isPinLocked ? cleanPin : null;
+      const cached = this.netflixDetailsCache.get(lockKey);
+      if (cached?.data?.profiles) {
+        cached.data.profiles = cached.data.profiles.map((p) =>
+          p.guid === profileGuid
+            ? { ...p, isPinLocked: Boolean(res.isPinLocked), pin: nextPin }
+            : p,
+        );
+      }
+
+      return {
+        status: 'OK',
+        message: res.message,
+        profileGuid,
+        isPinLocked: Boolean(res.isPinLocked),
+        pin: nextPin,
+        mfaMethod: res.mfaMethod,
+      };
+    } finally {
+      this.netflixPinInFlight.delete(lockKey);
+    }
   }
 
   async syncCookiesFromBot(tenantId: string, email: string, botName: string, accountId: string) {

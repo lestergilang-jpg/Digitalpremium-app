@@ -1241,6 +1241,53 @@ function RouteComponent() {
     },
   })
 
+  const updateNetflixProfilePinMutation = useMutation({
+    mutationFn: async ({
+      accountId,
+      profileGuid,
+      pin,
+    }: {
+      accountId: string
+      profileGuid: string
+      pin: string
+    }) => {
+      return accountService.updateNetflixProfilePin(accountId, profileGuid, pin)
+    },
+    onError: (err: Error) => {
+      toast.error(err.message || 'Gagal mengubah PIN profil Netflix')
+    },
+  })
+
+  const handleSaveNetflixProfilePin = async (
+    profileGuid: string,
+    pin: string,
+  ): Promise<boolean> => {
+    if (!netflixDetailAccount) return false
+    try {
+      const res = await updateNetflixProfilePinMutation.mutateAsync({
+        accountId: netflixDetailAccount.id,
+        profileGuid,
+        pin,
+      })
+      toast.success(res.message, { duration: 6000 })
+      setNetflixLiveDetail((prev) => {
+        if (!prev) return prev
+        return {
+          ...prev,
+          profiles: (prev.profiles || []).map(p =>
+            p.guid === profileGuid
+              ? { ...p, isPinLocked: res.isPinLocked, pin: res.pin ?? null }
+              : p,
+          ),
+        }
+      })
+      return true
+    }
+    catch {
+      return false
+    }
+  }
+
   const handleOpenNetflixDetail = (account: Account) => {
     setNetflixDetailAccount(account)
     setNetflixLiveDetail(null)
@@ -1263,11 +1310,12 @@ function RouteComponent() {
       setNetflixLiveDetail((prev) => {
         if (!prev) return prev
         const oldPinByGuid = new Map(
-          (prev.profiles || []).map(p => [p.guid, p.isPinLocked]),
+          (prev.profiles || []).map(p => [p.guid, { isPinLocked: p.isPinLocked, pin: p.pin ?? null }]),
         )
         const nextProfiles = (res.profiles || []).map(p => ({
           ...p,
-          isPinLocked: oldPinByGuid.get(p.guid) ?? p.isPinLocked,
+          isPinLocked: oldPinByGuid.get(p.guid)?.isPinLocked ?? p.isPinLocked,
+          pin: oldPinByGuid.get(p.guid)?.pin ?? p.pin ?? null,
         }))
         return {
           ...prev,
@@ -2774,6 +2822,11 @@ function RouteComponent() {
         data={netflixLiveDetail}
         isLoading={fetchNetflixDetailMutation.isPending}
         isSavingProfiles={updateNetflixProfilesMutation.isPending}
+        savingPinGuid={
+          updateNetflixProfilePinMutation.isPending
+            ? updateNetflixProfilePinMutation.variables?.profileGuid || null
+            : null
+        }
         onRefresh={() => {
           if (netflixDetailAccount) {
             fetchNetflixDetailMutation.mutate({
@@ -2783,6 +2836,7 @@ function RouteComponent() {
           }
         }}
         onSaveProfiles={handleSaveNetflixProfiles}
+        onSaveProfilePin={handleSaveNetflixProfilePin}
       />
 
       <Dialog open={dialogResetHttpOpen} onOpenChange={setDialogResetHttpOpen}>
