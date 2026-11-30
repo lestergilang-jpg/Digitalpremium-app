@@ -287,8 +287,38 @@ function RouteComponent() {
   const { socket } = useSocket()
   const [tvPinModalOpen, setTvPinModalOpen] = useState(false)
   const [tvPinError, setTvPinError] = useState<string | null>(null)
+  const [tvHttpAccount, setTvHttpAccount] = useState<Account | null>(null)
   const [currentTvTask, setCurrentTvTask] = useState<{ taskId: string; botSocketId: string; accountId: string } | null>(null)
   const [tvPinProgress, setTvPinProgress] = useState<string | null>(null)
+
+  const loginTvHttpMutation = useMutation({
+    mutationFn: ({ account, pin }: { account: Account; pin: string }) =>
+      accountService.loginTvHttp(account.id, pin),
+    onMutate: () => {
+      setTvPinError(null)
+    },
+    onSuccess: (data, variables) => {
+      setTvPinModalOpen(false)
+      setTvHttpAccount(null)
+      setTvPinError(null)
+      toast.success(data.message || 'Login TV berhasil!', {
+        duration: 8000,
+        description: `Akun ${variables.account.email?.email || ''} terhubung via HTTP.`,
+      })
+    },
+    onError: (error: Error) => {
+      setTvPinError(error.message || 'Gagal Login TV via HTTP')
+      toast.error(error.message || 'Gagal Login TV via HTTP')
+    },
+  })
+
+  const handleOpenLoginTvHttp = (account: Account) => {
+    setTvHttpAccount(account)
+    setCurrentTvTask(null)
+    setTvPinError(null)
+    setTvPinProgress(null)
+    setTvPinModalOpen(true)
+  }
 
   useEffect(() => {
     if (!socket) return
@@ -296,6 +326,7 @@ function RouteComponent() {
     const handleSocketEvent = (data: { eventName: string, payload: any }) => {
       if (data.eventName === 'awaiting-tv-pin') {
         const { taskId, accountId, botSocketId } = data.payload
+        setTvHttpAccount(null)
         setCurrentTvTask({ taskId, botSocketId, accountId })
         setTvPinError(null)
         setTvPinProgress(null)
@@ -336,6 +367,10 @@ function RouteComponent() {
   }, [socket, currentTvTask])
 
   const handleSendTvPin = (pin: string) => {
+    if (tvHttpAccount) {
+      loginTvHttpMutation.mutate({ account: tvHttpAccount, pin })
+      return
+    }
     if (!socket || !currentTvTask) return
     socket.emit('dashboard-send-tv-pin', {
       taskId: currentTvTask.taskId,
@@ -347,6 +382,13 @@ function RouteComponent() {
   }
 
   const handleCloseTvPinModal = () => {
+    if (tvHttpAccount) {
+      if (loginTvHttpMutation.isPending) return
+      setTvPinModalOpen(false)
+      setTvHttpAccount(null)
+      setTvPinError(null)
+      return
+    }
     showAlertDialog({
       title: 'Batalkan Login TV?',
       description: 'Anda yakin ingin membatalkan proses ini?',
@@ -1221,27 +1263,6 @@ function RouteComponent() {
     },
   })
 
-  const triggerLoginTvMutation = useMutation({
-    mutationFn: (account: Account) => {
-      const targetBot = localStorage.getItem('local_target_bot') || undefined
-      return accountService.triggerLoginTv(account.id, targetBot)
-    },
-    onMutate: (account) => {
-      setSelectedAccount(account)
-      setTvPinError(null)
-      setCurrentTvTask(null) // Reset task info, will be filled by socket
-      setTvPinProgress(null)
-      setTvPinModalOpen(true)
-    },
-    onSuccess: () => {
-      toast.info('Tugas Login TV dikirim. Menunggu Bot menyiapkan halaman PIN...')
-    },
-    onError: (error) => {
-      setTvPinModalOpen(false)
-      toast.error(`Gagal memicu Login TV: ${error.message}`)
-    },
-  })
-
   const fetchNetflixDetailMutation = useMutation({
     mutationFn: async ({ accountId, refresh }: { accountId: string, refresh?: boolean }) => {
       return accountService.getNetflixLiveDetails(accountId, refresh)
@@ -2014,10 +2035,10 @@ function RouteComponent() {
                                     Upgrade Premium
                                   </DropdownMenuItem>
                                   <DropdownMenuItem
-                                    onSelect={() => triggerLoginTvMutation.mutate(account)}
+                                    onSelect={() => handleOpenLoginTvHttp(account)}
                                   >
                                     <span>
-                                      <Monitor className={triggerLoginTvMutation.isPending ? 'animate-spin' : ''} />
+                                      <Monitor className={loginTvHttpMutation.isPending && tvHttpAccount?.id === account.id ? 'animate-pulse' : ''} />
                                     </span>
                                     {' '}
                                     Login TV
@@ -2203,16 +2224,6 @@ function RouteComponent() {
                             </Button>
                           )}
                         </div>
-                        
-                        <TvPinModal
-                          isOpen={tvPinModalOpen && selectedAccount?.id === account.id}
-                          onClose={() => setTvPinModalOpen(false)}
-                          onSendPin={handleSendTvPin}
-                          isSending={false} // logic ganti pin di handleSendTvPin
-                          email={selectedAccount?.email.email}
-                          errorMessage={tvPinError}
-                          isBotReady={!!currentTvTask}
-                        />
                       </CardContent>
                     </Card>
                   ))
@@ -2336,13 +2347,6 @@ function RouteComponent() {
           />
         </DialogContent>
       </Dialog>
-      <TvPinModal 
-        isOpen={tvPinModalOpen}
-        onClose={() => setTvPinModalOpen(false)}
-        email={accounts?.items.find(a => a.id === currentTvTask?.accountId)?.email.email}
-        onSendPin={handleSendTvPin}
-        isSending={false}
-      />
       {/* Create Account User Dialog */}
       <Dialog
         open={dialogAccountUserOpen}
@@ -2760,10 +2764,10 @@ function RouteComponent() {
         isOpen={tvPinModalOpen}
         onClose={handleCloseTvPinModal}
         onSendPin={handleSendTvPin}
-        isSending={false} // Diatur oleh socket flow
+        isSending={loginTvHttpMutation.isPending}
         errorMessage={tvPinError}
-        email={accounts?.items?.find(a => a.id === currentTvTask?.accountId)?.email?.email}
-        isBotReady={!!currentTvTask}
+        email={tvHttpAccount?.email?.email || accounts?.items?.find(a => a.id === currentTvTask?.accountId)?.email?.email}
+        isBotReady={Boolean(tvHttpAccount) || Boolean(currentTvTask)}
         progressMessage={tvPinProgress}
       />
 

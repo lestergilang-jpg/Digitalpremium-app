@@ -397,7 +397,14 @@ export class TaskWorkerService {
           }
         }
         else if (tm.taskData.context === NETFLIX_AUTO_RELOAD) {
-          await this.taskHelperService.netflixAutoReload(tm.taskData.id, tm.taskData.tenant_id, tm.taskData.payload as NetflixAutoReloadPayload);
+          const reloadOutcome = await this.taskHelperService.netflixAutoReload(
+            tm.taskData.id,
+            tm.taskData.tenant_id,
+            tm.taskData.payload as NetflixAutoReloadPayload,
+          );
+          if (reloadOutcome === 'HTTP_PREPARED') {
+            completedSynchronously = true;
+          }
         }
         else if (tm.taskData.context === NETFLIX_AUTO_UPGRADE) {
           await this.taskHelperService.netflixAutoUpgrade(tm.taskData.id, tm.taskData.tenant_id, tm.taskData.payload as NetflixAutoUpgradePayload);

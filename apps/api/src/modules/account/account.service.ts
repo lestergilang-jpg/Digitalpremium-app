@@ -83,6 +83,7 @@ import {
   generateRandomNetflixPassword,
   mergeUpdatedCookiesIntoArray,
 } from './netflix-reset-http.helper';
+import { submitNetflixTvPinHttp } from './netflix-tv-http.helper';
 
 @Injectable()
 export class AccountService {
@@ -3266,6 +3267,80 @@ export class AccountService {
     throw new BadRequestException(
       `Reset via HTTP gagal (${lastErrorReason}). Aktifkan auto-fallback Bot atau tempelkan link reset dari email GAS.`,
     );
+  }
+
+  async loginTvViaHttp(tenantId: string, accountId: string, pin: string) {
+    const cleanPin = (pin || '').replace(/\D/g, '');
+    if (cleanPin.length !== 8) {
+      throw new BadRequestException('Kode TV harus terdiri dari 8 digit angka.');
+    }
+
+    // 1. Ambil akun + email
+    const accountTx = await this.postgresProvider.transaction();
+    let email = '';
+    try {
+      await this.postgresProvider.setSchema(tenantId, accountTx);
+      const account = await this.accountRepository.findByPk(accountId, {
+        include: [{ model: Email, as: 'email' }],
+        transaction: accountTx,
+      });
+      if (!account) {
+        throw new NotFoundException('Account not found');
+      }
+      email = account.email?.email || '';
+      await accountTx.commit();
+    } catch (error) {
+      await accountTx.rollback();
+      throw error;
+    }
+
+    // 2. Ambil cookie sesi Netflix dari DB
+    const emailFileName = email.toLowerCase().replace(/[.@]/g, '_');
+    let sessionData: any = null;
+    const sessionTx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, sessionTx);
+      const session = await this.accountSessionRepository.findOne({
+        where: { platform: 'netflix', identifier: emailFileName },
+        transaction: sessionTx,
+      });
+      sessionData = session?.session_data || null;
+      await sessionTx.commit();
+    } catch (error: any) {
+      await sessionTx.rollback();
+      this.logger.error(
+        `[LoginTvHttp] Failed to get session for ${email}: ${error.message}`,
+        error.stack,
+        'AccountService',
+      );
+    }
+
+    const cookieHeader = buildNetflixWebCookieHeader(sessionData?.cookies || []);
+    if (!cookieHeader) {
+      throw new BadRequestException(
+        'Cookie sesi Netflix belum tersedia untuk akun ini. Silakan Import Cookies terlebih dahulu.',
+      );
+    }
+
+    this.logger.log(
+      `[LoginTvHttp] Submitting TV PIN for ${email} (accountId=${accountId})`,
+      'AccountService',
+    );
+
+    const res = await submitNetflixTvPinHttp(cookieHeader, cleanPin, (msg) =>
+      this.logger.log(`[${email}] ${msg}`, 'AccountService'),
+    );
+
+    if (!res.ok) {
+      throw new BadRequestException(res.message);
+    }
+
+    return {
+      success: true,
+      status: res.status,
+      message: res.message,
+      email,
+    };
   }
 
   async syncCookiesFromBot(tenantId: string, email: string, botName: string, accountId: string) {

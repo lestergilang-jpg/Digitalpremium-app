@@ -99,6 +99,7 @@ export function TvPinModal({ isOpen, onClose, onSendPin, isSending, email, error
                     id="pin"
                     placeholder="00000000"
                     value={pin}
+                    disabled={isSending}
                     onChange={e => setPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
                     className={`text-center text-2xl tracking-[0.5em] font-mono h-14 ${errorMessage ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                     autoFocus
@@ -115,7 +116,7 @@ export function TvPinModal({ isOpen, onClose, onSendPin, isSending, email, error
                     className="w-full bg-red-600 hover:bg-red-700 text-white gap-2 h-11"
                   >
                     {isSending ? <Loader2 className="animate-spin size-4" /> : <Send className="size-4" />}
-                    Kirim PIN
+                    {isSending ? 'Memverifikasi PIN...' : 'Kirim PIN'}
                   </Button>
                 </DialogFooter>
               </form>

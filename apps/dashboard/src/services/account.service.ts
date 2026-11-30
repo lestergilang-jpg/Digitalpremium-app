@@ -857,6 +857,29 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
         throw new Error(errorData.message || 'Failed to trigger Login TV')
       }
     },
+    loginTvHttp: async (
+      accountId: string,
+      pin: string,
+    ): Promise<{ success: boolean; status: string; message: string; email?: string }> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account/${accountId}/login-tv-http`,
+        undefined,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin }),
+        },
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        const msg = Array.isArray(data.message) ? data.message[0] : data.message
+        throw new Error(msg || 'Gagal Login TV via HTTP')
+      }
+      return data
+    },
     confirmTopup: async (accountId: string): Promise<{ message?: string; mode?: string; success?: boolean; signupOrderId?: string }> => {
       const response = await fetch(`${apiUrl}/public/reload/confirm-topup`, {
         method: 'POST',

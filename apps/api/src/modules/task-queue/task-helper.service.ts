@@ -1,4 +1,5 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { Op, QueryTypes } from 'sequelize';
 import { ACCOUNT_REPOSITORY, PRODUCT_VARIANT_REPOSITORY } from 'src/constants/database.const';
 import { NETFLIX_REQ_RESET_PASSWORD } from 'src/constants/email-subject.const';
@@ -6,6 +7,7 @@ import { Account } from 'src/database/models/account.model';
 import { Email } from 'src/database/models/email.model';
 import { ProductVariant } from 'src/database/models/product-variant.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
+import { AccountService } from '../account/account.service';
 import { buildNetflixWebCookieHeader } from '../account/netflix-http.helper';
 import {
   calculatePostResetAccountState,
@@ -22,6 +24,7 @@ import { AccountSubsEndNotifyPayload, AccountUnfreezePayload, NetflixAutoReloadP
 @Injectable()
 export class TaskHelperService {
   constructor(
+    private readonly moduleRef: ModuleRef,
     private readonly logger: AppLoggerService,
     private readonly emailParser: EmailParser,
     private readonly sysLogService: SyslogService,
@@ -288,9 +291,36 @@ export class TaskHelperService {
     }
   }
 
-  async netflixAutoReload(taskId: string, tenantId: string, payload: NetflixAutoReloadPayload) {
+  async netflixAutoReload(
+    taskId: string,
+    tenantId: string,
+    payload: NetflixAutoReloadPayload,
+  ): Promise<'HTTP_PREPARED' | 'DISPATCHED_TO_BOT'> {
+    // === JALUR UTAMA: Coba Prepare Reload via HTTP dulu (tanpa browser/bot) ===
     try {
-      // Dispatch task ke bot via socket
+      const accountService = this.moduleRef.get(AccountService, { strict: false });
+      if (accountService) {
+        this.logger.log(
+          `[AutoReloadHTTP] Task ${taskId} | Mencoba prepare reload via HTTP untuk ${payload.email}...`,
+          'TaskHelperService',
+        );
+        const prepRes = await accountService.prepareHttpReload(tenantId, payload.accountId);
+        this.logger.log(
+          `[AutoReloadHTTP] SIAP BAYAR | Task ${taskId} | Email: ${payload.email} | Paket: ${prepRes.planName} (${prepRes.planPrice}) | Billing: ${prepRes.billing}`,
+          'TaskHelperService',
+        );
+        return 'HTTP_PREPARED';
+      }
+    }
+    catch (httpErr: any) {
+      this.logger.warn(
+        `[AutoReloadHTTP][${payload.email}] Gagal prepare via HTTP (${httpErr.message}) — fallback ke Bot Playwright...`,
+        'TaskHelperService',
+      );
+    }
+
+    // === FALLBACK: Dispatch ke Bot Playwright jika cookie mati / tidak ada sesi / gagal HTTP ===
+    try {
       const clientId = await this.socketGateway.dispatchTask(taskId, tenantId, {
         module: 'netflix',
         type: 'autoReload',
@@ -304,6 +334,7 @@ export class TaskHelperService {
       // Subscribe bot ke event konfirmasi top-up dari dashboard
       const topupEventName = `${payload.accountId}:NETFLIX_TOPUP_CONFIRM`;
       this.socketGateway.subscribeClientToEvent(clientId, topupEventName);
+      return 'DISPATCHED_TO_BOT';
     }
     catch (error) {
       this.logger.error(error.message, error.stack, 'TaskProcessorNetflixAutoReload');

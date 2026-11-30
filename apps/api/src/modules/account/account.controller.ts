@@ -323,6 +323,16 @@ export class AccountController {
     return this.accountService.triggerLoginTv(request.tenant_id!, id, body?.target_bot);
   }
 
+  @Post(':id/login-tv-http')
+  @RequirePermissions('account.edit')
+  loginTvHttp(
+    @Param('id') id: string,
+    @Body('pin') pin: string,
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.loginTvViaHttp(request.tenant_id!, id, pin);
+  }
+
   @Post(':id/request-topup')
   @RequirePermissions('account.edit')
   requestTopup(
