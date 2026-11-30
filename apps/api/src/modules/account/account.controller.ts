@@ -297,10 +297,13 @@ export class AccountController {
   @RequirePermissions('account.edit')
   prepareHttpReload(
     @Param('id') id: string,
-    @Body() body: { plan_id?: string },
+    @Body() body: { plan_id?: string; auto_fallback_bot?: boolean; target_bot?: string },
     @Request() request: AppRequest,
   ) {
-    return this.accountService.prepareHttpReload(request.tenant_id!, id, body?.plan_id);
+    return this.accountService.prepareHttpReload(request.tenant_id!, id, body?.plan_id, {
+      auto_fallback_bot: body?.auto_fallback_bot,
+      target_bot: body?.target_bot,
+    });
   }
 
   @Post(':id/upgrade')

@@ -1195,7 +1195,7 @@ export class AccountService {
     }
   }
 
-  async triggerReload(tenantId: string, accountId: string, targetBot?: string) {
+  async triggerReload(tenantId: string, accountId: string, targetBot?: string, skipHttp = false) {
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
@@ -1217,13 +1217,14 @@ export class AccountService {
         throw new BadRequestException('Cannot trigger task for banned account');
       }
 
-      const payload: NetflixAutoReloadPayload = {
+      const payload: any = {
         accountId: account.id,
         email: account.email?.email || account.email_id,
         password: account.account_password,
         billing: account.billing || '',
         variant_name: account.product_variant?.name || '',
         target_bot: targetBot,
+        skipHttp,
       };
 
       await transaction.commit();
@@ -2833,6 +2834,7 @@ export class AccountService {
     tenantId: string,
     accountId: string,
     overridePlanId?: string,
+    options?: { auto_fallback_bot?: boolean; target_bot?: string },
   ) {
     // 1. Ambil data akun + email + varian + billing
     const accountTx = await this.postgresProvider.transaction();
@@ -2879,6 +2881,24 @@ export class AccountService {
 
     const cookieHeader = buildNetflixWebCookieHeader(sessionData?.cookies || []);
     if (!cookieHeader) {
+      if (options?.auto_fallback_bot) {
+        this.logger.warn(
+          `[HttpReload][${email}] Cookie sesi belum ada — fallback otomatis ke Bot Auto Reload`,
+          'AccountService',
+        );
+        await this.triggerReload(tenantId, accountId, options.target_bot, true);
+        return {
+          status: 'FALLBACK_BOT',
+          method: 'bot_fallback',
+          message:
+            'Cookie sesi belum tersedia. Tugas Auto Reload otomatis dialihkan ke Bot.',
+          email,
+          billing,
+          planId: '',
+          planName: '',
+          planPrice: '',
+        };
+      }
       throw new BadRequestException(
         'Cookie sesi Netflix belum tersedia untuk akun ini. Silakan Import Cookies terlebih dahulu.',
       );
@@ -2895,6 +2915,23 @@ export class AccountService {
     );
 
     if (!prepRes.ok || !prepRes.prepared) {
+      if (options?.auto_fallback_bot) {
+        this.logger.warn(
+          `[HttpReload][${email}] Gagal via HTTP (${prepRes.message}) — fallback otomatis ke Bot Auto Reload`,
+          'AccountService',
+        );
+        await this.triggerReload(tenantId, accountId, options.target_bot, true);
+        return {
+          status: 'FALLBACK_BOT',
+          method: 'bot_fallback',
+          message: `${prepRes.message} Tugas Auto Reload otomatis dialihkan ke Bot.`,
+          email,
+          billing,
+          planId: '',
+          planName: '',
+          planPrice: '',
+        };
+      }
       throw new BadRequestException(prepRes.message);
     }
 

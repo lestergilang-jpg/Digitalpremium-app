@@ -246,6 +246,7 @@ export interface PendingTopupItem {
 
 export interface PrepareHttpReloadResponse {
   status: string
+  method?: 'http' | 'bot_fallback'
   message: string
   email: string
   billing: string
@@ -961,7 +962,7 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
     },
     prepareHttpReload: async (
       accountId: string,
-      planId?: string,
+      options?: { plan_id?: string; auto_fallback_bot?: boolean; target_bot?: string },
     ): Promise<PrepareHttpReloadResponse> => {
       const response = await generateApiFetch(
         apiUrl,
@@ -972,12 +973,13 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(planId ? { plan_id: planId } : {}),
+          body: JSON.stringify(options || {}),
         },
       )
       const data = await parseApiResponse(response)
       if (!response.ok) {
-        throw new Error(data.message || 'Gagal menyiapkan Reload via HTTP')
+        const msg = Array.isArray(data.message) ? data.message[0] : data.message
+        throw new Error(msg || 'Gagal menyiapkan Reload via HTTP')
       }
       return data
     },

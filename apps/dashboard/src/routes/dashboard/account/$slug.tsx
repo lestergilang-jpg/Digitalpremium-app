@@ -131,7 +131,6 @@ import { formatRupiah } from '@/dashboard/lib/currency.util'
 import { formatDateIdStandard } from '@/dashboard/lib/time-converter.util'
 import { AccountServiceGenerator, GetAccountsParamsSchema } from '@/dashboard/services/account.service'
 import { ProductServiceGenerator } from '@/dashboard/services/product.service'
-import { SettingServiceGenerator } from '@/dashboard/services/setting.service'
 import { API_URL } from '@/dashboard/constants/api-url.cont'
 import { useGlobalAlertDialog } from '@/dashboard/context-providers/alert-dialog.provider'
 import { useAuth } from '@/dashboard/context-providers/auth.provider'
@@ -155,12 +154,6 @@ function RouteComponent() {
   )
 
   const productService = ProductServiceGenerator(
-    API_URL,
-    auth.tenant!.accessToken,
-    auth.tenant!.id,
-  )
-
-  const settingService = SettingServiceGenerator(
     API_URL,
     auth.tenant!.accessToken,
     auth.tenant!.id,
@@ -215,8 +208,6 @@ function RouteComponent() {
   const [resetHttpAutoFallback, setResetHttpAutoFallback] = useState<boolean>(true)
   const [dialogImportCookiesOpen, setDialogImportCookiesOpen] = useState<boolean>(false)
   const [importCookiesValue, setImportCookiesValue] = useState<string>('')
-  const [dialogSyncCookiesOpen, setDialogSyncCookiesOpen] = useState<boolean>(false)
-  const [selectedSyncBot, setSelectedSyncBot] = useState<string>('')
   const [dialogBulkEditOpen, setDialogBulkEditOpen] = useState<boolean>(false)
   const [bulkActionType, setBulkActionType] = useState<string>('')
   const [bulkModalAmount, setBulkModalAmount] = useState<string>('')
@@ -248,41 +239,6 @@ function RouteComponent() {
       toast.error(`Gagal melakukan operasi massal: ${error.message}`)
     },
   })
-
-  const syncCookiesFromBotMutation = useMutation({
-    mutationFn: ({ accountId, email, botName }: { accountId: string; email: string; botName: string }) =>
-      accountService.syncCookiesFromBot(accountId, email, botName),
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['account'] })
-      toast.success(data.message || 'Cookies berhasil disinkronkan dari Bot!')
-      setDialogSyncCookiesOpen(false)
-      setSelectedSyncBot('')
-    },
-    onError: (error: any) => {
-      toast.error(`Gagal menyinkronkan cookies: ${error.message}`)
-    }
-  })
-
-  const { data: activeBots, isLoading: isLoadingBots } = useQuery({
-    queryKey: ['activeBots'],
-    queryFn: () => settingService.getActiveBots(),
-    enabled: dialogSyncCookiesOpen,
-  })
-
-  const handleOpenSyncCookies = (account: Account) => {
-    setSelectedAccount(account)
-    setDialogSyncCookiesOpen(true)
-  }
-
-  const handleStartSyncCookies = () => {
-    if (!selectedAccountState || !selectedSyncBot) return
-    toast.info(`Menghubungi Bot '${selectedSyncBot}' untuk sinkronisasi...`, { duration: 5000 })
-    syncCookiesFromBotMutation.mutate({
-      accountId: selectedAccountState.id,
-      email: selectedAccountState.email.email,
-      botName: selectedSyncBot
-    })
-  }
 
   const { socket } = useSocket()
   const [tvPinModalOpen, setTvPinModalOpen] = useState(false)
@@ -1142,50 +1098,30 @@ function RouteComponent() {
     pinAccountMutation.mutate({ accountId, pinned })
   }
 
-  const triggerResetMutation = useMutation({
-    mutationFn: (accountId: string) => {
-      const targetBot = localStorage.getItem('local_target_bot') || undefined
-      return accountService.triggerReset(accountId, targetBot)
-    },
-    onSuccess: (_, accountId) => {
-      setNetflixTokenCache(prev => {
-        const copy = { ...prev }
-        delete copy[accountId]
-        return copy
-      })
-      toast.success('Tugas reset berhasil ditambahkan ke antrian.')
-    },
-    onError: (error) => {
-      toast.error(`Gagal memicu reset: ${error.message}`)
-    },
-  })
-
-  const triggerReloadMutation = useMutation({
-    mutationFn: (accountId: string) => {
-      const targetBot = localStorage.getItem('local_target_bot') || undefined
-      return accountService.triggerReload(accountId, targetBot)
-    },
-    onSuccess: () => {
-      toast.success('Tugas Auto Reload ditambahkan ke antrian. Bot segera memproses...')
-    },
-    onError: (error) => {
-      toast.error(`Gagal memicu reload: ${error.message}`)
-    },
-  })
-
   const prepareHttpReloadMutation = useMutation({
     mutationFn: async (account: Account) => {
-      toast.loading(`Menyiapkan Reload via HTTP untuk ${account.email.email}...`, {
+      toast.loading(`Menyiapkan Auto Reload (HTTP) untuk ${account.email.email}...`, {
         id: `http-reload-${account.id}`,
       })
-      return accountService.prepareHttpReload(account.id)
+      const targetBot = localStorage.getItem('local_target_bot') || undefined
+      return accountService.prepareHttpReload(account.id, {
+        auto_fallback_bot: true,
+        target_bot: targetBot,
+      })
     },
     onSuccess: (res, account) => {
-      toast.success(res.message, { id: `http-reload-${account.id}`, duration: 6000 })
-      queryClient.invalidateQueries({ queryKey: ['pendingTopups'] })
+      hideAlertDialog()
+      if (res.status === 'FALLBACK_BOT' || res.method === 'bot_fallback') {
+        toast.info(res.message, { id: `http-reload-${account.id}`, duration: 7000 })
+      }
+      else {
+        toast.success(res.message, { id: `http-reload-${account.id}`, duration: 6000 })
+        queryClient.invalidateQueries({ queryKey: ['pendingTopups'] })
+      }
     },
     onError: (error: Error, account) => {
-      toast.error(`Reload via HTTP gagal: ${error.message}`, {
+      hideAlertDialog()
+      toast.error(`Auto Reload gagal: ${error.message}`, {
         id: `http-reload-${account.id}`,
         duration: 7000,
       })
@@ -1204,7 +1140,7 @@ function RouteComponent() {
       resetLink?: string
       autoFallbackBot: boolean
     }) => {
-      toast.loading(`Memproses Reset via HTTP untuk ${account.email.email}...`, {
+      toast.loading(`Memproses Reset Password untuk ${account.email.email}...`, {
         id: `http-reset-${account.id}`,
       })
       const targetBot = localStorage.getItem('local_target_bot') || undefined
@@ -1216,16 +1152,22 @@ function RouteComponent() {
       })
     },
     onSuccess: (res, vars) => {
+      setNetflixTokenCache(prev => {
+        const copy = { ...prev }
+        delete copy[vars.account.id]
+        return copy
+      })
       if (res.status === 'FALLBACK_BOT') {
         toast.info(res.message, { id: `http-reset-${vars.account.id}`, duration: 7000 })
       } else {
         toast.success(res.message, { id: `http-reset-${vars.account.id}`, duration: 7000 })
-        queryClient.invalidateQueries({ queryKey: ['accounts'] })
+        queryClient.invalidateQueries({ queryKey: ['account'] })
+        queryClient.invalidateQueries({ queryKey: ['countAccount'] })
       }
       setDialogResetHttpOpen(false)
     },
     onError: (error: Error, vars) => {
-      toast.error(`Reset via HTTP gagal: ${error.message}`, {
+      toast.error(`Reset password gagal: ${error.message}`, {
         id: `http-reset-${vars.account.id}`,
         duration: 7000,
       })
@@ -1437,49 +1379,17 @@ function RouteComponent() {
   }
 
 
-  const handleTriggerReset = (account: Account) => {
-    showAlertDialog({
-      title: 'Trigger Reset Password?',
-      description: (
-        <>
-          Apakah Anda yakin ingin memicu reset password sekarang untuk akun 
-          <span className="font-bold"> {account.email.email}</span>? 
-          Bot akan segera memproses reset ini.
-        </>
-      ),
-      confirmText: 'Reset Now',
-      isConfirming: triggerResetMutation.isPending,
-      onConfirm: () => triggerResetMutation.mutate(account.id),
-    })
-  }
-
-  const handleTriggerReload = (account: Account) => {
+  const handleTriggerHttpReload = (account: Account) => {
     showAlertDialog({
       title: 'Auto Reload Akun Netflix?',
       description: (
         <>
-          Bot akan membuka Netflix, restart membership, dan menunggu konfirmasi top-up dari Anda untuk akun{' '}
-          <span className="font-bold">{account.email.email}</span>. Pastikan billing <span className="font-bold">{account.billing || 'tidak diset'}</span> siap digunakan.
+          Sistem akan menyiapkan reload keanggotaan langsung lewat HTTP (cepat tanpa browser) untuk akun{' '}
+          <span className="font-bold">{account.email.email}</span> ({account.product_variant.name}) dan memunculkan notifikasi top-up untuk billing{' '}
+          <span className="font-bold">{account.billing || 'DANA tersimpan'}</span>. Jika cookie sesi belum tersedia atau kedaluwarsa, otomatis beralih ke Bot.
         </>
       ),
       confirmText: 'Mulai Auto Reload',
-      isConfirming: triggerReloadMutation.isPending,
-      onConfirm: () => triggerReloadMutation.mutate(account.id),
-    })
-  }
-
-  const handleTriggerHttpReload = (account: Account) => {
-    showAlertDialog({
-      title: 'Reload Akun Netflix via HTTP?',
-      description: (
-        <>
-          Sistem akan menyiapkan halaman checkout Netflix langsung lewat HTTP (tanpa browser/bot) untuk akun{' '}
-          <span className="font-bold">{account.email.email}</span> ({account.product_variant.name}). Sebelum tombol{' '}
-          <span className="font-bold">Mulai Keanggotaan</span> dijalankan, notifikasi top-up akan muncul untuk billing{' '}
-          <span className="font-bold">{account.billing || 'DANA tersimpan'}</span>.
-        </>
-      ),
-      confirmText: 'Siapkan Reload HTTP',
       isConfirming: prepareHttpReloadMutation.isPending,
       onConfirm: () => prepareHttpReloadMutation.mutate(account),
     })
@@ -2005,34 +1915,16 @@ function RouteComponent() {
                               {isNetflixProduct && (
                                 <>
                                   <DropdownMenuItem
-                                    onSelect={() => handleTriggerReset(account)}
-                                  >
-                                    <span>
-                                      <RefreshCw className={triggerResetMutation.isPending ? 'animate-spin' : ''} />
-                                    </span>
-                                    {' '}
-                                    Reset Now
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
                                     disabled={resetPasswordHttpMutation.isPending && resetPasswordHttpMutation.variables?.account.id === account.id}
                                     onSelect={() => handleOpenResetHttp(account)}
                                   >
                                     <span>
                                       {resetPasswordHttpMutation.isPending && resetPasswordHttpMutation.variables?.account.id === account.id
                                         ? <Loader2 className="animate-spin" />
-                                        : <Zap />}
+                                        : <RefreshCw />}
                                     </span>
                                     {' '}
-                                    Reset via HTTP
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    onSelect={() => handleTriggerReload(account)}
-                                  >
-                                    <span>
-                                      <RotateCw className={triggerReloadMutation.isPending ? 'animate-spin' : ''} />
-                                    </span>
-                                    {' '}
-                                    Auto Reload
+                                    Reset Now
                                   </DropdownMenuItem>
                                   <DropdownMenuItem
                                     disabled={prepareHttpReloadMutation.isPending && prepareHttpReloadMutation.variables?.id === account.id}
@@ -2041,10 +1933,10 @@ function RouteComponent() {
                                     <span>
                                       {prepareHttpReloadMutation.isPending && prepareHttpReloadMutation.variables?.id === account.id
                                         ? <Loader2 className="animate-spin" />
-                                        : <Zap />}
+                                        : <RotateCw />}
                                     </span>
                                     {' '}
-                                    Reload via HTTP
+                                    Auto Reload
                                   </DropdownMenuItem>
                                   <DropdownMenuItem
                                     disabled={triggerUpgradeMutation.isPending && triggerUpgradeMutation.variables === account.id}
@@ -2089,15 +1981,6 @@ function RouteComponent() {
                                     </span>
                                     {' '}
                                     Import Cookies
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    onSelect={() => handleOpenSyncCookies(account)}
-                                  >
-                                    <span>
-                                      <RefreshCw className={syncCookiesFromBotMutation.isPending ? 'animate-spin' : ''} />
-                                    </span>
-                                    {' '}
-                                    Sinkronkan Cookies dari Bot
                                   </DropdownMenuItem>
                                 </>
                               )}
@@ -2883,55 +2766,6 @@ function RouteComponent() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={dialogSyncCookiesOpen} onOpenChange={setDialogSyncCookiesOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Sinkronkan Cookies dari Bot</DialogTitle>
-            <DialogDescription>
-              Pilih salah satu bot aktif di bawah ini untuk mengambil cookies Netflix terbaru dari file sesi lokal bot dan menyinkronkannya kembali ke database.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex flex-col gap-4 mt-4">
-            <div className="flex flex-col gap-2">
-              <Label className="text-sm font-semibold">Pilih Bot</Label>
-              {isLoadingBots ? (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground p-3 border rounded-md bg-muted/20">
-                  <Loader2 className="size-4 animate-spin text-primary" /> Memuat daftar bot online...
-                </div>
-              ) : !activeBots || activeBots.length === 0 ? (
-                <div className="text-xs text-destructive bg-destructive/10 p-3.5 border border-destructive/20 rounded-md">
-                  Tidak ada bot yang aktif (online) saat ini untuk melakukan sinkronisasi.
-                </div>
-              ) : (
-                <Select value={selectedSyncBot} onValueChange={setSelectedSyncBot}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue placeholder="Pilih bot untuk sinkronisasi..." />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {activeBots.map((bot, idx) => (
-                      <SelectItem key={idx} value={bot.name}>
-                        {bot.name} {bot.is_primary ? '(Utama)' : ''}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-            </div>
-          </div>
-          <DialogFooter className="mt-4">
-            <DialogClose asChild>
-              <Button variant="outline" disabled={syncCookiesFromBotMutation.isPending}>Batal</Button>
-            </DialogClose>
-            <Button 
-              onClick={handleStartSyncCookies} 
-              disabled={syncCookiesFromBotMutation.isPending || !selectedSyncBot || !activeBots || activeBots.length === 0}
-            >
-              {syncCookiesFromBotMutation.isPending ? 'Menyinkronkan...' : 'Mulai Sinkronisasi'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
       <NetflixAccountDetailDialog
         open={dialogNetflixDetailOpen}
         onOpenChange={setDialogNetflixDetailOpen}
@@ -2960,7 +2794,7 @@ function RouteComponent() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-base">
               <Zap className="size-4 text-amber-500" />
-              Reset Password Netflix via HTTP
+              Reset Password Netflix (HTTP-First)
             </DialogTitle>
             <DialogDescription className="text-xs">
               {resetHttpAccount?.email.email}

@@ -296,27 +296,30 @@ export class TaskHelperService {
     tenantId: string,
     payload: NetflixAutoReloadPayload,
   ): Promise<'HTTP_PREPARED' | 'DISPATCHED_TO_BOT'> {
-    // === JALUR UTAMA: Coba Prepare Reload via HTTP dulu (tanpa browser/bot) ===
-    try {
-      const accountService = this.moduleRef.get(AccountService, { strict: false });
-      if (accountService) {
-        this.logger.log(
-          `[AutoReloadHTTP] Task ${taskId} | Mencoba prepare reload via HTTP untuk ${payload.email}...`,
-          'TaskHelperService',
-        );
-        const prepRes = await accountService.prepareHttpReload(tenantId, payload.accountId);
-        this.logger.log(
-          `[AutoReloadHTTP] SIAP BAYAR | Task ${taskId} | Email: ${payload.email} | Paket: ${prepRes.planName} (${prepRes.planPrice}) | Billing: ${prepRes.billing}`,
-          'TaskHelperService',
-        );
-        return 'HTTP_PREPARED';
+    const skipHttp = Boolean((payload as any)?.skipHttp);
+    if (!skipHttp) {
+      // === JALUR UTAMA: Coba Prepare Reload via HTTP dulu (tanpa browser/bot) ===
+      try {
+        const accountService = this.moduleRef.get(AccountService, { strict: false });
+        if (accountService) {
+          this.logger.log(
+            `[AutoReloadHTTP] Task ${taskId} | Mencoba prepare reload via HTTP untuk ${payload.email}...`,
+            'TaskHelperService',
+          );
+          const prepRes = await accountService.prepareHttpReload(tenantId, payload.accountId);
+          this.logger.log(
+            `[AutoReloadHTTP] SIAP BAYAR | Task ${taskId} | Email: ${payload.email} | Paket: ${prepRes.planName} (${prepRes.planPrice}) | Billing: ${prepRes.billing}`,
+            'TaskHelperService',
+          );
+          return 'HTTP_PREPARED';
+        }
       }
-    }
-    catch (httpErr: any) {
-      this.logger.warn(
-        `[AutoReloadHTTP][${payload.email}] Gagal prepare via HTTP (${httpErr.message}) — fallback ke Bot Playwright...`,
-        'TaskHelperService',
-      );
+      catch (httpErr: any) {
+        this.logger.warn(
+          `[AutoReloadHTTP][${payload.email}] Gagal prepare via HTTP (${httpErr.message}) — fallback ke Bot Playwright...`,
+          'TaskHelperService',
+        );
+      }
     }
 
     // === FALLBACK: Dispatch ke Bot Playwright jika cookie mati / tidak ada sesi / gagal HTTP ===
