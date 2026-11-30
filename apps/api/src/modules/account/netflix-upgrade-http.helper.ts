@@ -72,6 +72,50 @@ function mergeCookieHeader(baseCookieHeader: string, setCookies: string[]): stri
     .join('; ');
 }
 
+function setSingleCookie(cookieHeader: string, name: string, value: string): string {
+  if (!name || !value) return cookieHeader;
+  return mergeCookieHeader(cookieHeader, [`${name}=${value}`]);
+}
+
+async function fetchWithRedirectCookies(
+  initialUrl: string,
+  initialCookieHeader: string,
+  headers: Record<string, string>,
+  maxHops = 5,
+): Promise<{ response: Response; finalUrl: string; cookieHeader: string }> {
+  let currentUrl = initialUrl;
+  let currentCookies = initialCookieHeader;
+
+  for (let hop = 0; hop < maxHops; hop++) {
+    const res = await fetch(currentUrl, {
+      method: 'GET',
+      headers: {
+        ...headers,
+        Cookie: currentCookies,
+      },
+      redirect: 'manual',
+    });
+
+    const setCookies = extractSetCookies(res.headers);
+    if (setCookies.length > 0) {
+      currentCookies = mergeCookieHeader(currentCookies, setCookies);
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) {
+        return { response: res, finalUrl: currentUrl, cookieHeader: currentCookies };
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+
+    return { response: res, finalUrl: currentUrl, cookieHeader: currentCookies };
+  }
+
+  throw new Error('Terlalu banyak redirect saat membuka /changeplan Netflix.');
+}
+
 function extractEsnPrefix(esn: string): string {
   // e.g. "NFCDCH-AP-NHUNRL..." -> "NFCDCH-AP-"
   const m = esn.match(/^([A-Z0-9]+-[A-Z0-9]+-)/);
@@ -191,13 +235,16 @@ export async function upgradeNetflixToPremiumHttp(
   targetPlanId = DEFAULT_PREMIUM_PLAN_ID,
   log: (msg: string) => void = () => {},
 ): Promise<NetflixUpgradeHttpResult> {
-  // Step 1: GET https://www.netflix.com/changeplan
+  // Step 1: GET https://www.netflix.com/changeplan (manual redirects so all Set-Cookie headers are preserved)
   log('[UpgradeHttp] Step 1: GET https://www.netflix.com/changeplan');
   let pageRes: Response;
+  let finalUrl = 'https://www.netflix.com/changeplan';
+  let activeCookieHeader = cookieHeader;
   try {
-    pageRes = await fetch('https://www.netflix.com/changeplan', {
-      method: 'GET',
-      headers: {
+    const fetched = await fetchWithRedirectCookies(
+      'https://www.netflix.com/changeplan',
+      cookieHeader,
+      {
         'User-Agent': MOBILE_UA,
         Accept:
           'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
@@ -206,10 +253,11 @@ export async function upgradeNetflixToPremiumHttp(
         'Sec-Fetch-Mode': 'navigate',
         'Sec-Fetch-Site': 'none',
         'Upgrade-Insecure-Requests': '1',
-        Cookie: cookieHeader,
       },
-      redirect: 'follow',
-    });
+    );
+    pageRes = fetched.response;
+    finalUrl = fetched.finalUrl;
+    activeCookieHeader = fetched.cookieHeader;
   } catch (err: any) {
     return {
       ok: false,
@@ -226,7 +274,6 @@ export async function upgradeNetflixToPremiumHttp(
     };
   }
 
-  const finalUrl = pageRes.url || '';
   const html = await pageRes.text();
 
   if (/\/login\b|\/id\/login\b|\/signin\b/i.test(finalUrl)) {
@@ -243,6 +290,7 @@ export async function upgradeNetflixToPremiumHttp(
   const esnMatch = html.match(/"esn":"([^"]+)"/);
   const buildIdMatch = html.match(/"BUILD_IDENTIFIER":"([^"]+)"/);
   const modeMatch = html.match(/"mode":"([^"]+)"/);
+  const pageFlwssnMatch = html.match(/"flwssn":"([^"]+)"/);
 
   if (!authUrlMatch) {
     const looksLikeLogin =
@@ -266,10 +314,11 @@ export async function upgradeNetflixToPremiumHttp(
   const esn = esnMatch ? decodeNetflixEscapes(esnMatch[1]) : 'NFCDCH-AP-000000000000000000000000000000';
   const buildId = buildIdMatch ? decodeNetflixEscapes(buildIdMatch[1]) : DEFAULT_BUILD_ID;
   const pageMode = modeMatch ? decodeNetflixEscapes(modeMatch[1]) : '';
+  const pageFlwssn = pageFlwssnMatch ? decodeNetflixEscapes(pageFlwssnMatch[1]) : '';
 
-  const pageSetCookies = extractSetCookies(pageRes.headers);
-  let activeCookieHeader =
-    pageSetCookies.length > 0 ? mergeCookieHeader(cookieHeader, pageSetCookies) : cookieHeader;
+  if (pageFlwssn) {
+    activeCookieHeader = setSingleCookie(activeCookieHeader, 'flwssn', pageFlwssn);
+  }
 
   if (/\/account\/membership/i.test(finalUrl) || (pageMode && pageMode !== 'changeSubscription' && !html.includes('changeSubscription'))) {
     log(`[UpgradeHttp] Not on changeSubscription page (url=${finalUrl}, mode=${pageMode})`);
@@ -400,8 +449,16 @@ export async function upgradeNetflixToPremiumHttp(
     };
   }
 
+  if (step2Result.flwssn) {
+    activeCookieHeader = setSingleCookie(
+      activeCookieHeader,
+      'flwssn',
+      String(step2Result.flwssn),
+    );
+  }
+
   log(
-    `[UpgradeHttp] Step 2 OK: mode=${step2Result.mode}, quoteId=${quoteId}, ${previousPlanName || '?'} -> ${targetPlanName || 'Premium'} (${targetPlanPrice || '-'}), isImmediateCharge=${isImmediateCharge}`,
+    `[UpgradeHttp] Step 2 OK: mode=${step2Result.mode}, flwssn=${step2Result.flwssn || '-'}, quoteId=${quoteId}, ${previousPlanName || '?'} -> ${targetPlanName || 'Premium'} (${targetPlanPrice || '-'}), isImmediateCharge=${isImmediateCharge}`,
   );
 
   // Step 3: POST changePlanAction -> finalize upgrade
@@ -477,11 +534,10 @@ export async function upgradeNetflixToPremiumHttp(
   const finalMode: string = step3Result.mode || '';
   const confirmFlag: string | undefined = step3Result?.fields?.paramsMap?.value?.confirm;
   const currentPlanFields = step3Result?.fields?.currentPlan?.fields;
-  const finalPlanName: string =
-    currentPlanFields?.localizedPlanName?.value || targetPlanName || 'Premium';
-  const finalPlanId: string = String(
-    currentPlanFields?.planId?.value || resolvedTargetPlanId,
-  );
+  const actualPlanName: string | null = currentPlanFields?.localizedPlanName?.value || null;
+  const actualPlanId: string | null = currentPlanFields?.planId?.value
+    ? String(currentPlanFields.planId.value)
+    : null;
   const finalPlanPrice: string | undefined =
     currentPlanFields?.planPrice?.value || targetPlanPrice;
   const finalVideoQuality: string | undefined = currentPlanFields?.videoQuality?.value;
@@ -490,21 +546,27 @@ export async function upgradeNetflixToPremiumHttp(
   const isSuccess =
     finalMode === 'yourAccount' ||
     confirmFlag === 'changeplan' ||
-    finalPlanId === String(resolvedTargetPlanId) ||
-    /premium/i.test(finalPlanName);
+    actualPlanId === String(resolvedTargetPlanId) ||
+    Boolean(actualPlanName && /premium/i.test(actualPlanName));
+
+  const finalPlanName = actualPlanName || targetPlanName || 'Premium';
+  const finalPlanId = actualPlanId || String(resolvedTargetPlanId);
 
   log(
-    `[UpgradeHttp] Step 3 result: mode=${finalMode}, confirm=${confirmFlag || '-'}, plan=${finalPlanName} (${finalPlanId}, ${finalPlanPrice || '-'}), nextBilling=${nextBillingDate || '-'}, success=${isSuccess}`,
+    `[UpgradeHttp] Step 3 result: mode=${finalMode}, confirm=${confirmFlag || '-'}, actualPlan=${actualPlanName || '-'} (${actualPlanId || '-'}), nextBilling=${nextBillingDate || '-'}, success=${isSuccess}`,
   );
 
   if (!isSuccess) {
     const errMsg = extractMoneyballError(step3Result);
+    log(
+      `[UpgradeHttp] Step 3 NOT confirmed (mode=${finalMode}, flwssn=${step3Result.flwssn || '-'}, fields=${Object.keys(step3Result.fields || {}).join(',')}): ${step3Raw.slice(0, 600)}`,
+    );
     return {
       ok: false,
       status: 'ERROR',
       message:
         errMsg ||
-        `Upgrade ke Premium belum terkonfirmasi oleh Netflix (mode: ${finalMode || 'unknown'}).`,
+        `Upgrade ke Premium ditolak/belum terkonfirmasi oleh Netflix (mode: ${finalMode || 'unknown'}).`,
     };
   }
 
