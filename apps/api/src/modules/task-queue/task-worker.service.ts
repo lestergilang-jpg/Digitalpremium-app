@@ -378,6 +378,8 @@ export class TaskWorkerService {
       }
 
       try {
+        let completedSynchronously = false;
+
         if (tm.taskData.context === SUBS_END_NOTIFY) {
           await this.taskHelperService.accountSubsEndNotify(tm.taskData.tenant_id, {
             ...(tm.taskData.payload as AccountSubsEndNotifyPayload),
@@ -385,7 +387,14 @@ export class TaskWorkerService {
           });
         }
         else if (tm.taskData.context === NETFLIX_RESET_PASSWORD) {
-          await this.taskHelperService.netflixResetPassword(tm.taskData.id, tm.taskData.tenant_id, tm.taskData.payload as NetflixResetPasswordPayload);
+          const resetOutcome = await this.taskHelperService.netflixResetPassword(
+            tm.taskData.id,
+            tm.taskData.tenant_id,
+            tm.taskData.payload as NetflixResetPasswordPayload,
+          );
+          if (resetOutcome === 'HTTP_COMPLETED') {
+            completedSynchronously = true;
+          }
         }
         else if (tm.taskData.context === NETFLIX_AUTO_RELOAD) {
           await this.taskHelperService.netflixAutoReload(tm.taskData.id, tm.taskData.tenant_id, tm.taskData.payload as NetflixAutoReloadPayload);
@@ -414,7 +423,7 @@ export class TaskWorkerService {
 
         await this.redisClient.xack(STREAM_KEY, CONSUMER_GROUP, tm.messageId);
 
-        const isAsyncNetflixTask = [
+        const isAsyncNetflixTask = !completedSynchronously && [
           NETFLIX_RESET_PASSWORD,
           NETFLIX_AUTO_RELOAD,
           NETFLIX_AUTO_UPGRADE,

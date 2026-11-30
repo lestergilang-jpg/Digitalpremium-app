@@ -76,6 +76,13 @@ import {
   prepareNetflixHttpReload,
   resolveReloadPlanIdFromVariant,
 } from './netflix-reload-http.helper';
+import {
+  calculatePostResetAccountState,
+  changeNetflixPasswordViaAccount,
+  changeNetflixPasswordViaResetLink,
+  generateRandomNetflixPassword,
+  mergeUpdatedCookiesIntoArray,
+} from './netflix-reset-http.helper';
 
 @Injectable()
 export class AccountService {
@@ -116,6 +123,8 @@ export class AccountService {
   private readonly NETFLIX_DETAILS_REFRESH_COOLDOWN_MS = 15 * 1000;
   private netflixProfileMutateCooldown: Map<string, number> = new Map();
   private readonly NETFLIX_PROFILE_MUTATE_COOLDOWN_MS = 30 * 1000;
+  private netflixResetHttpCooldown: Map<string, number> = new Map();
+  private readonly NETFLIX_RESET_HTTP_COOLDOWN_MS = 30 * 1000;
 
   constructor(
     private readonly paginationProvider: PaginationProvider,
@@ -1134,7 +1143,7 @@ export class AccountService {
     ]);
   }
 
-  async triggerReset(tenantId: string, accountId: string, targetBot?: string) {
+  async triggerReset(tenantId: string, accountId: string, targetBot?: string, skipHttp = false) {
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
@@ -1165,6 +1174,7 @@ export class AccountService {
         subscription_expiry: account.subscription_expiry?.toISOString() || '',
         variant_name: account.product_variant?.name || '',
         target_bot: targetBot,
+        skipHttp,
       };
 
       await transaction.commit();
@@ -3017,6 +3027,245 @@ export class AccountService {
       mode: 'http',
       message: 'Reload via HTTP dibatalkan. Tidak ada pembayaran yang diproses.',
     };
+  }
+
+  async resetPasswordViaHttp(
+    tenantId: string,
+    accountId: string,
+    options?: {
+      new_password?: string;
+      reset_link?: string;
+      auto_fallback_bot?: boolean;
+      target_bot?: string;
+    },
+  ) {
+    const cooldownKey = `${tenantId}:${accountId}`;
+    const lastReset = this.netflixResetHttpCooldown.get(cooldownKey) || 0;
+    const elapsed = Date.now() - lastReset;
+    if (elapsed < this.NETFLIX_RESET_HTTP_COOLDOWN_MS) {
+      const waitSec = Math.ceil((this.NETFLIX_RESET_HTTP_COOLDOWN_MS - elapsed) / 1000);
+      throw new BadRequestException(
+        `Tunggu ${waitSec} detik sebelum melakukan Reset via HTTP pada akun ini lagi.`,
+      );
+    }
+
+    const customPassword = options?.new_password?.trim();
+    if (customPassword && customPassword.length < 6) {
+      throw new BadRequestException('Sandi baru minimal 6 karakter.');
+    }
+    const newPassword = customPassword || generateRandomNetflixPassword();
+    const manualResetLink = options?.reset_link?.trim() || '';
+    const autoFallbackBot = options?.auto_fallback_bot !== false;
+
+    // 1. Ambil akun + email + password lama + subscription_expiry + varian
+    const accountTx = await this.postgresProvider.transaction();
+    let email = '';
+    let currentPassword = '';
+    let subscriptionExpiry: Date | null = null;
+    let variantName = '';
+    try {
+      await this.postgresProvider.setSchema(tenantId, accountTx);
+      const account = await this.accountRepository.findByPk(accountId, {
+        include: [
+          { model: Email, as: 'email' },
+          { model: ProductVariant, as: 'product_variant' },
+        ],
+        transaction: accountTx,
+      });
+      if (!account) throw new NotFoundException('Account not found');
+      email = account.email?.email || '';
+      currentPassword = account.account_password || '';
+      subscriptionExpiry = account.subscription_expiry || null;
+      variantName = account.product_variant?.name || '';
+      await accountTx.commit();
+    } catch (error) {
+      await accountTx.rollback();
+      throw error;
+    }
+
+    // 2. Ambil cookie sesi Netflix dari account_session
+    const emailFileName = email.toLowerCase().replace(/[.@]/g, '_');
+    let existingSessionData: any = null;
+    const sessionTx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, sessionTx);
+      const session = await this.accountSessionRepository.findOne({
+        where: { platform: 'netflix', identifier: emailFileName },
+        transaction: sessionTx,
+      });
+      existingSessionData = session?.session_data || null;
+      await sessionTx.commit();
+    } catch (error: any) {
+      await sessionTx.rollback();
+      this.logger.error(`[ResetHTTP] Failed reading session: ${error.message}`, error.stack, 'AccountService');
+    }
+
+    const cookieHeader = buildNetflixWebCookieHeader(existingSessionData?.cookies || []);
+    let successMethod: 'http_account' | 'http_email_link' | null = null;
+    let updatedCookies: Record<string, string> | undefined;
+    let lastErrorReason = '';
+
+    this.netflixResetHttpCooldown.set(cooldownKey, Date.now());
+
+    // === JALUR 1: Via Akun HTTP (jika punya cookie + sandi lama & tidak dipaksa pakai manual reset_link) ===
+    if (!manualResetLink && cookieHeader && currentPassword) {
+      this.logger.log(`[ResetHTTP][${email}] Mencoba Jalur 1 (HTTP via akun /password)...`, 'AccountService');
+      const res1 = await changeNetflixPasswordViaAccount(cookieHeader, currentPassword, newPassword);
+      if (res1.ok) {
+        successMethod = 'http_account';
+        updatedCookies = res1.updatedCookies;
+      } else {
+        lastErrorReason = res1.message;
+        this.logger.warn(
+          `[ResetHTTP][${email}] Jalur 1 gagal (${res1.reason}): ${res1.message}`,
+          'AccountService',
+        );
+        if (res1.reason === 'RATE_LIMITED') {
+          throw new BadRequestException(res1.message);
+        }
+      }
+    } else if (!manualResetLink) {
+      lastErrorReason = !cookieHeader
+        ? 'Cookie sesi Netflix belum tersedia'
+        : 'Sandi lama belum tercatat di database';
+      this.logger.log(`[ResetHTTP][${email}] Lewati Jalur 1 (${lastErrorReason}), cek Jalur 2...`, 'AccountService');
+    }
+
+    // === JALUR 2: Via Link Reset Email (manual atau otomatis dari tabel email_message GAS < 15 menit) ===
+    if (!successMethod) {
+      let candidateLink = manualResetLink;
+      if (!candidateLink) {
+        const mailTx = await this.postgresProvider.transaction();
+        try {
+          await this.postgresProvider.setSchema(tenantId, mailTx);
+          const rows: any[] = await this.postgresProvider.rawQuery(
+            `SELECT parsed_data, created_at
+             FROM email_message
+             WHERE LOWER(recipient_email) = LOWER(:email)
+               AND parsed_data ILIKE '%netflix.com/password%'
+               AND created_at >= NOW() - INTERVAL '15 minutes'
+             ORDER BY id DESC
+             LIMIT 1`,
+            {
+              replacements: { email },
+              transaction: mailTx,
+              type: QueryTypes.SELECT,
+            },
+          );
+          await mailTx.commit();
+          if (rows?.[0]?.parsed_data) {
+            const linkMatch = String(rows[0].parsed_data).match(/https:\/\/www\.netflix\.com\/password[^\s>"']+/);
+            if (linkMatch) candidateLink = linkMatch[0];
+          }
+        } catch (err: any) {
+          await mailTx.rollback();
+          this.logger.warn(`[ResetHTTP][${email}] Gagal cek email_message GAS: ${err.message}`, 'AccountService');
+        }
+      }
+
+      if (candidateLink) {
+        this.logger.log(`[ResetHTTP][${email}] Mencoba Jalur 2 (HTTP via link reset email GAS)...`, 'AccountService');
+        const res2 = await changeNetflixPasswordViaResetLink(candidateLink, newPassword);
+        if (res2.ok) {
+          successMethod = 'http_email_link';
+          updatedCookies = res2.updatedCookies;
+        } else {
+          lastErrorReason = res2.message;
+          this.logger.warn(
+            `[ResetHTTP][${email}] Jalur 2 gagal (${res2.reason}): ${res2.message}`,
+            'AccountService',
+          );
+        }
+      }
+    }
+
+    // === JIKA SUKSES VIA JALUR 1 ATAU JALUR 2 ===
+    if (successMethod) {
+      // 1. Simpan cookie baru / hasil rotasi ke account_session jika ada
+      let cookiesRefreshed = false;
+      if (updatedCookies && Object.keys(updatedCookies).length > 0) {
+        const mergedCookies = mergeUpdatedCookiesIntoArray(
+          existingSessionData?.cookies || [],
+          updatedCookies,
+        );
+        const saveCookieTx = await this.postgresProvider.transaction();
+        try {
+          await this.postgresProvider.setSchema(tenantId, saveCookieTx);
+          const existing = await this.accountSessionRepository.findOne({
+            where: { platform: 'netflix', identifier: emailFileName },
+            transaction: saveCookieTx,
+          });
+          const nextSessionData = {
+            ...(existingSessionData || {}),
+            cookies: mergedCookies,
+          };
+          if (existing) {
+            await existing.update({ session_data: nextSessionData }, { transaction: saveCookieTx });
+          } else {
+            await this.accountSessionRepository.create(
+              {
+                platform: 'netflix',
+                identifier: emailFileName,
+                session_data: nextSessionData,
+              },
+              { transaction: saveCookieTx },
+            );
+          }
+          await saveCookieTx.commit();
+          cookiesRefreshed = true;
+        } catch (cookieErr: any) {
+          await saveCookieTx.rollback();
+          this.logger.warn(`[ResetHTTP][${email}] Gagal simpan cookie terbaru: ${cookieErr.message}`, 'AccountService');
+        }
+      }
+
+      // 2. Hitung status akun pasca-reset (aturan WIB sama persis dengan Bot2) & update DB
+      const nextState = calculatePostResetAccountState(subscriptionExpiry);
+      const shouldSwitch = variantName.toLowerCase() !== 'harian' && variantName !== '';
+      await this.update(tenantId, accountId, {
+        account_password: newPassword,
+        status: nextState.status,
+        switch_to_harian: shouldSwitch,
+      } as UpdateAccountDto);
+
+      this.netflixDetailsCache.delete(cooldownKey);
+
+      this.logger.log(
+        `[ResetHTTP][${email}] SUCCESS via ${successMethod}! newPassword=${newPassword}, status=${nextState.status} (${nextState.reason}), switchToHarian=${shouldSwitch}`,
+        'AccountService',
+      );
+
+      return {
+        status: 'SUCCESS',
+        method: successMethod,
+        message:
+          successMethod === 'http_account'
+            ? `Reset password via HTTP berhasil! Sandi baru: ${newPassword} (Status: ${nextState.status})`
+            : `Reset password via link email GAS berhasil! Sandi baru: ${newPassword} (Status: ${nextState.status})`,
+        newPassword,
+        accountStatus: nextState.status,
+        statusReason: nextState.reason,
+        cookiesRefreshed,
+      };
+    }
+
+    // === JALUR 3: Smart Auto-Fallback ke Bot Playwright (untuk /id/loginhelp + reCAPTCHA) ===
+    if (autoFallbackBot) {
+      this.logger.log(
+        `[ResetHTTP][${email}] Fallback otomatis ke Bot Playwright (${lastErrorReason})...`,
+        'AccountService',
+      );
+      await this.triggerReset(tenantId, accountId, options?.target_bot, true);
+      return {
+        status: 'FALLBACK_BOT',
+        method: 'bot_fallback',
+        message: `${lastErrorReason}. Tugas otomatis dialihkan ke Bot Reset Password (via email /loginhelp).`,
+      };
+    }
+
+    throw new BadRequestException(
+      `Reset via HTTP gagal (${lastErrorReason}). Aktifkan auto-fallback Bot atau tempelkan link reset dari email GAS.`,
+    );
   }
 
   async syncCookiesFromBot(tenantId: string, email: string, botName: string, accountId: string) {

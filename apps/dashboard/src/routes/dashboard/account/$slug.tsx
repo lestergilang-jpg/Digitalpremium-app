@@ -208,6 +208,11 @@ function RouteComponent() {
   const [dialogNetflixDetailOpen, setDialogNetflixDetailOpen] = useState<boolean>(false)
   const [netflixDetailAccount, setNetflixDetailAccount] = useState<Account | null>(null)
   const [netflixLiveDetail, setNetflixLiveDetail] = useState<NetflixLiveDetails | null>(null)
+  const [dialogResetHttpOpen, setDialogResetHttpOpen] = useState<boolean>(false)
+  const [resetHttpAccount, setResetHttpAccount] = useState<Account | null>(null)
+  const [resetHttpPassword, setResetHttpPassword] = useState<string>('')
+  const [resetHttpLink, setResetHttpLink] = useState<string>('')
+  const [resetHttpAutoFallback, setResetHttpAutoFallback] = useState<boolean>(true)
   const [dialogImportCookiesOpen, setDialogImportCookiesOpen] = useState<boolean>(false)
   const [importCookiesValue, setImportCookiesValue] = useState<string>('')
   const [dialogSyncCookiesOpen, setDialogSyncCookiesOpen] = useState<boolean>(false)
@@ -1145,6 +1150,64 @@ function RouteComponent() {
     },
   })
 
+  const resetPasswordHttpMutation = useMutation({
+    mutationFn: async ({
+      account,
+      newPassword,
+      resetLink,
+      autoFallbackBot,
+    }: {
+      account: Account
+      newPassword?: string
+      resetLink?: string
+      autoFallbackBot: boolean
+    }) => {
+      toast.loading(`Memproses Reset via HTTP untuk ${account.email.email}...`, {
+        id: `http-reset-${account.id}`,
+      })
+      const targetBot = localStorage.getItem('local_target_bot') || undefined
+      return accountService.resetPasswordHttp(account.id, {
+        new_password: newPassword || undefined,
+        reset_link: resetLink || undefined,
+        auto_fallback_bot: autoFallbackBot,
+        target_bot: targetBot,
+      })
+    },
+    onSuccess: (res, vars) => {
+      if (res.status === 'FALLBACK_BOT') {
+        toast.info(res.message, { id: `http-reset-${vars.account.id}`, duration: 7000 })
+      } else {
+        toast.success(res.message, { id: `http-reset-${vars.account.id}`, duration: 7000 })
+        queryClient.invalidateQueries({ queryKey: ['accounts'] })
+      }
+      setDialogResetHttpOpen(false)
+    },
+    onError: (error: Error, vars) => {
+      toast.error(`Reset via HTTP gagal: ${error.message}`, {
+        id: `http-reset-${vars.account.id}`,
+        duration: 7000,
+      })
+    },
+  })
+
+  const handleOpenResetHttp = (account: Account) => {
+    setResetHttpAccount(account)
+    setResetHttpPassword('')
+    setResetHttpLink('')
+    setResetHttpAutoFallback(true)
+    setDialogResetHttpOpen(true)
+  }
+
+  const handleSubmitResetHttp = () => {
+    if (!resetHttpAccount) return
+    resetPasswordHttpMutation.mutate({
+      account: resetHttpAccount,
+      newPassword: resetHttpPassword.trim() || undefined,
+      resetLink: resetHttpLink.trim() || undefined,
+      autoFallbackBot: resetHttpAutoFallback,
+    })
+  }
+
   const triggerUpgradeMutation = useMutation({
     mutationFn: (accountId: string) => {
       const targetBot = localStorage.getItem('local_target_bot') || undefined
@@ -1907,6 +1970,18 @@ function RouteComponent() {
                                     </span>
                                     {' '}
                                     Reset Now
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    disabled={resetPasswordHttpMutation.isPending && resetPasswordHttpMutation.variables?.account.id === account.id}
+                                    onSelect={() => handleOpenResetHttp(account)}
+                                  >
+                                    <span>
+                                      {resetPasswordHttpMutation.isPending && resetPasswordHttpMutation.variables?.account.id === account.id
+                                        ? <Loader2 className="animate-spin" />
+                                        : <Zap />}
+                                    </span>
+                                    {' '}
+                                    Reset via HTTP
                                   </DropdownMenuItem>
                                   <DropdownMenuItem
                                     onSelect={() => handleTriggerReload(account)}
@@ -2851,6 +2926,95 @@ function RouteComponent() {
         }}
         onSaveProfiles={handleSaveNetflixProfiles}
       />
+
+      <Dialog open={dialogResetHttpOpen} onOpenChange={setDialogResetHttpOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Zap className="size-4 text-amber-500" />
+              Reset Password Netflix via HTTP
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {resetHttpAccount?.email.email}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="rounded-md bg-muted/50 p-3 text-xs text-muted-foreground space-y-1">
+              <p>
+                • Jika cookie sesi aktif &amp; sandi lama cocok: langsung ganti sandi via HTTP (
+                <strong className="text-foreground">&lt; 1 detik</strong>
+                , keluar semua perangkat).
+              </p>
+              <p>
+                • Jika sesi mati / sandi lama salah: otomatis cek link reset terbaru di email GAS, atau fallback ke Bot.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs">Sandi Baru (Opsional)</Label>
+              <Input
+                value={resetHttpPassword}
+                onChange={e => setResetHttpPassword(e.target.value)}
+                placeholder="Kosongkan = auto generate (3 huruf + 3 angka)"
+                disabled={resetPasswordHttpMutation.isPending}
+                className="h-9 text-xs"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs">Link Reset Email Netflix (Opsional)</Label>
+              <Input
+                value={resetHttpLink}
+                onChange={e => setResetHttpLink(e.target.value)}
+                placeholder="https://www.netflix.com/password?g=...&nftoken=..."
+                disabled={resetPasswordHttpMutation.isPending}
+                className="h-9 text-xs"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Kosongkan agar sistem cek sesi login &amp; email GAS secara otomatis.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <Checkbox
+                id="reset-http-fallback"
+                checked={resetHttpAutoFallback}
+                onCheckedChange={v => setResetHttpAutoFallback(Boolean(v))}
+                disabled={resetPasswordHttpMutation.isPending}
+              />
+              <Label htmlFor="reset-http-fallback" className="text-xs cursor-pointer">
+                Auto fallback ke Bot Playwright jika sesi mati / butuh /loginhelp
+              </Label>
+            </div>
+          </div>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="outline" disabled={resetPasswordHttpMutation.isPending}>
+                Batal
+              </Button>
+            </DialogClose>
+            <Button
+              onClick={handleSubmitResetHttp}
+              disabled={resetPasswordHttpMutation.isPending}
+              className="cursor-pointer"
+            >
+              {resetPasswordHttpMutation.isPending
+                ? (
+                    <>
+                      <Loader2 className="size-4 mr-1.5 animate-spin" />
+                      Memproses...
+                    </>
+                  )
+                : (
+                    <>
+                      <Zap className="size-4 mr-1.5" />
+                      Jalankan Reset HTTP
+                    </>
+                  )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   )
 }

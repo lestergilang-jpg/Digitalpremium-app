@@ -24,6 +24,7 @@ export interface NetflixResetPasswordPayload {
   subscription_expiry: string;
   variant_name: string;
   target_bot?: string;
+  skipHttp?: boolean;
 }
 
 export interface NetflixAutoReloadPayload {

@@ -267,6 +267,22 @@ export class AccountController {
     return this.accountService.triggerReset(request.tenant_id!, id, body?.target_bot);
   }
 
+  @Post(':id/reset-http')
+  @RequirePermissions('account.edit')
+  resetAccountHttp(
+    @Param('id') id: string,
+    @Body()
+    body: {
+      new_password?: string;
+      reset_link?: string;
+      auto_fallback_bot?: boolean;
+      target_bot?: string;
+    },
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.resetPasswordViaHttp(request.tenant_id!, id, body);
+  }
+
   @Post(':id/reload')
   @RequirePermissions('account.edit')
   reloadAccount(

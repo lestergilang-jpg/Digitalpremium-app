@@ -256,6 +256,16 @@ export interface PrepareHttpReloadResponse {
   wasCancelledFirst?: boolean
 }
 
+export interface ResetHttpResponse {
+  status: 'SUCCESS' | 'FALLBACK_BOT' | 'FAILED'
+  method: 'http_account' | 'http_email_link' | 'bot_fallback'
+  message: string
+  newPassword?: string
+  accountStatus?: string
+  statusReason?: string
+  cookiesRefreshed?: boolean
+}
+
 export interface NetflixUpdateProfilesResponse {
   status: 'OK' | 'NO_SESSION' | 'SESSION_EXPIRED' | 'RATE_LIMITED' | 'COOLDOWN' | 'ERROR'
   message: string
@@ -910,6 +920,33 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
       const data = await parseApiResponse(response)
       if (!response.ok) {
         throw new Error(data.message || 'Gagal menyiapkan Reload via HTTP')
+      }
+      return data
+    },
+    resetPasswordHttp: async (
+      accountId: string,
+      payload?: {
+        new_password?: string
+        reset_link?: string
+        auto_fallback_bot?: boolean
+        target_bot?: string
+      },
+    ): Promise<ResetHttpResponse> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account/${accountId}/reset-http`,
+        undefined,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload || {}),
+        },
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        throw new Error(data.message || 'Gagal melakukan Reset via HTTP')
       }
       return data
     },
