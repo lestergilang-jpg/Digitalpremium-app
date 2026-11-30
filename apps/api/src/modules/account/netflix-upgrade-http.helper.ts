@@ -6,11 +6,28 @@ const MOBILE_UA =
 const DEFAULT_BUILD_ID = process.env.NETFLIX_WEB_APP_VERSION || 'vf7eddfd4';
 const HAWKINS_VERSION = process.env.NETFLIX_HAWKINS_VERSION || '6.1.1';
 const DEFAULT_PREMIUM_PLAN_ID = process.env.NETFLIX_PREMIUM_PLAN_ID || '3108';
-const MFA_FLOW_PQ_ID =
-  process.env.NETFLIX_PQ_MFA_FLOW || 'babf907e-fb1f-4064-985c-f0b4b3d1040b';
+const DEFAULT_PRICE_TIER = process.env.NETFLIX_PREMIUM_PRICE_TIER || 'ID_TIER2008';
 
-const AUI_PATH_EVALUATOR_URL =
-  'https://www.netflix.com/api/aui/pathEvaluator/web/%5E2.0.0?landingURL=%2Fchangeplan&landingOrigin=https%3A%2F%2Fwww.netflix.com&inapp=false&languages=id-ID&netflixClientPlatform=browser&method=call&callPath=%5B%22aui%22%2C%22moneyball%22%2C%22next%22%5D&falcor_server=0.1.0';
+const UPGRADE_PQ = {
+  changePlanTemplate:
+    process.env.NETFLIX_PQ_CHANGE_PLAN_TEMPLATE || '66176ed8-e3e3-4f29-a043-f98486f3af00',
+  mfaNextNode:
+    process.env.NETFLIX_PQ_MFA_FLOW || 'babf907e-fb1f-4064-985c-f0b4b3d1040b',
+  clcsHookV2:
+    process.env.NETFLIX_PQ_CLCS_HOOK_V2 || 'd3029e4f-3688-478b-b6b9-dde1e7d56980',
+  clcsScreenUpdate:
+    process.env.NETFLIX_PQ_SCREEN_UPDATE || '2acce0b3-6b27-4c5c-b3e1-79d35192cc6a',
+  changePlanConfirm:
+    process.env.NETFLIX_PQ_CHANGE_PLAN_CONFIRM || '2bbb6a71-fbfe-4fe4-8fd4-321a4c106064',
+  changePlanUpdateMemberPlan:
+    process.env.NETFLIX_PQ_CHANGE_PLAN_UPDATE || '4c974f2c-fab5-4a74-8adf-836ccba0ae1a',
+};
+
+export interface NetflixUpgradeHttpOptions {
+  targetPlanId?: string;
+  waitForOtp?: (requestedAt: Date) => Promise<string | null>;
+  log?: (msg: string) => void;
+}
 
 export interface NetflixUpgradeHttpResult {
   ok: boolean;
@@ -23,6 +40,7 @@ export interface NetflixUpgradeHttpResult {
     | 'NOT_ELIGIBLE'
     | 'ERROR';
   message: string;
+  usedOtpMfa?: boolean;
   planId?: string;
   planName?: string;
   planPrice?: string;
@@ -76,11 +94,6 @@ function mergeCookieHeader(baseCookieHeader: string, setCookies: string[]): stri
     .join('; ');
 }
 
-function setSingleCookie(cookieHeader: string, name: string, value: string): string {
-  if (!name || !value) return cookieHeader;
-  return mergeCookieHeader(cookieHeader, [`${name}=${value}`]);
-}
-
 async function fetchWithRedirectCookies(
   initialUrl: string,
   initialCookieHeader: string,
@@ -120,126 +133,155 @@ async function fetchWithRedirectCookies(
   throw new Error('Terlalu banyak redirect saat membuka /changeplan Netflix.');
 }
 
-function extractEsnPrefix(esn: string): string {
-  // e.g. "NFCDCH-AP-NHUNRL..." -> "NFCDCH-AP-"
-  const m = esn.match(/^([A-Z0-9]+-[A-Z0-9]+-)/);
-  if (m) return m[1];
-  return 'NFCDCH-AP-';
-}
-
-function buildAuiHeaders(
+async function postNetflixGql(
   cookieHeader: string,
   buildId: string,
-  esn: string,
-): Record<string, string> {
-  return {
+  operationName: string,
+  pqId: string,
+  variables: Record<string, any>,
+  clientContext: Record<string, any> = { appstate: 'foreground' },
+  includeClcsBucket = false,
+): Promise<{
+  status: number;
+  ok: boolean;
+  json: any;
+  raw: string;
+  cookieHeader: string;
+}> {
+  const headers: Record<string, string> = {
     Accept: '*/*',
     'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
-    'Content-Type': 'application/x-www-form-urlencoded',
+    'Content-Type': 'application/json',
     Origin: 'https://www.netflix.com',
     Referer: 'https://www.netflix.com/changeplan',
     'User-Agent': MOBILE_UA,
-    'x-netflix.browsername': 'Chrome Mobile',
-    'x-netflix.browserversion': '158',
-    'x-netflix.client.request.name': 'ui/xhrUnclassified',
-    'x-netflix.clienttype': 'akira',
-    'x-netflix.esn': esn,
-    'x-netflix.esnprefix': extractEsnPrefix(esn),
-    'x-netflix.nq.stack': 'prod',
-    'x-netflix.osfullname': 'Android',
-    'x-netflix.osname': 'Android',
-    'x-netflix.osversion': '0.0.0',
+    'x-netflix.context.app-version': buildId,
+    'x-netflix.context.form-factor': 'phone',
+    'x-netflix.context.from-app': 'false',
+    'x-netflix.context.hawkins-version': HAWKINS_VERSION,
+    'x-netflix.context.is-android-stub-app': 'false',
+    'x-netflix.context.is-android-webview': 'false',
+    'x-netflix.context.is-consumption-only': 'false',
+    'x-netflix.context.is-inapp-browser': 'false',
+    'x-netflix.context.is-ios-webview': 'false',
+    'x-netflix.context.locales': 'id-id',
+    'x-netflix.context.operation-name': operationName,
+    'x-netflix.context.ui-flavor': 'akira',
     'x-netflix.request.attempt': '1',
-    'x-netflix.request.client.context': JSON.stringify({ appstate: 'foreground' }),
+    'x-netflix.request.client.context': JSON.stringify(clientContext),
     'x-netflix.request.id': crypto.randomUUID().replace(/-/g, ''),
-    'x-netflix.request.routing': JSON.stringify({
-      path: '/nq/aui/endpoint/%5E1.0.0-web/pathEvaluator',
-      control_tag: 'auinqweb',
-    }),
-    'x-netflix.uiversion': buildId,
+    'x-netflix.request.originating.url': 'https://www.netflix.com/changeplan',
+    'x-netflix.request.toplevel.uuid': crypto.randomUUID(),
     Cookie: cookieHeader,
+  };
+  if (includeClcsBucket) {
+    headers['x-netflix.request.clcs.bucket'] = 'high';
+  }
+
+  const res = await fetch('https://www.netflix.com/graphql', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      operationName,
+      variables,
+      extensions: {
+        persistedQuery: {
+          id: pqId,
+          version: 102,
+        },
+      },
+    }),
+  });
+
+  const setCookies = extractSetCookies(res.headers);
+  const nextCookies =
+    setCookies.length > 0 ? mergeCookieHeader(cookieHeader, setCookies) : cookieHeader;
+
+  const raw = await res.text();
+  let json: any = null;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    json = null;
+  }
+
+  return {
+    status: res.status,
+    ok: res.ok,
+    json,
+    raw,
+    cookieHeader: nextCookies,
   };
 }
 
-function extractMoneyballError(result: any): string | null {
-  const fields = result?.fields;
-  if (!fields || typeof fields !== 'object') return null;
-
-  if (fields.errorCode?.value) {
-    return String(fields.errorCode.value);
+function findRequestScreenUpdateInEffectTree(effectTree: any): string | null {
+  if (!effectTree || typeof effectTree !== 'object') return null;
+  if (typeof effectTree.requestScreenUpdate_serverScreenUpdate === 'string') {
+    return effectTree.requestScreenUpdate_serverScreenUpdate;
   }
-  if (fields.errorMessage?.value) {
-    return String(fields.errorMessage.value);
-  }
-  const messages = fields.messages?.value || fields.messages;
-  if (messages && typeof messages === 'object') {
-    for (const val of Object.values(messages)) {
-      if (typeof val === 'string' && /gagal|error|tidak dapat|unable|declined|denied/i.test(val)) {
-        return val;
+  if (Array.isArray(effectTree.nodes)) {
+    for (const node of effectTree.nodes) {
+      if (
+        node?.__typename === 'CLCSRequestScreenUpdate' &&
+        typeof node.requestScreenUpdate_serverScreenUpdate === 'string'
+      ) {
+        return node.requestScreenUpdate_serverScreenUpdate;
       }
     }
   }
   return null;
 }
 
-/**
- * Detect current plan & target Premium planId directly from GET /changeplan HTML.
- */
-function parseChangePlanHtmlInfo(html: string, targetPlanId: string): {
-  currentPlanId: string | null;
-  resolvedTargetPlanId: string;
-  alreadyPremium: boolean;
-} {
-  const decoded = html.replace(/\\x22/g, '"').replace(/\\x2F/g, '/');
-
-  // 1. Check planTags: {"4120":"current_plan"} or {"3108":"current_plan"}
-  let currentPlanId: string | null = null;
-  const planTagsMatch = decoded.match(
-    /"planTags":\{"fieldType":"Custom","value":\{([^}]+)\}\}/,
-  );
-  if (planTagsMatch) {
-    const tagMatch = planTagsMatch[1].match(/"(\d+)":"current_plan"/);
-    if (tagMatch) {
-      currentPlanId = tagMatch[1];
+function findClcsErrorMessage(nodes: any[]): string | null {
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    if (node.inputPinCode_initialErrorMessage?.value) {
+      return String(node.inputPinCode_initialErrorMessage.value);
+    }
+    if (node.pinEntry_initialErrorMessage?.value) {
+      return String(node.pinEntry_initialErrorMessage.value);
+    }
+    if (node.initialErrorMessage?.value) {
+      return String(node.initialErrorMessage.value);
+    }
+    if (node.errorMessage?.value) {
+      return String(node.errorMessage.value);
     }
   }
+  return null;
+}
 
-  // 2. Try finding UltraHD / Premium planId from products list if targetPlanId isn't explicitly present
-  let resolvedTargetPlanId = targetPlanId;
-  const premiumMatch = decoded.match(
-    /"planName":\{"fieldType":"String","value":"Premium"\}[\s\S]{0,600}?"productId":\{"fieldType":"Numeric","value":(\d+)\}/,
+function extractGqlErrorText(json: any): string | null {
+  if (!Array.isArray(json?.errors) || json.errors.length === 0) return null;
+  return (
+    json.errors
+      .map((e: any) => e?.message || e?.extensions?.errorType)
+      .filter(Boolean)
+      .join('; ') || 'GraphQL error'
   );
-  if (premiumMatch && !decoded.includes(`"value":${targetPlanId}`)) {
-    resolvedTargetPlanId = premiumMatch[1];
-  }
-
-  // 3. Check if Premium plan itself is marked currentPlan: true
-  let alreadyPremium = currentPlanId === resolvedTargetPlanId;
-  if (!alreadyPremium) {
-    const targetBlockRe = new RegExp(
-      `"productId":\\{"fieldType":"Numeric","value":${resolvedTargetPlanId}\\}[\\s\\S]{0,900}?"currentPlan":\\{"fieldType":"Boolean","value":(true|false)\\}`,
-    );
-    const tbMatch = decoded.match(targetBlockRe);
-    if (tbMatch && tbMatch[1] === 'true') {
-      alreadyPremium = true;
-    }
-  }
-
-  return { currentPlanId, resolvedTargetPlanId, alreadyPremium };
 }
 
 /**
- * Upgrade a Netflix account plan to Premium (3108) directly via HTTP (3 requests):
- *   1) GET  https://www.netflix.com/changeplan -> extract authURL, esn, BUILD_IDENTIFIER & verify not already Premium
- *   2) POST /api/aui/pathEvaluator (action=continueAction, productChoice=3108) -> get changeSubscriptionQuoteId
- *   3) POST /api/aui/pathEvaluator (action=changePlanAction, quoteId, isImmediateCharge, productChoice="3108") -> confirm
+ * Upgrade a Netflix account plan to Premium (3108) via pure GraphQL HTTP flow (verified from httpotpupgrade.har):
+ *   1) GET  /changeplan -> warm cookies, detect /login redirect, grab BUILD_IDENTIFIER
+ *   2) POST ChangePlanTemplate -> get ownerGuid, currentPlanId, eligibility, target priceTier
+ *   3) POST GrowthGetNextNodeForMfaFlow -> check if MFA OTP is needed
+ *   4) If MFA_SELECT_FACTOR:
+ *        4a) POST CLCSHookV2 (initiateMfaFlow) -> extract Email OTP button token
+ *        4b) POST CLCSScreenUpdate (mfaSelectFactor) -> trigger Email OTP & extract Submit button token
+ *        4c) Wait for 6-digit OTP email from GAS via `waitForOtp(otpRequestedAt)`
+ *        4d) POST CLCSScreenUpdate (CollectOtpInput, challengeOtp) -> verify OTP -> CLCSDismiss
+ *   5) POST ChangePlanConfirm (targetPlanId) -> get quoteId, isImmediateCharge, plan metadata
+ *   6) POST ChangePlanUpdateMemberPlan -> finalize -> PLAN_CHANGE_SUCCESS
  */
 export async function upgradeNetflixToPremiumHttp(
   cookieHeader: string,
-  targetPlanId = DEFAULT_PREMIUM_PLAN_ID,
-  log: (msg: string) => void = () => {},
+  options: NetflixUpgradeHttpOptions = {},
 ): Promise<NetflixUpgradeHttpResult> {
-  // Step 1: GET https://www.netflix.com/changeplan (manual redirects so all Set-Cookie headers are preserved)
+  const targetPlanId = options.targetPlanId || DEFAULT_PREMIUM_PLAN_ID;
+  const log = options.log || (() => {});
+
+  // Step 1: GET https://www.netflix.com/changeplan
   log('[UpgradeHttp] Step 1: GET https://www.netflix.com/changeplan');
   let pageRes: Response;
   let finalUrl = 'https://www.netflix.com/changeplan';
@@ -279,8 +321,7 @@ export async function upgradeNetflixToPremiumHttp(
   }
 
   const html = await pageRes.text();
-
-  if (/\/login\b|\/id\/login\b|\/signin\b/i.test(finalUrl)) {
+  if (/\/login\b|\/id\/login\b|\/signin\b/i.test(finalUrl) || /"mode":"login"/i.test(html)) {
     log(`[UpgradeHttp] Redirected to login: ${finalUrl}`);
     return {
       ok: false,
@@ -290,59 +331,86 @@ export async function upgradeNetflixToPremiumHttp(
     };
   }
 
-  const authUrlMatch = html.match(/"authURL":"([^"]+)"/);
-  const esnMatch = html.match(/"esn":"([^"]+)"/);
   const buildIdMatch = html.match(/"BUILD_IDENTIFIER":"([^"]+)"/);
-  const modeMatch = html.match(/"mode":"([^"]+)"/);
-  const pageFlwssnMatch = html.match(/"flwssn":"([^"]+)"/);
+  const buildId = buildIdMatch ? decodeNetflixEscapes(buildIdMatch[1]) : DEFAULT_BUILD_ID;
 
-  if (!authUrlMatch) {
-    const looksLikeLogin =
-      /"mode":"login"/i.test(html) || /data-uia="login-page-title"/i.test(html);
-    if (looksLikeLogin) {
-      return {
-        ok: false,
-        status: 'SESSION_EXPIRED',
-        message: 'Cookie sesi Netflix sudah tidak aktif. Silakan Import Cookies baru.',
-      };
-    }
-    log(`[UpgradeHttp] Missing authURL on /changeplan (status=${pageRes.status}, url=${finalUrl})`);
+  // Step 2: POST ChangePlanTemplate
+  log('[UpgradeHttp] Step 2: POST /graphql ChangePlanTemplate');
+  let tplRes: Awaited<ReturnType<typeof postNetflixGql>>;
+  try {
+    tplRes = await postNetflixGql(
+      activeCookieHeader,
+      buildId,
+      'ChangePlanTemplate',
+      UPGRADE_PQ.changePlanTemplate,
+      {},
+    );
+    activeCookieHeader = tplRes.cookieHeader;
+  } catch (err: any) {
     return {
       ok: false,
       status: 'ERROR',
-      message: 'Gagal membaca token authURL dari halaman /changeplan Netflix.',
+      message: `Gagal memuat ChangePlanTemplate: ${err?.message || err}`,
     };
   }
 
-  const authURL = decodeNetflixEscapes(authUrlMatch[1]);
-  const esn = esnMatch ? decodeNetflixEscapes(esnMatch[1]) : 'NFCDCH-AP-000000000000000000000000000000';
-  const buildId = buildIdMatch ? decodeNetflixEscapes(buildIdMatch[1]) : DEFAULT_BUILD_ID;
-  const pageMode = modeMatch ? decodeNetflixEscapes(modeMatch[1]) : '';
-  const pageFlwssn = pageFlwssnMatch ? decodeNetflixEscapes(pageFlwssnMatch[1]) : '';
-
-  if (pageFlwssn) {
-    activeCookieHeader = setSingleCookie(activeCookieHeader, 'flwssn', pageFlwssn);
-  }
-
-  if (/\/account\/membership/i.test(finalUrl) || (pageMode && pageMode !== 'changeSubscription' && !html.includes('changeSubscription'))) {
-    log(`[UpgradeHttp] Not on changeSubscription page (url=${finalUrl}, mode=${pageMode})`);
+  if (tplRes.status === 403 || tplRes.status === 429) {
     return {
       ok: false,
-      status: 'NOT_ELIGIBLE',
-      message:
-        'Akun tidak berada di halaman ubah paket (kemungkinan keanggotaan tidak aktif / sedang dibatalkan / tidak bisa ubah paket).',
+      status: 'RATE_LIMITED',
+      message: `Netflix membatasi permintaan (HTTP ${tplRes.status}).`,
     };
   }
 
-  const { currentPlanId, resolvedTargetPlanId, alreadyPremium } = parseChangePlanHtmlInfo(
-    html,
-    targetPlanId,
-  );
+  const tplErr = extractGqlErrorText(tplRes.json);
+  if (tplErr) {
+    if (/unauth|login|session|member/i.test(tplErr)) {
+      return {
+        ok: false,
+        status: 'SESSION_EXPIRED',
+        message: `Sesi Netflix tidak valid (${tplErr}).`,
+      };
+    }
+    return {
+      ok: false,
+      status: 'ERROR',
+      message: `ChangePlanTemplate error: ${tplErr}`,
+    };
+  }
+
+  const growthAccount = tplRes.json?.data?.growthAccount;
+  const ownerGuid: string = growthAccount?.ownerGuid || '';
+  const currentPlanId: string = String(growthAccount?.currentPlan?.plan?.planId || '');
+  const eligibility: string =
+    growthAccount?.subscriptionAttributes?.changePlanAttributes?.eligibility || '';
+  const memberPlans: any[] = Array.isArray(tplRes.json?.data?.memberPlans?.plans)
+    ? tplRes.json.data.memberPlans.plans
+    : [];
+
+  // Resolve target Premium planId + priceTier dynamically from memberPlans
+  let resolvedTargetPlanId = String(targetPlanId);
+  let resolvedPriceTier = DEFAULT_PRICE_TIER;
+  const matchedPlanEntry =
+    memberPlans.find((p) => String(p?.plan?.planId) === resolvedTargetPlanId) ||
+    memberPlans.find(
+      (p) =>
+        /premium/i.test(String(p?.plan?.name || p?.plan?.displayName || '')) ||
+        String(p?.plan?.attributes?.videoQuality || '').toUpperCase() === 'UHD',
+    );
+  if (matchedPlanEntry?.plan) {
+    resolvedTargetPlanId = String(matchedPlanEntry.plan.planId || resolvedTargetPlanId);
+    if (matchedPlanEntry.plan.price?.priceTier) {
+      resolvedPriceTier = String(matchedPlanEntry.plan.price.priceTier);
+    }
+  } else if (memberPlans[0]?.plan?.price?.priceTier) {
+    resolvedPriceTier = String(memberPlans[0].plan.price.priceTier);
+  }
+
   log(
-    `[UpgradeHttp] Parsed /changeplan: currentPlanId=${currentPlanId || 'unknown'}, targetPlanId=${resolvedTargetPlanId}, alreadyPremium=${alreadyPremium}`,
+    `[UpgradeHttp] Template OK: currentPlanId=${currentPlanId || '?'}, targetPlanId=${resolvedTargetPlanId}, priceTier=${resolvedPriceTier}, eligibility=${eligibility || '?'}, ownerGuid=${ownerGuid ? ownerGuid.slice(0, 8) + '...' : 'missing'}`,
   );
 
-  if (alreadyPremium) {
+  if (currentPlanId && currentPlanId === resolvedTargetPlanId) {
     return {
       ok: true,
       status: 'ALREADY_PREMIUM',
@@ -353,320 +421,404 @@ export async function upgradeNetflixToPremiumHttp(
     };
   }
 
-  // Step 1.5: POST /graphql GrowthGetNextNodeForMfaFlow (exact pre-check browser runs before continueAction)
-  log(`[UpgradeHttp] Step 1.5: POST /graphql GrowthGetNextNodeForMfaFlow (product_choice=${resolvedTargetPlanId})`);
-  try {
-    const mfaRes = await fetch('https://www.netflix.com/graphql', {
-      method: 'POST',
-      headers: {
-        Accept: '*/*',
-        'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
-        'Content-Type': 'application/json',
-        Origin: 'https://www.netflix.com',
-        Referer: 'https://www.netflix.com/changeplan',
-        'User-Agent': MOBILE_UA,
-        'x-netflix.context.app-version': buildId,
-        'x-netflix.context.form-factor': 'phone',
-        'x-netflix.context.from-app': 'false',
-        'x-netflix.context.hawkins-version': HAWKINS_VERSION,
-        'x-netflix.context.is-android-stub-app': 'false',
-        'x-netflix.context.is-android-webview': 'false',
-        'x-netflix.context.is-consumption-only': 'false',
-        'x-netflix.context.is-inapp-browser': 'false',
-        'x-netflix.context.is-ios-webview': 'false',
-        'x-netflix.context.locales': 'id-id',
-        'x-netflix.context.operation-name': 'GrowthGetNextNodeForMfaFlow',
-        'x-netflix.context.ui-flavor': 'akira',
-        'x-netflix.request.attempt': '1',
-        'x-netflix.request.client.context': JSON.stringify({ appstate: 'foreground' }),
-        'x-netflix.request.id': crypto.randomUUID().replace(/-/g, ''),
-        'x-netflix.request.originating.url': 'https://www.netflix.com/changeplan',
-        'x-netflix.request.toplevel.uuid': crypto.randomUUID(),
-        Cookie: activeCookieHeader,
-      },
-      body: JSON.stringify({
-        operationName: 'GrowthGetNextNodeForMfaFlow',
-        variables: {
-          currentNode: 'CHANGE_PLAN_ACCOUNT',
-          growthActionName: 'CHANGE_PLAN',
-          sessionId: '',
-          extraContextMap: [
-            {
-              key: 'product_choice',
-              value: String(resolvedTargetPlanId),
-            },
-          ],
-        },
-        extensions: {
-          persistedQuery: {
-            id: MFA_FLOW_PQ_ID,
-            version: 102,
-          },
-        },
-      }),
-    });
-
-    const mfaSetCookies = extractSetCookies(mfaRes.headers);
-    if (mfaSetCookies.length > 0) {
-      activeCookieHeader = mergeCookieHeader(activeCookieHeader, mfaSetCookies);
-    }
-
-    const mfaText = await mfaRes.text();
-    let mfaJson: any = null;
-    try {
-      mfaJson = JSON.parse(mfaText);
-    } catch {}
-    const nextNode: string | undefined =
-      mfaJson?.data?.growthGetNextNodeForMfaFlow?.userJourneyNodeName;
-    log(`[UpgradeHttp] Step 1.5 MFA check: HTTP ${mfaRes.status}, nextNode=${nextNode || 'unknown'}`);
-
-    if (nextNode && nextNode !== 'CHANGE_PLAN_ACCOUNT') {
-      return {
-        ok: false,
-        status: 'MFA_REQUIRED',
-        message: `Netflix meminta verifikasi MFA/OTP email (${nextNode}) sebelum upgrade paket.`,
-      };
-    }
-  } catch (mfaErr: any) {
-    log(`[UpgradeHttp] Step 1.5 MFA check non-fatal error: ${mfaErr?.message || mfaErr}`);
-  }
-
-  // Step 2: POST continueAction -> get changeSubscriptionQuoteId
-  log(`[UpgradeHttp] Step 2: POST continueAction (productChoice=${resolvedTargetPlanId})`);
-  const step2Body = new URLSearchParams({
-    authURL,
-    tracingId: buildId,
-    tracingGroupId: 'www.netflix.com',
-    param: JSON.stringify({
-      flow: 'websiteMember',
-      mode: 'changeSubscription',
-      action: 'continueAction',
-      fields: {
-        productChoice: {
-          value: Number(resolvedTargetPlanId),
-        },
-      },
-    }),
-  });
-
-  let step2Res: Response;
-  try {
-    step2Res = await fetch(AUI_PATH_EVALUATOR_URL, {
-      method: 'POST',
-      headers: buildAuiHeaders(activeCookieHeader, buildId, esn),
-      body: step2Body.toString(),
-    });
-  } catch (err: any) {
-    return {
-      ok: false,
-      status: 'ERROR',
-      message: `Gagal memilih paket Premium (Step 2): ${err?.message || err}`,
-    };
-  }
-
-  if (step2Res.status === 403 || step2Res.status === 429) {
-    return {
-      ok: false,
-      status: 'RATE_LIMITED',
-      message: `Netflix membatasi permintaan (HTTP ${step2Res.status}). Coba lagi beberapa saat.`,
-    };
-  }
-
-  const step2SetCookies = extractSetCookies(step2Res.headers);
-  if (step2SetCookies.length > 0) {
-    activeCookieHeader = mergeCookieHeader(activeCookieHeader, step2SetCookies);
-  }
-
-  const step2Raw = await step2Res.text();
-  let step2Json: any = null;
-  try {
-    step2Json = JSON.parse(step2Raw);
-  } catch {
-    log(`[UpgradeHttp] Step 2 non-JSON response (HTTP ${step2Res.status}): ${step2Raw.slice(0, 300)}`);
-    return {
-      ok: false,
-      status: 'ERROR',
-      message: `Respon Netflix pada tahap pilih paket tidak valid (HTTP ${step2Res.status}).`,
-    };
-  }
-
-  const step2Result = step2Json?.jsonGraph?.aui?.moneyball?.next?.value?.result;
-  if (!step2Result) {
-    log(`[UpgradeHttp] Step 2 empty moneyball result: ${step2Raw.slice(0, 400)}`);
-    return {
-      ok: false,
-      status: 'ERROR',
-      message: 'Netflix tidak mengembalikan konfirmasi perubahan paket.',
-    };
-  }
-
-  if (step2Result.mode === 'login' || step2Result.mode === 'loginIdentify') {
-    return {
-      ok: false,
-      status: 'SESSION_EXPIRED',
-      message: 'Sesi Netflix kedaluwarsa saat memilih paket Premium.',
-    };
-  }
-
-  const quoteId: string | undefined = step2Result?.fields?.changeSubscriptionQuoteId?.value;
-  const isImmediateCharge = Boolean(step2Result?.fields?.isImmediateCharge?.value);
-  const previousPlanName: string | undefined =
-    step2Result?.fields?.currentSubscriptionPackage?.fields?.subscriptionPlan?.fields?.planName?.value;
-  const targetPlanName: string | undefined =
-    step2Result?.fields?.targetSubscriptionPackage?.fields?.subscriptionPlan?.fields?.planName?.value;
-  const targetPlanPrice: string | undefined =
-    step2Result?.fields?.targetSubscriptionPackage?.fields?.subscriptionPlan?.fields?.formattedPlanPrice?.value;
-
-  if (!quoteId) {
-    const errMsg = extractMoneyballError(step2Result);
-    log(
-      `[UpgradeHttp] Missing quoteId in Step 2 (mode=${step2Result.mode}, err=${errMsg || '-'}): ${step2Raw.slice(0, 400)}`,
-    );
+  if (eligibility && eligibility !== 'ELIGIBLE') {
     return {
       ok: false,
       status: 'NOT_ELIGIBLE',
-      message:
-        errMsg ||
-        `Netflix tidak memberikan quote konfirmasi upgrade (mode: ${step2Result.mode || 'unknown'}).`,
+      message: `Akun tidak memenuhi syarat ubah paket saat ini (eligibility: ${eligibility}).`,
     };
   }
 
-  if (step2Result.flwssn) {
-    activeCookieHeader = setSingleCookie(
+  // Step 3: POST GrowthGetNextNodeForMfaFlow
+  log(`[UpgradeHttp] Step 3: POST /graphql GrowthGetNextNodeForMfaFlow (product_choice=${resolvedTargetPlanId})`);
+  let mfaNodeName = 'CHANGE_PLAN_ACCOUNT';
+  try {
+    const mfaRes = await postNetflixGql(
       activeCookieHeader,
-      'flwssn',
-      String(step2Result.flwssn),
+      buildId,
+      'GrowthGetNextNodeForMfaFlow',
+      UPGRADE_PQ.mfaNextNode,
+      {
+        currentNode: 'CHANGE_PLAN_ACCOUNT',
+        growthActionName: 'CHANGE_PLAN',
+        sessionId: '',
+        extraContextMap: [
+          {
+            key: 'product_choice',
+            value: resolvedTargetPlanId,
+          },
+        ],
+      },
     );
+    activeCookieHeader = mfaRes.cookieHeader;
+    mfaNodeName =
+      mfaRes.json?.data?.growthGetNextNodeForMfaFlow?.userJourneyNodeName ||
+      'CHANGE_PLAN_ACCOUNT';
+    log(`[UpgradeHttp] Step 3 MFA node: ${mfaNodeName}`);
+  } catch (err: any) {
+    log(`[UpgradeHttp] Step 3 MFA check error (continuing): ${err?.message || err}`);
   }
 
-  log(
-    `[UpgradeHttp] Step 2 OK: mode=${step2Result.mode}, flwssn=${step2Result.flwssn || '-'}, quoteId=${quoteId}, ${previousPlanName || '?'} -> ${targetPlanName || 'Premium'} (${targetPlanPrice || '-'}), isImmediateCharge=${isImmediateCharge}`,
-  );
+  let usedOtpMfa = false;
 
-  // Jeda singkat sebelum konfirmasi agar tidak terdeteksi terlalu cepat oleh anti-fraud Netflix
-  await new Promise((resolve) => setTimeout(resolve, 700));
+  // Step 4 (Conditional): Full HTTP MFA Email OTP Flow if Netflix requires MFA
+  if (mfaNodeName !== 'CHANGE_PLAN_ACCOUNT') {
+    usedOtpMfa = true;
+    if (!ownerGuid) {
+      return {
+        ok: false,
+        status: 'MFA_REQUIRED',
+        message: 'MFA OTP diperlukan tetapi ownerGuid akun tidak ditemukan dari ChangePlanTemplate.',
+      };
+    }
 
-  // Step 3: POST changePlanAction -> finalize upgrade
-  log('[UpgradeHttp] Step 3: POST changePlanAction (konfirmasi upgrade Premium)');
-  const step3Body = new URLSearchParams({
-    authURL,
-    tracingId: buildId,
-    tracingGroupId: 'www.netflix.com',
-    param: JSON.stringify({
-      flow: 'websiteMember',
-      mode: 'changeSubscription',
-      action: 'changePlanAction',
-      fields: {
-        changeSubscriptionQuoteId: {
-          value: quoteId,
+    // Step 4a: POST CLCSHookV2 (initiateMfaFlow)
+    log(`[UpgradeHttp] Step 4a: POST /graphql CLCSHookV2 (initiateMfaFlow, node=${mfaNodeName})`);
+    let hookRes: Awaited<ReturnType<typeof postNetflixGql>>;
+    try {
+      hookRes = await postNetflixGql(
+        activeCookieHeader,
+        buildId,
+        'CLCSHookV2',
+        UPGRADE_PQ.clcsHookV2,
+        {
+          flowName: 'initiateMfaFlow',
+          parameters: [
+            { name: 'inputUserJourneyNode', value: { stringValue: 'CHANGE_PLAN_ACCOUNT' } },
+            { name: 'growthAction', value: { stringValue: 'CHANGE_PLAN' } },
+            { name: 'guid', value: { stringValue: ownerGuid } },
+            { name: 'presentation', value: { stringValue: 'EMBEDDED' } },
+          ],
         },
-        isImmediateCharge: {
-          value: isImmediateCharge,
-        },
-        productChoice: {
-          value: String(resolvedTargetPlanId),
-        },
-      },
-    }),
-  });
+        { appstate: 'foreground' },
+        true,
+      );
+      activeCookieHeader = hookRes.cookieHeader;
+    } catch (err: any) {
+      return {
+        ok: false,
+        status: 'MFA_REQUIRED',
+        message: `Gagal memulai alur MFA OTP (CLCSHookV2): ${err?.message || err}`,
+      };
+    }
 
-  let step3Res: Response;
+    const hookScreen =
+      hookRes.json?.data?.clcsHookV2?.result?.screen ||
+      hookRes.json?.data?.clcsHookV2?.screen;
+    const hookNodes: any[] = Array.isArray(hookScreen?.componentTree?.nodes)
+      ? hookScreen.componentTree.nodes
+      : [];
+    const mfaSelectServerState: string | undefined = hookScreen?.serverState;
+
+    // Check whether CLCSHookV2 landed on factor selection (OTP_EMAIL) or already on OTP input screen
+    let otpEntryServerState: string | undefined;
+    let submitOtpServerScreenUpdate: string | null = null;
+    let otpRequestedAt = new Date();
+
+    const submitAlreadyPresent = hookNodes.find(
+      (n) => n?.testId === 'collect-input-submit-cta',
+    );
+    if (submitAlreadyPresent && mfaSelectServerState) {
+      otpEntryServerState = mfaSelectServerState;
+      submitOtpServerScreenUpdate = findRequestScreenUpdateInEffectTree(
+        submitAlreadyPresent.buttonLike_onPress || submitAlreadyPresent.onPress,
+      );
+      log('[UpgradeHttp] Step 4a landed directly on OTP input screen.');
+    } else {
+      const emailFactorNode =
+        hookNodes.find((n) => n?.testId === 'account-mfa-button-OTP_EMAIL') ||
+        hookNodes.find((n) =>
+          /email/i.test(String(n?.actionListItem_label?.value || '')) &&
+          Boolean(n?.actionListItem_onPress),
+        );
+
+      const sendEmailServerScreenUpdate = findRequestScreenUpdateInEffectTree(
+        emailFactorNode?.actionListItem_onPress || emailFactorNode?.onPress,
+      );
+
+      if (!mfaSelectServerState || !sendEmailServerScreenUpdate) {
+        const availableTestIds = hookNodes
+          .map((n) => n?.testId)
+          .filter(Boolean)
+          .join(', ');
+        log(
+          `[UpgradeHttp] Step 4a missing OTP_EMAIL button (testIds=[${availableTestIds}]): ${hookRes.raw.slice(0, 500)}`,
+        );
+        return {
+          ok: false,
+          status: 'MFA_REQUIRED',
+          message:
+            'Opsi verifikasi OTP Email tidak ditemukan pada layar MFA Netflix.',
+        };
+      }
+
+      // Step 4b: POST CLCSScreenUpdate -> Trigger Email OTP!
+      otpRequestedAt = new Date();
+      log('[UpgradeHttp] Step 4b: POST /graphql CLCSScreenUpdate (mfaSelectFactor -> kirim OTP email)');
+      let sendOtpRes: Awaited<ReturnType<typeof postNetflixGql>>;
+      try {
+        sendOtpRes = await postNetflixGql(
+          activeCookieHeader,
+          buildId,
+          'CLCSScreenUpdate',
+          UPGRADE_PQ.clcsScreenUpdate,
+          {
+            format: 'HTML',
+            imageFormat: 'PNG',
+            locale: 'id-ID',
+            serverState: mfaSelectServerState,
+            inputFields: [],
+            serverScreenUpdate: sendEmailServerScreenUpdate,
+          },
+          {
+            appView: 'mfaSelectFactor',
+            action: 'Submitted',
+            appstate: 'foreground',
+          },
+          true,
+        );
+        activeCookieHeader = sendOtpRes.cookieHeader;
+      } catch (err: any) {
+        return {
+          ok: false,
+          status: 'MFA_REQUIRED',
+          message: `Gagal memicu pengiriman OTP email Netflix: ${err?.message || err}`,
+        };
+      }
+
+      const otpScreen =
+        sendOtpRes.json?.data?.result?.screen ||
+        sendOtpRes.json?.data?.clcsScreenUpdate?.screen;
+      const otpNodes: any[] = Array.isArray(otpScreen?.componentTree?.nodes)
+        ? otpScreen.componentTree.nodes
+        : [];
+      otpEntryServerState = otpScreen?.serverState;
+
+      const submitBtnNode =
+        otpNodes.find((n) => n?.testId === 'collect-input-submit-cta') ||
+        otpNodes.find(
+          (n) =>
+            n?.__typename === 'CLCSButton' &&
+            n?.buttonLike_semanticType === 'SUBMIT',
+        );
+      submitOtpServerScreenUpdate = findRequestScreenUpdateInEffectTree(
+        submitBtnNode?.buttonLike_onPress || submitBtnNode?.onPress,
+      );
+
+      if (!otpEntryServerState || !submitOtpServerScreenUpdate) {
+        log(
+          `[UpgradeHttp] Step 4b missing submit OTP token: ${sendOtpRes.raw.slice(0, 500)}`,
+        );
+        return {
+          ok: false,
+          status: 'MFA_REQUIRED',
+          message: 'Gagal membaca form input OTP setelah memilih verifikasi Email.',
+        };
+      }
+      log('[UpgradeHttp] Step 4b OK: Email OTP sudah diminta dari Netflix! Menunggu kode OTP dari GAS...');
+    }
+
+    // Step 4c: Wait for 6-digit OTP from GAS email webhook
+    if (!options.waitForOtp) {
+      return {
+        ok: false,
+        status: 'MFA_REQUIRED',
+        message: 'Netflix meminta OTP verifikasi email tetapi listener OTP GAS tidak tersedia.',
+      };
+    }
+
+    const otpCode = await options.waitForOtp(otpRequestedAt);
+    if (!otpCode) {
+      return {
+        ok: false,
+        status: 'MFA_REQUIRED',
+        message:
+          'Kode OTP verifikasi Netflix belum masuk dari email GAS dalam batas waktu tunggu.',
+      };
+    }
+
+    // Step 4d: POST CLCSScreenUpdate -> Submit 6-digit challengeOtp!
+    log(`[UpgradeHttp] Step 4d: POST /graphql CLCSScreenUpdate (CollectOtpInput, otp=${otpCode.slice(0, 2)}****)`);
+    let verifyOtpRes: Awaited<ReturnType<typeof postNetflixGql>>;
+    try {
+      verifyOtpRes = await postNetflixGql(
+        activeCookieHeader,
+        buildId,
+        'CLCSScreenUpdate',
+        UPGRADE_PQ.clcsScreenUpdate,
+        {
+          format: 'HTML',
+          imageFormat: 'PNG',
+          locale: 'id-ID',
+          serverState: otpEntryServerState,
+          inputFields: [
+            {
+              name: 'challengeOtp',
+              value: {
+                stringValue: otpCode.trim(),
+              },
+            },
+          ],
+          serverScreenUpdate: submitOtpServerScreenUpdate,
+        },
+        {
+          appView: 'CollectOtpInput',
+          action: 'Submitted',
+          appstate: 'foreground',
+        },
+        true,
+      );
+      activeCookieHeader = verifyOtpRes.cookieHeader;
+    } catch (err: any) {
+      return {
+        ok: false,
+        status: 'MFA_REQUIRED',
+        message: `Gagal mengirim OTP ke Netflix: ${err?.message || err}`,
+      };
+    }
+
+    const verifyResult =
+      verifyOtpRes.json?.data?.result ?? verifyOtpRes.json?.data?.clcsScreenUpdate;
+    const verifyNodes: any[] = Array.isArray(verifyResult?.screen?.componentTree?.nodes)
+      ? verifyResult.screen.componentTree.nodes
+      : [];
+    const onRenderType = verifyResult?.screen?.onRender?.__typename || '';
+    const effectType = verifyResult?.effect?.__typename || '';
+    const otpErrMsg = findClcsErrorMessage(verifyNodes);
+    const stillOnOtpInput = verifyNodes.some(
+      (n) => n?.testId === 'collect-otp-input-entry' || n?.__typename === 'CLCSPinEntry',
+    );
+
+    log(
+      `[UpgradeHttp] Step 4d OTP verify result: onRender=${onRenderType || '-'}, effect=${effectType || '-'}, stillOnOtp=${stillOnOtpInput}, err=${otpErrMsg || '-'}`,
+    );
+
+    if (otpErrMsg || (stillOnOtpInput && onRenderType !== 'CLCSDismiss')) {
+      return {
+        ok: false,
+        status: 'MFA_REQUIRED',
+        message: otpErrMsg
+          ? `Verifikasi OTP ditolak Netflix: ${otpErrMsg}`
+          : 'Verifikasi OTP belum diterima Netflix.',
+      };
+    }
+  }
+
+  // Step 5: POST ChangePlanConfirm -> get quoteId & billing details
+  log(`[UpgradeHttp] Step 5: POST /graphql ChangePlanConfirm (targetPlanId=${resolvedTargetPlanId})`);
+  let confirmRes: Awaited<ReturnType<typeof postNetflixGql>>;
   try {
-    step3Res = await fetch(AUI_PATH_EVALUATOR_URL, {
-      method: 'POST',
-      headers: buildAuiHeaders(activeCookieHeader, buildId, esn),
-      body: step3Body.toString(),
-    });
+    confirmRes = await postNetflixGql(
+      activeCookieHeader,
+      buildId,
+      'ChangePlanConfirm',
+      UPGRADE_PQ.changePlanConfirm,
+      {
+        targetPlanId: resolvedTargetPlanId,
+        localeOverride: 'id-ID',
+      },
+    );
+    activeCookieHeader = confirmRes.cookieHeader;
   } catch (err: any) {
     return {
       ok: false,
       status: 'ERROR',
-      message: `Gagal konfirmasi upgrade Premium (Step 3): ${err?.message || err}`,
+      message: `Gagal memuat konfirmasi paket (ChangePlanConfirm): ${err?.message || err}`,
     };
   }
 
-  if (step3Res.status === 403 || step3Res.status === 429) {
+  const confirmErr = extractGqlErrorText(confirmRes.json);
+  if (confirmErr) {
     return {
       ok: false,
-      status: 'RATE_LIMITED',
-      message: `Netflix membatasi permintaan konfirmasi (HTTP ${step3Res.status}).`,
+      status: /mfa|fraud|challenge/i.test(confirmErr) ? 'MFA_REQUIRED' : 'ERROR',
+      message: `ChangePlanConfirm error: ${confirmErr}`,
     };
   }
 
-  const step3Raw = await step3Res.text();
-  let step3Json: any = null;
-  try {
-    step3Json = JSON.parse(step3Raw);
-  } catch {
-    log(`[UpgradeHttp] Step 3 non-JSON response (HTTP ${step3Res.status}): ${step3Raw.slice(0, 300)}`);
+  const confirmData = confirmRes.json?.data?.growthConfirmChangePlan;
+  const targetPackage = confirmData?.targetPackage;
+  const currentPackage = confirmData?.currentPackage;
+  const quoteId: string | undefined = targetPackage?.quoteId;
+  const isImmediateCharge = Boolean(targetPackage?.isImmediateCharge);
+  const previousPlanName: string | undefined =
+    currentPackage?.plan?.displayName || currentPackage?.plan?.name;
+  const targetPlanName: string =
+    targetPackage?.plan?.displayName || targetPackage?.plan?.name || 'Premium';
+  const targetPlanPrice: string | undefined = targetPackage?.plan?.price?.priceFormatted;
+  const videoQuality: string | undefined = targetPackage?.plan?.attributes?.videoQuality;
+  const nextBillingDate: string | undefined = targetPackage?.billingImpact?.dateFormatted;
+
+  if (!quoteId) {
+    log(`[UpgradeHttp] Step 5 missing quoteId: ${confirmRes.raw.slice(0, 500)}`);
     return {
       ok: false,
-      status: 'ERROR',
-      message: `Respon konfirmasi upgrade Netflix tidak valid (HTTP ${step3Res.status}).`,
+      status: 'NOT_ELIGIBLE',
+      message: 'Netflix tidak mengembalikan quoteId pada tahap ChangePlanConfirm.',
     };
   }
-
-  const step3Result = step3Json?.jsonGraph?.aui?.moneyball?.next?.value?.result;
-  if (!step3Result) {
-    log(`[UpgradeHttp] Step 3 empty moneyball result: ${step3Raw.slice(0, 400)}`);
-    return {
-      ok: false,
-      status: 'ERROR',
-      message: 'Netflix tidak mengembalikan hasil konfirmasi upgrade paket.',
-    };
-  }
-
-  const finalMode: string = step3Result.mode || '';
-  const confirmFlag: string | undefined = step3Result?.fields?.paramsMap?.value?.confirm;
-  const currentPlanFields = step3Result?.fields?.currentPlan?.fields;
-  const actualPlanName: string | null = currentPlanFields?.localizedPlanName?.value || null;
-  const actualPlanId: string | null = currentPlanFields?.planId?.value
-    ? String(currentPlanFields.planId.value)
-    : null;
-  const finalPlanPrice: string | undefined =
-    currentPlanFields?.planPrice?.value || targetPlanPrice;
-  const finalVideoQuality: string | undefined = currentPlanFields?.videoQuality?.value;
-  const nextBillingDate: string | undefined = step3Result?.fields?.nextBillingDate?.value;
-
-  const isSuccess =
-    finalMode === 'yourAccount' ||
-    confirmFlag === 'changeplan' ||
-    actualPlanId === String(resolvedTargetPlanId) ||
-    Boolean(actualPlanName && /premium/i.test(actualPlanName));
-
-  const finalPlanName = actualPlanName || targetPlanName || 'Premium';
-  const finalPlanId = actualPlanId || String(resolvedTargetPlanId);
 
   log(
-    `[UpgradeHttp] Step 3 result: mode=${finalMode}, confirm=${confirmFlag || '-'}, actualPlan=${actualPlanName || '-'} (${actualPlanId || '-'}), nextBilling=${nextBillingDate || '-'}, success=${isSuccess}`,
+    `[UpgradeHttp] Step 5 OK: quoteId=${quoteId}, ${previousPlanName || '?'} -> ${targetPlanName} (${targetPlanPrice || '-'}), isImmediateCharge=${isImmediateCharge}, nextBilling=${nextBillingDate || '-'}`,
   );
 
-  if (!isSuccess) {
-    const errMsg = extractMoneyballError(step3Result);
-    log(
-      `[UpgradeHttp] Step 3 NOT confirmed (mode=${finalMode}, flwssn=${step3Result.flwssn || '-'}, err=${errMsg || '-'}, fields=${Object.keys(step3Result.fields || {}).join(',')}): ${step3Raw.slice(0, 600)}`,
+  // Step 6: POST ChangePlanUpdateMemberPlan -> finalize upgrade
+  log('[UpgradeHttp] Step 6: POST /graphql ChangePlanUpdateMemberPlan (konfirmasi final)');
+  let updateRes: Awaited<ReturnType<typeof postNetflixGql>>;
+  try {
+    updateRes = await postNetflixGql(
+      activeCookieHeader,
+      buildId,
+      'ChangePlanUpdateMemberPlan',
+      UPGRADE_PQ.changePlanUpdateMemberPlan,
+      {
+        planId: resolvedTargetPlanId,
+        priceTier: resolvedPriceTier,
+        changePlanReason: 'CUSTOMER_REQUEST',
+        quoteId,
+        isImmediateCharge,
+        inputUserJourneyNode: 'CONFIRM_PLAN_CHANGE',
+      },
     );
-    const isFraudOrMfa = Boolean(
-      errMsg && /fraud|mfa|challenge|verify|otp|blocked|risk|security/i.test(errMsg),
-    );
+    activeCookieHeader = updateRes.cookieHeader;
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 'ERROR',
+      message: `Gagal konfirmasi upgrade (ChangePlanUpdateMemberPlan): ${err?.message || err}`,
+    };
+  }
+
+  const updateErr = extractGqlErrorText(updateRes.json);
+  const finalNode: string =
+    updateRes.json?.data?.growthUpdateMemberPlan?.userJourneyNodeName || '';
+
+  log(
+    `[UpgradeHttp] Step 6 result: HTTP ${updateRes.status}, finalNode=${finalNode || '-'}, err=${updateErr || '-'}`,
+  );
+
+  if (updateErr || finalNode !== 'PLAN_CHANGE_SUCCESS') {
+    log(`[UpgradeHttp] Step 6 NOT confirmed: ${updateRes.raw.slice(0, 600)}`);
+    const combinedErr = `${updateErr || ''} ${finalNode}`.trim();
+    const isFraudOrMfa = /fraud|mfa|challenge|verify|otp|blocked/i.test(combinedErr);
     return {
       ok: false,
       status: isFraudOrMfa ? 'MFA_REQUIRED' : 'ERROR',
-      message: isFraudOrMfa
-        ? `Netflix memblokir / meminta verifikasi keamanan (${errMsg}) saat upgrade via HTTP.`
-        : errMsg ||
-          `Upgrade ke Premium ditolak/belum terkonfirmasi oleh Netflix (mode: ${finalMode || 'unknown'}).`,
+      message: updateErr
+        ? `Upgrade ditolak Netflix: ${updateErr}`
+        : `Upgrade ke Premium belum terkonfirmasi (node: ${finalNode || 'unknown'}).`,
     };
   }
 
   return {
     ok: true,
     status: 'SUCCESS',
-    message: `Upgrade ke ${finalPlanName}${finalPlanPrice ? ` (${finalPlanPrice})` : ''} berhasil via HTTP!${nextBillingDate ? ` Tagihan berikutnya: ${nextBillingDate}.` : ''}`,
-    planId: finalPlanId,
-    planName: finalPlanName,
-    planPrice: finalPlanPrice,
-    videoQuality: finalVideoQuality,
+    usedOtpMfa,
+    message: `Upgrade ke ${targetPlanName}${targetPlanPrice ? ` (${targetPlanPrice})` : ''} berhasil via HTTP${usedOtpMfa ? ' (+ OTP Email GAS)' : ''}!${nextBillingDate ? ` Tagihan berikutnya: ${nextBillingDate}.` : ''}`,
+    planId: resolvedTargetPlanId,
+    planName: targetPlanName,
+    planPrice: targetPlanPrice,
+    videoQuality,
     nextBillingDate,
     previousPlanName,
     isImmediateCharge,

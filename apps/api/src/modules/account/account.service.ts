@@ -3422,11 +3422,15 @@ export class AccountService {
       'AccountService',
     );
 
-    const res = await upgradeNetflixToPremiumHttp(
-      cookieHeader,
-      options?.plan_id,
-      (msg) => this.logger.log(`[${email}] ${msg}`, 'AccountService'),
-    );
+    // Catat MAX(id) email_message sebelum mulai agar listener OTP GAS hanya menangkap email BARU
+    const baselineEmailId = await this.getLatestEmailMessageId(tenantId, email);
+
+    const res = await upgradeNetflixToPremiumHttp(cookieHeader, {
+      targetPlanId: options?.plan_id,
+      waitForOtp: () =>
+        this.waitForNetflixVerificationOtp(tenantId, email, baselineEmailId, 52_000),
+      log: (msg) => this.logger.log(`[${email}] ${msg}`, 'AccountService'),
+    });
 
     if (res.ok) {
       // Clear cached Netflix details so Detail Akun immediately reflects Premium
@@ -3435,6 +3439,7 @@ export class AccountService {
         success: true,
         method: 'http',
         status: res.status,
+        usedOtpMfa: Boolean(res.usedOtpMfa),
         message: res.message,
         email,
         planId: res.planId,
@@ -3465,6 +3470,118 @@ export class AccountService {
     }
 
     throw new BadRequestException(res.message);
+  }
+
+  private async getLatestEmailMessageId(tenantId: string, email: string): Promise<number> {
+    if (!email) return 0;
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+      const rows: any[] = await this.postgresProvider.rawQuery(
+        `SELECT COALESCE(MAX(id), 0) AS max_id
+         FROM email_message
+         WHERE LOWER(recipient_email) = LOWER(:email)`,
+        {
+          replacements: { email },
+          transaction: tx,
+          type: QueryTypes.SELECT,
+        },
+      );
+      await tx.commit();
+      return Number(rows?.[0]?.max_id || 0);
+    } catch {
+      await tx.rollback();
+      return 0;
+    }
+  }
+
+  private async waitForNetflixVerificationOtp(
+    tenantId: string,
+    email: string,
+    baselineMaxId: number,
+    timeoutMs = 52_000,
+  ): Promise<string | null> {
+    const deadline = Date.now() + timeoutMs;
+    const pollIntervalMs = 1500;
+    this.logger.log(
+      `[UpgradeHttp][${email}] Menunggu OTP verifikasi email dari GAS (baselineId=${baselineMaxId}, timeout=${Math.round(timeoutMs / 1000)}s)...`,
+      'AccountService',
+    );
+
+    while (Date.now() < deadline) {
+      const tx = await this.postgresProvider.transaction();
+      try {
+        await this.postgresProvider.setSchema(tenantId, tx);
+        const rows: any[] = await this.postgresProvider.rawQuery(
+          `SELECT id, subject, parsed_context, parsed_data, created_at
+           FROM email_message
+           WHERE LOWER(recipient_email) = LOWER(:email)
+             AND id > :baselineMaxId
+           ORDER BY id DESC
+           LIMIT 5`,
+          {
+            replacements: { email, baselineMaxId },
+            transaction: tx,
+            type: QueryTypes.SELECT,
+          },
+        );
+        await tx.commit();
+
+        for (const row of rows || []) {
+          const subject = String(row.subject || '').toLowerCase();
+          const parsedData = String(row.parsed_data || '').trim();
+          const parsedContext = String(row.parsed_context || '');
+
+          // Abaikan email login code (4 digit)
+          if (subject.includes('kode masukmu') || subject.includes('login code')) {
+            continue;
+          }
+
+          const isVerificationSubject =
+            subject.includes('your verification code') ||
+            subject.includes('kode verifikasimu') ||
+            subject.includes('verification code') ||
+            subject.includes('kode verifikasi');
+
+          const sixDigitMatch = parsedData.match(/\b(\d{6})\b/);
+          const fourToSixMatch = parsedData.match(/\b(\d{4,6})\b/);
+
+          if (isVerificationSubject && fourToSixMatch) {
+            const code = sixDigitMatch ? sixDigitMatch[1] : fourToSixMatch[1];
+            this.logger.log(
+              `[UpgradeHttp][${email}] OTP verifikasi diterima dari GAS (id=${row.id}, subject="${row.subject}", code=${code.slice(0, 2)}****)`,
+              'AccountService',
+            );
+            return code;
+          }
+
+          if (parsedContext === 'NETFLIX_OTP' && sixDigitMatch) {
+            const code = sixDigitMatch[1];
+            this.logger.log(
+              `[UpgradeHttp][${email}] OTP 6-digit diterima dari GAS (id=${row.id}, subject="${row.subject}", code=${code.slice(0, 2)}****)`,
+              'AccountService',
+            );
+            return code;
+          }
+        }
+      } catch (err: any) {
+        await tx.rollback();
+        this.logger.warn(
+          `[UpgradeHttp][${email}] Gagal polling email_message GAS: ${err?.message || err}`,
+          'AccountService',
+        );
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(pollIntervalMs, remaining)));
+    }
+
+    this.logger.warn(
+      `[UpgradeHttp][${email}] Timeout menunggu OTP verifikasi dari GAS.`,
+      'AccountService',
+    );
+    return null;
   }
 
   async syncCookiesFromBot(tenantId: string, email: string, botName: string, accountId: string) {
