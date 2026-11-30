@@ -1755,10 +1755,6 @@ function RouteComponent() {
                             <TrendingUp className="mr-2 h-4 w-4" />
                             Bulk Upgrade Premium
                           </DropdownMenuItem>
-                          <DropdownMenuItem onSelect={() => handleBulkActionClick('login_tv')}>
-                            <Monitor className="mr-2 h-4 w-4" />
-                            Bulk Login TV
-                          </DropdownMenuItem>
                         </>
                       )}
                       <DropdownMenuItem onSelect={() => handleBulkActionClick('clear')}>
