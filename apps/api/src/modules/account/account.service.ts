@@ -87,6 +87,10 @@ import {
 import { submitNetflixTvPinHttp } from './netflix-tv-http.helper';
 import { upgradeNetflixToPremiumHttp } from './netflix-upgrade-http.helper';
 import { updateNetflixProfilePinHttp } from './netflix-pin-http.helper';
+import {
+  executeNetflixRetryPaymentHttp,
+  fetchNetflixPaymentRetryInfo,
+} from './netflix-retry-payment-http.helper';
 
 @Injectable()
 export class AccountService {
@@ -130,6 +134,7 @@ export class AccountService {
   private netflixResetHttpCooldown: Map<string, number> = new Map();
   private readonly NETFLIX_RESET_HTTP_COOLDOWN_MS = 30 * 1000;
   private netflixPinInFlight: Set<string> = new Set();
+  private netflixRetryPayInFlight: Set<string> = new Set();
 
   constructor(
     private readonly paginationProvider: PaginationProvider,
@@ -2523,10 +2528,13 @@ export class AccountService {
         };
       }
 
-      // 4. Langkah 2: GET /settings/{GUID_OWNER} + ambil angka lockPin paralel via ProfileLockTemplate
-      const [initialSettingsRes, pinMap] = await Promise.all([
+      // 4. Langkah 2: GET /settings/{GUID_OWNER} + ambil lockPin + cek gagal bayar paralel
+      const [initialSettingsRes, pinMap, paymentRetryInfo] = await Promise.all([
         fetchNetflixSettingsDetail(cookieHeader, profileRes.ownerGuid),
         fetchNetflixProfilePins(cookieHeader, profileRes.ownerGuid),
+        fetchNetflixPaymentRetryInfo(cookieHeader, (msg) =>
+          this.logger.log(`[${email}] ${msg}`, 'AccountService'),
+        ),
       ]);
       let settingsRes = initialSettingsRes;
 
@@ -2581,6 +2589,14 @@ export class AccountService {
             pin,
           };
         }),
+        paymentRetry: paymentRetryInfo.available
+          ? {
+              available: true,
+              title: paymentRetryInfo.title,
+              description: paymentRetryInfo.description,
+              buttonLabel: paymentRetryInfo.buttonLabel,
+            }
+          : null,
         dbSubscriptionExpiry,
         source: 'live',
         fetchedAt: new Date().toISOString(),
@@ -3752,6 +3768,90 @@ export class AccountService {
       };
     } finally {
       this.netflixPinInFlight.delete(lockKey);
+    }
+  }
+
+  async retryNetflixPayment(tenantId: string, accountId: string) {
+    const lockKey = `${tenantId}:${accountId}`;
+    if (this.netflixRetryPayInFlight.has(lockKey)) {
+      throw new BadRequestException(
+        'Proses Coba Lagi Pembayaran untuk akun ini sedang berjalan. Mohon tunggu selesai.',
+      );
+    }
+
+    this.netflixRetryPayInFlight.add(lockKey);
+    try {
+      // 1. Ambil akun + email
+      const accountTx = await this.postgresProvider.transaction();
+      let email = '';
+      try {
+        await this.postgresProvider.setSchema(tenantId, accountTx);
+        const account = await this.accountRepository.findByPk(accountId, {
+          include: [{ model: Email, as: 'email' }],
+          transaction: accountTx,
+        });
+        if (!account) {
+          throw new NotFoundException('Account not found');
+        }
+        email = account.email?.email || '';
+        await accountTx.commit();
+      } catch (error) {
+        await accountTx.rollback();
+        throw error;
+      }
+
+      // 2. Ambil cookie sesi Netflix dari DB
+      const emailFileName = email.toLowerCase().replace(/[.@]/g, '_');
+      let sessionData: any = null;
+      const sessionTx = await this.postgresProvider.transaction();
+      try {
+        await this.postgresProvider.setSchema(tenantId, sessionTx);
+        const session = await this.accountSessionRepository.findOne({
+          where: { platform: 'netflix', identifier: emailFileName },
+          transaction: sessionTx,
+        });
+        sessionData = session?.session_data || null;
+        await sessionTx.commit();
+      } catch (error: any) {
+        await sessionTx.rollback();
+        this.logger.error(
+          `[RetryPayHttp] Failed to get session for ${email}: ${error.message}`,
+          error.stack,
+          'AccountService',
+        );
+      }
+
+      const cookieHeader = buildNetflixWebCookieHeader(sessionData?.cookies || []);
+      if (!cookieHeader) {
+        throw new BadRequestException(
+          'Cookie sesi Netflix belum tersedia untuk akun ini. Silakan Import Cookies terlebih dahulu.',
+        );
+      }
+
+      this.logger.log(
+        `[RetryPayHttp] Executing retry payment for ${email} (accountId=${accountId})`,
+        'AccountService',
+      );
+
+      const res = await executeNetflixRetryPaymentHttp(cookieHeader, (msg) =>
+        this.logger.log(`[${email}] ${msg}`, 'AccountService'),
+      );
+
+      if (!res.ok) {
+        throw new BadRequestException(res.message);
+      }
+
+      // Hapus cache Detail Akun agar auto-refresh langsung mengambil tanggal tagihan terbaru tanpa cooldown
+      this.netflixDetailsCache.delete(lockKey);
+
+      return {
+        status: 'OK',
+        message: res.message,
+        email,
+        polls: res.polls,
+      };
+    } finally {
+      this.netflixRetryPayInFlight.delete(lockKey);
     }
   }
 

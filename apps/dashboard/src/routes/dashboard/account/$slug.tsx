@@ -1288,6 +1288,32 @@ function RouteComponent() {
     }
   }
 
+  const retryNetflixPaymentMutation = useMutation({
+    mutationFn: async (accountId: string) => {
+      return accountService.retryNetflixPayment(accountId)
+    },
+    onError: (err: Error) => {
+      toast.error(err.message || 'Gagal mencoba ulang pembayaran Netflix', { duration: 7000 })
+    },
+  })
+
+  const handleRetryNetflixPayment = async (): Promise<boolean> => {
+    if (!netflixDetailAccount) return false
+    try {
+      const res = await retryNetflixPaymentMutation.mutateAsync(netflixDetailAccount.id)
+      toast.success(res.message || 'Coba Lagi Pembayaran berhasil!', { duration: 7000 })
+      setNetflixLiveDetail(prev => (prev ? { ...prev, paymentRetry: null } : prev))
+      fetchNetflixDetailMutation.mutate({
+        accountId: netflixDetailAccount.id,
+        refresh: true,
+      })
+      return true
+    }
+    catch {
+      return false
+    }
+  }
+
   const handleOpenNetflixDetail = (account: Account) => {
     setNetflixDetailAccount(account)
     setNetflixLiveDetail(null)
@@ -2827,6 +2853,7 @@ function RouteComponent() {
             ? updateNetflixProfilePinMutation.variables?.profileGuid || null
             : null
         }
+        isRetryingPayment={retryNetflixPaymentMutation.isPending}
         onRefresh={() => {
           if (netflixDetailAccount) {
             fetchNetflixDetailMutation.mutate({
@@ -2837,6 +2864,7 @@ function RouteComponent() {
         }}
         onSaveProfiles={handleSaveNetflixProfiles}
         onSaveProfilePin={handleSaveNetflixProfilePin}
+        onRetryPayment={handleRetryNetflixPayment}
       />
 
       <Dialog open={dialogResetHttpOpen} onOpenChange={setDialogResetHttpOpen}>

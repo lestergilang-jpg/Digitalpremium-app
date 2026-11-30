@@ -38,9 +38,11 @@ interface NetflixAccountDetailDialogProps {
   isLoading: boolean
   isSavingProfiles: boolean
   savingPinGuid?: string | null
+  isRetryingPayment?: boolean
   onRefresh: () => void
   onSaveProfiles: (names: string[]) => Promise<boolean>
   onSaveProfilePin?: (profileGuid: string, pin: string) => Promise<boolean>
+  onRetryPayment?: () => Promise<boolean>
 }
 
 type FiveSlots = [string, string, string, string, string]
@@ -65,9 +67,11 @@ export function NetflixAccountDetailDialog({
   isLoading,
   isSavingProfiles,
   savingPinGuid = null,
+  isRetryingPayment = false,
   onRefresh,
   onSaveProfiles,
   onSaveProfilePin,
+  onRetryPayment,
 }: NetflixAccountDetailDialogProps) {
   const [isEditingProfiles, setIsEditingProfiles] = useState(false)
   const [draftNames, setDraftNames] = useState<FiveSlots>(['', '', '', '', ''])
@@ -219,6 +223,48 @@ export function NetflixAccountDetailDialog({
                           {data.source === 'cache' ? 'Cache (< 3 mnt)' : 'Live HTTP'}
                         </Badge>
                       </div>
+
+                      {/* Tombol Coba Lagi Pembayaran (hanya muncul jika akun sedang gagal bayar di Netflix) */}
+                      {data.paymentRetry?.available && (
+                        <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 space-y-2.5">
+                          <div className="space-y-1">
+                            <div className="flex items-start gap-2 text-xs font-semibold text-amber-400">
+                              <AlertTriangle className="size-4 shrink-0 mt-0.5" />
+                              <span>{data.paymentRetry.title || 'Pembayaran terakhir tidak berhasil'}</span>
+                            </div>
+                            {data.paymentRetry.description && (
+                              <p className="text-[11px] text-muted-foreground leading-relaxed pl-6">
+                                {data.paymentRetry.description}
+                              </p>
+                            )}
+                          </div>
+                          {onRetryPayment && (
+                            <PermissionGate permission="account.edit">
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={isRetryingPayment || isLoading || isSavingProfiles || isSavingAnyPin}
+                                onClick={() => onRetryPayment()}
+                                className="w-full h-8 text-xs cursor-pointer"
+                              >
+                                {isRetryingPayment
+                                  ? (
+                                      <>
+                                        <Loader2 className="size-3.5 mr-1.5 animate-spin" />
+                                        Memproses Pembayaran...
+                                      </>
+                                    )
+                                  : (
+                                      <>
+                                        <RefreshCw className="size-3.5 mr-1.5" />
+                                        {data.paymentRetry.buttonLabel || 'Coba Lagi Pembayaran'}
+                                      </>
+                                    )}
+                              </Button>
+                            </PermissionGate>
+                          )}
+                        </div>
+                      )}
 
                       {data.message && (
                         <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-400">

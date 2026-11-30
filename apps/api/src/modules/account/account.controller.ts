@@ -126,6 +126,15 @@ export class AccountController {
     );
   }
 
+  @Post(':id/netflix-retry-payment')
+  @RequirePermissions('account.edit')
+  retryNetflixPayment(
+    @Param('id') id: string,
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.retryNetflixPayment(request.tenant_id!, id);
+  }
+
   @Post(':id/import-netflix-cookies')
   @RequirePermissions('account.view')
   importNetflixCookies(

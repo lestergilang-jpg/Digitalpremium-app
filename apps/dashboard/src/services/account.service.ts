@@ -229,6 +229,12 @@ export interface NetflixLiveDetails {
   nextBillingDate?: string | null
   isMembershipActive?: boolean
   profiles?: NetflixLiveProfile[]
+  paymentRetry?: {
+    available: boolean
+    title?: string
+    description?: string
+    buttonLabel?: string
+  } | null
   dbSubscriptionExpiry?: string | null
   source?: 'live' | 'cache'
   fetchedAt: string
@@ -1194,6 +1200,27 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
       if (!response.ok) {
         const msg = Array.isArray(data.message) ? data.message[0] : data.message
         throw new Error(msg || 'Gagal mengubah PIN profil Netflix')
+      }
+      return data
+    },
+    retryNetflixPayment: async (
+      accountId: string,
+    ): Promise<{ status: string; message: string; email?: string; polls?: number }> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account/${accountId}/netflix-retry-payment`,
+        undefined,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        },
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        const msg = Array.isArray(data.message) ? data.message[0] : data.message
+        throw new Error(msg || 'Gagal mencoba ulang pembayaran Netflix')
       }
       return data
     },

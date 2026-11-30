@@ -20,6 +20,12 @@ export interface NetflixLiveDetailsResult {
   nextBillingDate?: string | null;
   isMembershipActive?: boolean;
   profiles?: NetflixProfileSummary[];
+  paymentRetry?: {
+    available: boolean;
+    title?: string;
+    description?: string;
+    buttonLabel?: string;
+  } | null;
   dbSubscriptionExpiry?: Date | string | null;
   source?: 'live' | 'cache';
   fetchedAt: string;
