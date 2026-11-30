@@ -839,6 +839,41 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
         throw new Error(errorData.message || 'Failed to trigger upgrade')
       }
     },
+    upgradeAccountHttp: async (
+      accountId: string,
+      options?: { auto_fallback_bot?: boolean; target_bot?: string; plan_id?: string },
+    ): Promise<{
+      success: boolean
+      method: 'http' | 'bot_fallback'
+      status: string
+      message: string
+      email?: string
+      planId?: string
+      planName?: string
+      planPrice?: string
+      videoQuality?: string
+      nextBillingDate?: string
+      previousPlanName?: string
+    }> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account/${accountId}/upgrade-http`,
+        undefined,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(options || { auto_fallback_bot: true }),
+        },
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        const msg = Array.isArray(data.message) ? data.message[0] : data.message
+        throw new Error(msg || 'Gagal upgrade ke Premium via HTTP')
+      }
+      return data
+    },
     triggerLoginTv: async (accountId: string, targetBot?: string): Promise<void> => {
       const response = await generateApiFetch(
         apiUrl,

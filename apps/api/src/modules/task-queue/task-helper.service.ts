@@ -342,7 +342,43 @@ export class TaskHelperService {
     }
   }
 
-  async netflixAutoUpgrade(taskId: string, tenantId: string, payload: NetflixAutoUpgradePayload) {
+  async netflixAutoUpgrade(
+    taskId: string,
+    tenantId: string,
+    payload: NetflixAutoUpgradePayload,
+  ): Promise<'HTTP_UPGRADED' | 'DISPATCHED_TO_BOT'> {
+    const skipHttp = Boolean((payload as any)?.skipHttp);
+    if (!skipHttp && payload?.accountId) {
+      // === HTTP-FIRST: Coba upgrade ke Premium langsung via HTTP ===
+      try {
+        const accountService = this.moduleRef.get(AccountService, { strict: false });
+        if (accountService) {
+          this.logger.log(
+            `[AutoUpgradeHTTP][${payload.email}] Mencoba upgrade ke Premium via HTTP terlebih dahulu...`,
+            'TaskHelperService',
+          );
+          const httpRes = await accountService.upgradeToPremiumViaHttp(
+            tenantId,
+            payload.accountId,
+            { auto_fallback_bot: false },
+          );
+          if (httpRes?.success) {
+            this.logger.log(
+              `[AutoUpgradeHTTP][${payload.email}] Berhasil via HTTP (${httpRes.status}): ${httpRes.message}`,
+              'TaskHelperService',
+            );
+            return 'HTTP_UPGRADED';
+          }
+        }
+      }
+      catch (httpErr: any) {
+        this.logger.warn(
+          `[AutoUpgradeHTTP][${payload.email}] Gagal via HTTP (${httpErr.message}) — fallback ke Bot Playwright...`,
+          'TaskHelperService',
+        );
+      }
+    }
+
     try {
       // Dispatch task ke bot via socket dengan method name 'autoUpgradePlan'
       const clientId = await this.socketGateway.dispatchTask(taskId, tenantId, {
@@ -354,6 +390,7 @@ export class TaskHelperService {
       if (!clientId) {
         throw new Error('No bot available to handle the task');
       }
+      return 'DISPATCHED_TO_BOT';
     }
     catch (error) {
       this.logger.error(error.message, error.stack, 'TaskProcessorNetflixAutoUpgrade');

@@ -84,6 +84,7 @@ import {
   mergeUpdatedCookiesIntoArray,
 } from './netflix-reset-http.helper';
 import { submitNetflixTvPinHttp } from './netflix-tv-http.helper';
+import { upgradeNetflixToPremiumHttp } from './netflix-upgrade-http.helper';
 
 @Injectable()
 export class AccountService {
@@ -1241,7 +1242,7 @@ export class AccountService {
     }
   }
 
-  async triggerUpgrade(tenantId: string, accountId: string, targetBot?: string) {
+  async triggerUpgrade(tenantId: string, accountId: string, targetBot?: string, skipHttp = false) {
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
@@ -1270,6 +1271,7 @@ export class AccountService {
         subscription_expiry: account.subscription_expiry?.toISOString() || '',
         variant_name: account.product_variant?.name || '',
         target_bot: targetBot,
+        skipHttp,
       };
 
       await transaction.commit();
@@ -3341,6 +3343,125 @@ export class AccountService {
       message: res.message,
       email,
     };
+  }
+
+  async upgradeToPremiumViaHttp(
+    tenantId: string,
+    accountId: string,
+    options?: { auto_fallback_bot?: boolean; target_bot?: string; plan_id?: string },
+  ) {
+    // 1. Ambil akun + email
+    const accountTx = await this.postgresProvider.transaction();
+    let email = '';
+    let accountStatus = '';
+    try {
+      await this.postgresProvider.setSchema(tenantId, accountTx);
+      const account = await this.accountRepository.findByPk(accountId, {
+        include: [{ model: Email, as: 'email' }],
+        transaction: accountTx,
+      });
+      if (!account) {
+        throw new NotFoundException('Account not found');
+      }
+      if (account.status === 'banned') {
+        throw new BadRequestException('Tidak bisa upgrade akun dengan status banned.');
+      }
+      email = account.email?.email || '';
+      accountStatus = account.status || '';
+      await accountTx.commit();
+    } catch (error) {
+      await accountTx.rollback();
+      throw error;
+    }
+
+    // 2. Ambil cookie sesi Netflix dari DB
+    const emailFileName = email.toLowerCase().replace(/[.@]/g, '_');
+    let sessionData: any = null;
+    const sessionTx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, sessionTx);
+      const session = await this.accountSessionRepository.findOne({
+        where: { platform: 'netflix', identifier: emailFileName },
+        transaction: sessionTx,
+      });
+      sessionData = session?.session_data || null;
+      await sessionTx.commit();
+    } catch (error: any) {
+      await sessionTx.rollback();
+      this.logger.error(
+        `[UpgradeHttp] Failed to get session for ${email}: ${error.message}`,
+        error.stack,
+        'AccountService',
+      );
+    }
+
+    const cookieHeader = buildNetflixWebCookieHeader(sessionData?.cookies || []);
+    if (!cookieHeader) {
+      if (options?.auto_fallback_bot) {
+        this.logger.warn(
+          `[UpgradeHttp][${email}] Cookie belum ada — fallback otomatis ke Bot Upgrade Premium`,
+          'AccountService',
+        );
+        await this.triggerUpgrade(tenantId, accountId, options.target_bot, true);
+        return {
+          success: true,
+          method: 'bot_fallback',
+          status: 'FALLBACK_BOT',
+          message:
+            'Cookie sesi belum tersedia. Tugas Upgrade Premium otomatis dialihkan ke Bot.',
+          email,
+        };
+      }
+      throw new BadRequestException(
+        'Cookie sesi Netflix belum tersedia untuk akun ini. Silakan Import Cookies terlebih dahulu.',
+      );
+    }
+
+    this.logger.log(
+      `[UpgradeHttp] Starting HTTP upgrade to Premium for ${email} (accountId=${accountId}, status=${accountStatus})`,
+      'AccountService',
+    );
+
+    const res = await upgradeNetflixToPremiumHttp(
+      cookieHeader,
+      options?.plan_id,
+      (msg) => this.logger.log(`[${email}] ${msg}`, 'AccountService'),
+    );
+
+    if (res.ok) {
+      // Clear cached Netflix details so Detail Akun immediately reflects Premium
+      this.netflixDetailsCache.delete(`${tenantId}:${accountId}`);
+      return {
+        success: true,
+        method: 'http',
+        status: res.status,
+        message: res.message,
+        email,
+        planId: res.planId,
+        planName: res.planName,
+        planPrice: res.planPrice,
+        videoQuality: res.videoQuality,
+        nextBillingDate: res.nextBillingDate,
+        previousPlanName: res.previousPlanName,
+      };
+    }
+
+    if (options?.auto_fallback_bot && res.status === 'SESSION_EXPIRED') {
+      this.logger.warn(
+        `[UpgradeHttp][${email}] ${res.message} — fallback otomatis ke Bot Upgrade Premium`,
+        'AccountService',
+      );
+      await this.triggerUpgrade(tenantId, accountId, options.target_bot, true);
+      return {
+        success: true,
+        method: 'bot_fallback',
+        status: 'FALLBACK_BOT',
+        message: `${res.message} Tugas Upgrade Premium otomatis dialihkan ke Bot.`,
+        email,
+      };
+    }
+
+    throw new BadRequestException(res.message);
   }
 
   async syncCookiesFromBot(tenantId: string, email: string, botName: string, accountId: string) {

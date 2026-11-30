@@ -313,6 +313,16 @@ export class AccountController {
     return this.accountService.triggerUpgrade(request.tenant_id!, id, body?.target_bot);
   }
 
+  @Post(':id/upgrade-http')
+  @RequirePermissions('account.edit')
+  upgradeAccountHttp(
+    @Param('id') id: string,
+    @Body() body: { auto_fallback_bot?: boolean; target_bot?: string; plan_id?: string },
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.upgradeToPremiumViaHttp(request.tenant_id!, id, body);
+  }
+
   @Post(':id/login-tv')
   @RequirePermissions('account.edit')
   loginTv(

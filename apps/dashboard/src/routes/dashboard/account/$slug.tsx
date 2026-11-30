@@ -1253,13 +1253,28 @@ function RouteComponent() {
   const triggerUpgradeMutation = useMutation({
     mutationFn: (accountId: string) => {
       const targetBot = localStorage.getItem('local_target_bot') || undefined
-      return accountService.triggerUpgrade(accountId, targetBot)
+      return accountService.upgradeAccountHttp(accountId, {
+        auto_fallback_bot: true,
+        target_bot: targetBot,
+      })
     },
-    onSuccess: () => {
-      toast.success('Tugas Auto Upgrade Premium ditambahkan ke antrian. Bot segera memproses...')
+    onSuccess: (data) => {
+      hideAlertDialog()
+      if (data.method === 'bot_fallback') {
+        toast.info(data.message || 'Dialihkan ke Bot Upgrade Premium...', { duration: 8000 })
+      }
+      else {
+        toast.success(data.message || 'Upgrade ke Premium berhasil via HTTP!', {
+          duration: 8000,
+          description: data.email
+            ? `${data.email}${data.previousPlanName ? ` (${data.previousPlanName} → ${data.planName || 'Premium'})` : ''}`
+            : undefined,
+        })
+      }
     },
-    onError: (error) => {
-      toast.error(`Gagal memicu upgrade: ${error.message}`)
+    onError: (error: Error) => {
+      hideAlertDialog()
+      toast.error(`Gagal upgrade ke Premium: ${error.message}`)
     },
   })
 
@@ -1472,12 +1487,18 @@ function RouteComponent() {
 
   const handleTriggerUpgrade = (account: Account) => {
     showAlertDialog({
-      title: 'Upgrade ke Premium?',
+      title: 'Upgrade ke Premium (HTTP)?',
       description: (
         <>
-          Apakah Anda yakin ingin memicu upgrade paket ke **Premium** sekarang untuk akun 
-          <span className="font-bold"> {account.email.email}</span>? 
-          Bot akan segera memproses upgrade ini.
+          Upgrade paket akun
+          {' '}
+          <span className="font-bold">{account.email.email}</span>
+          {' '}
+          ke
+          {' '}
+          <span className="font-bold">Premium (UHD)</span>
+          {' '}
+          langsung via HTTP? Jika cookie sesi belum tersedia atau kedaluwarsa, sistem otomatis mengalihkan ke Bot.
         </>
       ),
       confirmText: 'Upgrade Sekarang',
@@ -2026,10 +2047,13 @@ function RouteComponent() {
                                     Reload via HTTP
                                   </DropdownMenuItem>
                                   <DropdownMenuItem
+                                    disabled={triggerUpgradeMutation.isPending && triggerUpgradeMutation.variables === account.id}
                                     onSelect={() => handleTriggerUpgrade(account)}
                                   >
                                     <span>
-                                      <TrendingUp className={triggerUpgradeMutation.isPending ? 'animate-spin' : ''} />
+                                      {triggerUpgradeMutation.isPending && triggerUpgradeMutation.variables === account.id
+                                        ? <Loader2 className="animate-spin" />
+                                        : <TrendingUp />}
                                     </span>
                                     {' '}
                                     Upgrade Premium
