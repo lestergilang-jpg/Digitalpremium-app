@@ -3,6 +3,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  OnModuleInit,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
@@ -41,8 +42,29 @@ import { CreateAccountUserDto } from './dto/create-account-user.dto';
 import { UpdateAccountUserDto } from './dto/update-account-user.dto';
 import { IAccountUserGetFilter } from './filter/account-user-get.filter';
 
+export interface ExpiringFollowupsQuery {
+  within_hours?: number | string;
+  include_expired_hours?: number | string;
+  platform?: string;
+  product_slug?: string;
+  product_id?: string;
+  has_whatsapp?: boolean | string;
+  only_unfollowed?: boolean | string;
+  search?: string;
+  page?: number | string;
+  limit?: number | string;
+}
+
+export interface MarkFollowupBody {
+  channel?: string;
+  note?: string;
+  reset?: boolean;
+}
+
 @Injectable()
-export class AccountUserService {
+export class AccountUserService implements OnModuleInit {
+  private readonly ensuredFollowupSchemas = new Set<string>();
+
   constructor(
     private readonly logger: AppLoggerService,
     private readonly paginationProvider: PaginationProvider,
@@ -634,6 +656,633 @@ export class AccountUserService {
         tenantId,
         accountUpdate,
       ).catch(err => this.logger.error(`Failed to register tasks: ${err.message}`, err.stack, 'AccountUserService'));
+    }
+  }
+
+  async onModuleInit() {
+    // Pastikan kolom follow-up tersedia di semua schema tenant (metadata-only, aman & idempoten)
+    try {
+      const tenants = (await this.postgresProvider.rawQuery(
+        `SELECT id FROM master.tenant`,
+        { type: QueryTypes.SELECT },
+      )) as unknown as Array<{ id: string }>;
+      for (const t of tenants) {
+        if (t?.id) {
+          await this.ensureFollowupColumns(t.id).catch(() => {});
+        }
+      }
+    }
+    catch (err: any) {
+      this.logger.warn(
+        `Skip auto-ensure followup columns on init: ${err.message}`,
+        'AccountUserService',
+      );
+    }
+  }
+
+  private async ensureFollowupColumns(tenantId: string): Promise<void> {
+    if (this.ensuredFollowupSchemas.has(tenantId)) return;
+    if (!/^[\w-]+$/.test(tenantId)) return;
+
+    const schemaCheck: any[] = await this.postgresProvider.rawQuery(
+      `SELECT 1 FROM information_schema.tables WHERE table_schema = :schema AND table_name = 'account_user' LIMIT 1`,
+      { replacements: { schema: tenantId }, type: QueryTypes.SELECT },
+    );
+    if (!schemaCheck.length) return;
+
+    await this.postgresProvider.rawQuery(
+      `
+        ALTER TABLE "${tenantId}"."account_user"
+          ADD COLUMN IF NOT EXISTS "followup_sent_at" TIMESTAMP WITH TIME ZONE NULL,
+          ADD COLUMN IF NOT EXISTS "followup_count" INTEGER NOT NULL DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS "followup_channel" VARCHAR(50) NULL,
+          ADD COLUMN IF NOT EXISTS "followup_note" TEXT NULL;
+      `,
+      { type: QueryTypes.RAW },
+    );
+    this.ensuredFollowupSchemas.add(tenantId);
+  }
+
+  private normalizeWhatsAppNumber(raw?: string | null): string | null {
+    if (!raw) return null;
+    const digits = String(raw).replace(/\D/g, '');
+    if (digits.length < 8) return null;
+    if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+    if (digits.startsWith('62')) return digits;
+    if (digits.startsWith('8')) return `62${digits}`;
+    return digits;
+  }
+
+  private formatWibDateTime(date?: Date | string | null): string {
+    if (!date) return '-';
+    const d = new Date(date);
+    if (Number.isNaN(d.getTime())) return '-';
+    const formatted = new Intl.DateTimeFormat('id-ID', {
+      timeZone: 'Asia/Jakarta',
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(d);
+    return `${formatted.replace(' pukul', '')} WIB`;
+  }
+
+  private resolveSourceChannel(platform?: string | null, voucherId?: string | null): {
+    channel: 'landing_voucher' | 'shopee_voucher' | 'shopee_direct' | 'dashboard_voucher' | 'whatsapp' | 'manual';
+    label: string;
+  } {
+    const plat = (platform || '').trim().toLowerCase();
+    if (plat === 'landing') {
+      return { channel: 'landing_voucher', label: 'Landing Page' };
+    }
+    if (plat.includes('shopee')) {
+      return voucherId
+        ? { channel: 'shopee_voucher', label: 'Shopee (Voucher)' }
+        : { channel: 'shopee_direct', label: 'Shopee (Direct Account)' };
+    }
+    if (voucherId) {
+      return { channel: 'dashboard_voucher', label: 'Dashboard (Voucher)' };
+    }
+    if (plat.includes('whatsapp') || plat === 'wa') {
+      return { channel: 'whatsapp', label: 'WhatsApp' };
+    }
+    return {
+      channel: 'manual',
+      label: platform ? platform : 'Manual / Dashboard',
+    };
+  }
+
+  private parseMovedUserName(rawName?: string | null): {
+    displayName: string;
+    movedFromNote: string | null;
+  } {
+    const name = (rawName || '').trim();
+    const marker = ' | Pindahan dari ';
+    const idx = name.indexOf(marker);
+    if (idx >= 0) {
+      return {
+        displayName: name.slice(0, idx).trim(),
+        movedFromNote: name.slice(idx + marker.length).trim(),
+      };
+    }
+    return { displayName: name, movedFromNote: null };
+  }
+
+  private buildDefaultFollowupMessage(params: {
+    buyerName: string;
+    productLabel: string;
+    expiredAt?: Date | string | null;
+    isExpired: boolean;
+  }): string {
+    const expiredText = this.formatWibDateTime(params.expiredAt);
+    const statusLine = params.isExpired
+      ? `Masa aktif langganan *${params.productLabel}* Kakak telah berakhir pada *${expiredText}*.`
+      : `Masa aktif langganan *${params.productLabel}* Kakak akan segera berakhir pada *${expiredText}*.`;
+
+    return `Halo Kak ${params.buyerName},\n\n${statusLine}\n\nApakah Kakak ingin memperpanjang langganannya? Balas pesan ini ya Kak biar langsung kami bantu proses 😊\n\nTerima kasih!`;
+  }
+
+  private mapOrderDetailRow(row: any) {
+    const { displayName, movedFromNote } = this.parseMovedUserName(row.user_name);
+    const source = this.resolveSourceChannel(row.txn_platform, row.voucher_id);
+
+    const rawEmail = row.voucher_email ? String(row.voucher_email).trim() : '';
+    const buyerEmail = rawEmail && rawEmail !== '-' && rawEmail.includes('@') ? rawEmail : null;
+    const buyerName =
+      (row.voucher_buyer_name && String(row.voucher_buyer_name).trim())
+      || (row.txn_customer && String(row.txn_customer).trim())
+      || displayName
+      || '-';
+
+    const rawWhatsapp =
+      (row.voucher_whatsapp && String(row.voucher_whatsapp).trim())
+      || (row.txn_whatsapp && String(row.txn_whatsapp).trim())
+      || null;
+    const whatsappE164 = this.normalizeWhatsAppNumber(rawWhatsapp);
+
+    const nowMs = Date.now();
+    const expiredMs = row.expired_at ? new Date(row.expired_at).getTime() : null;
+    const remainingHours = expiredMs !== null ? Number(((expiredMs - nowMs) / (1000 * 60 * 60)).toFixed(2)) : null;
+    const isExpired = expiredMs !== null ? expiredMs <= nowMs : false;
+    const isExpiringSoon = remainingHours !== null && remainingHours > 0 && remainingHours <= 24;
+
+    const productName = row.product_name || '';
+    const variantName = row.variant_name || '';
+    const productLabel = [productName, variantName].filter(Boolean).join(' - ') || 'Langganan';
+    const durationDays = row.variant_duration
+      ? Math.max(1, Math.round(Number(row.variant_duration) / (1000 * 60 * 60 * 24)))
+      : null;
+
+    const defaultMessage = this.buildDefaultFollowupMessage({
+      buyerName,
+      productLabel,
+      expiredAt: row.expired_at,
+      isExpired,
+    });
+    const waUrl = whatsappE164
+      ? `https://wa.me/${whatsappE164}?text=${encodeURIComponent(defaultMessage)}`
+      : null;
+
+    return {
+      user: {
+        id: String(row.user_id),
+        name: row.user_name,
+        display_name: displayName,
+        moved_from_note: movedFromNote,
+        status: row.user_status,
+        created_at: row.user_created_at,
+        expired_at: row.expired_at,
+        remaining_hours: remainingHours,
+        is_expiring_soon: isExpiringSoon,
+        is_expired: isExpired,
+        is_reminder_sent: Boolean(row.is_reminder_sent),
+        followup_sent_at: row.followup_sent_at || null,
+        followup_count: Number(row.followup_count || 0),
+        followup_channel: row.followup_channel || null,
+        followup_note: row.followup_note || null,
+      },
+      account: {
+        id: String(row.account_id),
+        email: row.account_email || null,
+        profile_id: row.profile_id ? String(row.profile_id) : null,
+        profile_name: row.profile_name || null,
+        product_id: row.product_id ? String(row.product_id) : null,
+        product_name: productName || null,
+        product_slug: row.product_slug || null,
+        variant_id: row.variant_id ? String(row.variant_id) : null,
+        variant_name: variantName || null,
+        duration_days: durationDays,
+      },
+      order: {
+        source_channel: source.channel,
+        source_label: source.label,
+        platform: row.txn_platform || null,
+        transaction_id: row.txn_id || null,
+        shop_id: row.shop_id ? String(row.shop_id) : null,
+        shop_name: row.shop_name || null,
+        total_price: row.total_price !== null && row.total_price !== undefined ? Number(row.total_price) : null,
+        ordered_at: row.txn_created_at || row.user_created_at || null,
+      },
+      voucher: row.voucher_id
+        ? {
+            id: row.voucher_id,
+            status: row.voucher_status,
+            created_at: row.voucher_created_at,
+            used_at: row.voucher_used_at,
+            expired_at: row.voucher_expired_at,
+          }
+        : null,
+      buyer: {
+        name: buyerName,
+        email: buyerEmail,
+        whatsapp: rawWhatsapp,
+        whatsapp_e164: whatsappE164,
+      },
+      followup: {
+        can_whatsapp: Boolean(whatsappE164),
+        default_message: defaultMessage,
+        wa_url: waUrl,
+      },
+    };
+  }
+
+  async getOrderDetail(tenantId: string, accountUserId: string) {
+    await this.ensureFollowupColumns(tenantId);
+
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+
+      const rows: any[] = await this.postgresProvider.rawQuery(
+        `
+          SELECT
+            au.id AS user_id,
+            au.name AS user_name,
+            au.status AS user_status,
+            au.created_at AS user_created_at,
+            au.expired_at AS expired_at,
+            au.is_reminder_sent AS is_reminder_sent,
+            au.followup_sent_at AS followup_sent_at,
+            au.followup_count AS followup_count,
+            au.followup_channel AS followup_channel,
+            au.followup_note AS followup_note,
+            a.id AS account_id,
+            e.email AS account_email,
+            ap.id AS profile_id,
+            ap.name AS profile_name,
+            p.id AS product_id,
+            p.name AS product_name,
+            p.slug AS product_slug,
+            pv.id AS variant_id,
+            pv.name AS variant_name,
+            pv.duration AS variant_duration,
+            t.id AS txn_id,
+            t.customer AS txn_customer,
+            t.platform AS txn_platform,
+            t.buyer_whatsapp AS txn_whatsapp,
+            t.total_price AS total_price,
+            t.created_at AS txn_created_at,
+            s.id AS shop_id,
+            s.name AS shop_name,
+            v.id AS voucher_id,
+            v.status AS voucher_status,
+            v.buyer_name AS voucher_buyer_name,
+            v.buyer_email AS voucher_email,
+            v.buyer_whatsapp AS voucher_whatsapp,
+            v.created_at AS voucher_created_at,
+            v.used_at AS voucher_used_at,
+            v.expired_at AS voucher_expired_at
+          FROM account_user au
+          JOIN account a ON a.id = au.account_id
+          LEFT JOIN email e ON e.id = a.email_id
+          LEFT JOIN account_profile ap ON ap.id = au.account_profile_id
+          LEFT JOIN product_variant pv ON pv.id = a.product_variant_id
+          LEFT JOIN product p ON p.id = pv.product_id
+          LEFT JOIN LATERAL (
+            SELECT ti.*
+            FROM transaction_item ti
+            WHERE ti.account_user_id = au.id
+            ORDER BY ti.id DESC
+            LIMIT 1
+          ) ti ON true
+          LEFT JOIN transaction t ON t.id = ti.transaction_id
+          LEFT JOIN shop s ON s.id = t.shop_id
+          LEFT JOIN LATERAL (
+            SELECT v.*
+            FROM voucher v
+            WHERE v.transaction_item_id = ti.id
+            ORDER BY v.created_at DESC
+            LIMIT 1
+          ) v ON true
+          WHERE au.id = :accountUserId
+          LIMIT 1
+        `,
+        {
+          replacements: { accountUserId },
+          type: QueryTypes.SELECT,
+          transaction,
+        },
+      );
+
+      await transaction.commit();
+
+      if (!rows.length) {
+        throw new NotFoundException(`Account user dengan id: ${accountUserId} tidak ditemukan`);
+      }
+
+      return this.mapOrderDetailRow(rows[0]);
+    }
+    catch (error) {
+      if (!(transaction as any).finished) {
+        await transaction.rollback();
+      }
+      throw error;
+    }
+  }
+
+  async getExpiringFollowups(tenantId: string, query: ExpiringFollowupsQuery = {}) {
+    await this.ensureFollowupColumns(tenantId);
+
+    const parseBool = (val: boolean | string | undefined, fallback: boolean): boolean => {
+      if (val === undefined || val === null || val === '') return fallback;
+      if (typeof val === 'boolean') return val;
+      const lowered = String(val).trim().toLowerCase();
+      if (lowered === 'false' || lowered === '0' || lowered === 'no') return false;
+      if (lowered === 'true' || lowered === '1' || lowered === 'yes') return true;
+      return fallback;
+    };
+
+    const withinHoursRaw = Number(query.within_hours ?? 24);
+    const withinHours = Number.isFinite(withinHoursRaw)
+      ? Math.min(Math.max(withinHoursRaw, 1), 720)
+      : 24;
+
+    const includeExpiredRaw = Number(query.include_expired_hours ?? 0);
+    const includeExpiredHours = Number.isFinite(includeExpiredRaw)
+      ? Math.min(Math.max(includeExpiredRaw, 0), 168)
+      : 0;
+
+    const pageRaw = Number(query.page ?? 1);
+    const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1;
+
+    const limitRaw = Number(query.limit ?? 50);
+    const limit = Number.isFinite(limitRaw)
+      ? Math.min(Math.max(Math.floor(limitRaw), 1), 200)
+      : 50;
+    const offset = (page - 1) * limit;
+
+    const hasWhatsapp = parseBool(query.has_whatsapp, true);
+    const onlyUnfollowed = parseBool(query.only_unfollowed, true);
+    const platform = (query.platform || 'all').trim().toLowerCase();
+    const productSlug = query.product_slug?.trim() || '';
+    const productId = query.product_id?.trim() || '';
+    const search = query.search?.trim() || '';
+
+    const whereClauses: string[] = [
+      `LOWER(au.status) = 'active'`,
+      `au.expired_at IS NOT NULL`,
+      `au.expired_at <= NOW() + (:withinHours * INTERVAL '1 hour')`,
+      `au.expired_at >= NOW() - (:includeExpiredHours * INTERVAL '1 hour')`,
+    ];
+
+    const replacements: Record<string, any> = {
+      withinHours,
+      includeExpiredHours,
+      limit,
+      offset,
+    };
+
+    if (onlyUnfollowed) {
+      whereClauses.push(`au.followup_sent_at IS NULL`);
+    }
+
+    if (hasWhatsapp) {
+      whereClauses.push(
+        `LENGTH(REGEXP_REPLACE(COALESCE(NULLIF(TRIM(v.buyer_whatsapp), ''), NULLIF(TRIM(t.buyer_whatsapp), ''), ''), '[^0-9]', '', 'g')) >= 8`,
+      );
+    }
+
+    if (platform && platform !== 'all') {
+      if (platform === 'landing' || platform === 'landing_voucher') {
+        whereClauses.push(`LOWER(COALESCE(t.platform, '')) = 'landing'`);
+      }
+      else if (platform === 'shopee') {
+        whereClauses.push(`LOWER(COALESCE(t.platform, '')) LIKE '%shopee%'`);
+      }
+      else if (platform === 'shopee_voucher') {
+        whereClauses.push(`LOWER(COALESCE(t.platform, '')) LIKE '%shopee%' AND v.id IS NOT NULL`);
+      }
+      else if (platform === 'shopee_direct') {
+        whereClauses.push(`LOWER(COALESCE(t.platform, '')) LIKE '%shopee%' AND v.id IS NULL`);
+      }
+      else if (platform === 'manual' || platform === 'dashboard') {
+        whereClauses.push(`LOWER(COALESCE(t.platform, '')) NOT IN ('landing', 'shopee')`);
+      }
+    }
+
+    if (productSlug) {
+      whereClauses.push(`(LOWER(COALESCE(p.slug, '')) = LOWER(:productSlug) OR LOWER(COALESCE(p.name, '')) ILIKE :productNameLike)`);
+      replacements.productSlug = productSlug;
+      replacements.productNameLike = `%${productSlug}%`;
+    }
+
+    if (productId) {
+      whereClauses.push(`p.id = :productId`);
+      replacements.productId = productId;
+    }
+
+    if (search) {
+      whereClauses.push(`(
+        au.name ILIKE :searchLike
+        OR COALESCE(v.buyer_name, '') ILIKE :searchLike
+        OR COALESCE(t.customer, '') ILIKE :searchLike
+        OR COALESCE(v.buyer_whatsapp, '') ILIKE :searchLike
+        OR COALESCE(t.buyer_whatsapp, '') ILIKE :searchLike
+        OR COALESCE(v.id, '') ILIKE :searchLike
+        OR COALESCE(e.email, '') ILIKE :searchLike
+      )`);
+      replacements.searchLike = `%${search}%`;
+    }
+
+    const baseFromSql = `
+      FROM account_user au
+      JOIN account a ON a.id = au.account_id
+      LEFT JOIN email e ON e.id = a.email_id
+      LEFT JOIN account_profile ap ON ap.id = au.account_profile_id
+      LEFT JOIN product_variant pv ON pv.id = a.product_variant_id
+      LEFT JOIN product p ON p.id = pv.product_id
+      LEFT JOIN LATERAL (
+        SELECT ti.*
+        FROM transaction_item ti
+        WHERE ti.account_user_id = au.id
+        ORDER BY ti.id DESC
+        LIMIT 1
+      ) ti ON true
+      LEFT JOIN transaction t ON t.id = ti.transaction_id
+      LEFT JOIN shop s ON s.id = t.shop_id
+      LEFT JOIN LATERAL (
+        SELECT v.*
+        FROM voucher v
+        WHERE v.transaction_item_id = ti.id
+        ORDER BY v.created_at DESC
+        LIMIT 1
+      ) v ON true
+      WHERE ${whereClauses.join(' AND ')}
+    `;
+
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+
+      const countRows: any[] = await this.postgresProvider.rawQuery(
+        `SELECT COUNT(*) AS total ${baseFromSql}`,
+        { replacements, type: QueryTypes.SELECT, transaction },
+      );
+      const total = Number(countRows?.[0]?.total || 0);
+
+      const rows: any[] = await this.postgresProvider.rawQuery(
+        `
+          SELECT
+            au.id AS user_id,
+            au.name AS user_name,
+            au.status AS user_status,
+            au.created_at AS user_created_at,
+            au.expired_at AS expired_at,
+            au.is_reminder_sent AS is_reminder_sent,
+            au.followup_sent_at AS followup_sent_at,
+            au.followup_count AS followup_count,
+            au.followup_channel AS followup_channel,
+            au.followup_note AS followup_note,
+            a.id AS account_id,
+            e.email AS account_email,
+            ap.id AS profile_id,
+            ap.name AS profile_name,
+            p.id AS product_id,
+            p.name AS product_name,
+            p.slug AS product_slug,
+            pv.id AS variant_id,
+            pv.name AS variant_name,
+            pv.duration AS variant_duration,
+            t.id AS txn_id,
+            t.customer AS txn_customer,
+            t.platform AS txn_platform,
+            t.buyer_whatsapp AS txn_whatsapp,
+            t.total_price AS total_price,
+            t.created_at AS txn_created_at,
+            s.id AS shop_id,
+            s.name AS shop_name,
+            v.id AS voucher_id,
+            v.status AS voucher_status,
+            v.buyer_name AS voucher_buyer_name,
+            v.buyer_email AS voucher_email,
+            v.buyer_whatsapp AS voucher_whatsapp,
+            v.created_at AS voucher_created_at,
+            v.used_at AS voucher_used_at,
+            v.expired_at AS voucher_expired_at
+          ${baseFromSql}
+          ORDER BY au.expired_at ASC
+          LIMIT :limit OFFSET :offset
+        `,
+        { replacements, type: QueryTypes.SELECT, transaction },
+      );
+
+      await transaction.commit();
+
+      const items = rows.map((row) => {
+        const detail = this.mapOrderDetailRow(row);
+        return {
+          user_id: detail.user.id,
+          buyer_name: detail.buyer.name,
+          buyer_email: detail.buyer.email,
+          buyer_whatsapp: detail.buyer.whatsapp_e164 || detail.buyer.whatsapp,
+          buyer_whatsapp_raw: detail.buyer.whatsapp,
+          source_channel: detail.order.source_channel,
+          source_label: detail.order.source_label,
+          platform: detail.order.platform,
+          shop_name: detail.order.shop_name,
+          transaction_id: detail.order.transaction_id,
+          total_price: detail.order.total_price,
+          voucher_code: detail.voucher?.id || null,
+          product_id: detail.account.product_id,
+          product_name: detail.account.product_name,
+          product_slug: detail.account.product_slug,
+          variant_name: detail.account.variant_name,
+          duration_days: detail.account.duration_days,
+          account_id: detail.account.id,
+          account_email: detail.account.email,
+          profile_name: detail.account.profile_name,
+          expired_at: detail.user.expired_at,
+          remaining_hours: detail.user.remaining_hours,
+          is_expired: detail.user.is_expired,
+          followup_sent_at: detail.user.followup_sent_at,
+          followup_count: detail.user.followup_count,
+          followup_channel: detail.user.followup_channel,
+          followup_note: detail.user.followup_note,
+          wa_url: detail.followup.wa_url,
+          suggested_message: detail.followup.default_message,
+        };
+      });
+
+      return {
+        summary: {
+          total,
+          within_hours: withinHours,
+          include_expired_hours: includeExpiredHours,
+          platform,
+          product_slug: productSlug || null,
+          has_whatsapp: hasWhatsapp,
+          only_unfollowed: onlyUnfollowed,
+        },
+        pagination: {
+          page,
+          limit,
+          total,
+          total_pages: Math.ceil(total / limit),
+        },
+        items,
+      };
+    }
+    catch (error) {
+      if (!(transaction as any).finished) {
+        await transaction.rollback();
+      }
+      throw error;
+    }
+  }
+
+  async markFollowedUp(tenantId: string, accountUserId: string, body: MarkFollowupBody = {}) {
+    await this.ensureFollowupColumns(tenantId);
+
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+
+      const existing = await this.accountUserRepository.findByPk(accountUserId, { transaction });
+      if (!existing) {
+        throw new NotFoundException(`Account user dengan id: ${accountUserId} tidak ditemukan`);
+      }
+
+      if (body.reset) {
+        await existing.update(
+          {
+            followup_sent_at: null,
+            followup_channel: null,
+            followup_note: null,
+          },
+          { transaction },
+        );
+      }
+      else {
+        const nextCount = Number(existing.dataValues.followup_count || 0) + 1;
+        await existing.update(
+          {
+            followup_sent_at: new Date(),
+            followup_count: nextCount,
+            followup_channel: body.channel?.trim() || 'wa_manual',
+            followup_note: body.note !== undefined ? body.note : existing.dataValues.followup_note,
+          },
+          { transaction },
+        );
+      }
+
+      await transaction.commit();
+
+      return {
+        success: true,
+        user_id: String(existing.id),
+        followup_sent_at: existing.followup_sent_at || null,
+        followup_count: Number(existing.followup_count || 0),
+        followup_channel: existing.followup_channel || null,
+        followup_note: existing.followup_note || null,
+      };
+    }
+    catch (error) {
+      if (!(transaction as any).finished) {
+        await transaction.rollback();
+      }
+      throw error;
     }
   }
 

@@ -32,6 +32,79 @@ export interface AccountProfileUser {
   created_at: Date
   updated_at: Date
   expired_at?: Date
+  followup_sent_at?: string | null
+  followup_count?: number
+  followup_channel?: string | null
+  followup_note?: string | null
+}
+
+export interface AccountUserOrderDetail {
+  user: {
+    id: string
+    name: string
+    display_name: string
+    moved_from_note: string | null
+    status: string | null
+    created_at: string | null
+    expired_at: string | null
+    remaining_hours: number | null
+    is_expiring_soon: boolean
+    is_expired: boolean
+    is_reminder_sent: boolean
+    followup_sent_at: string | null
+    followup_count: number
+    followup_channel: string | null
+    followup_note: string | null
+  }
+  account: {
+    id: string
+    email: string | null
+    profile_id: string | null
+    profile_name: string | null
+    product_id: string | null
+    product_name: string | null
+    product_slug: string | null
+    variant_id: string | null
+    variant_name: string | null
+    duration_days: number | null
+  }
+  order: {
+    source_channel: 'landing_voucher' | 'shopee_voucher' | 'shopee_direct' | 'dashboard_voucher' | 'whatsapp' | 'manual'
+    source_label: string
+    platform: string | null
+    transaction_id: string | null
+    shop_id: string | null
+    shop_name: string | null
+    total_price: number | null
+    ordered_at: string | null
+  }
+  voucher: {
+    id: string
+    status: string
+    created_at: string | null
+    used_at: string | null
+    expired_at: string | null
+  } | null
+  buyer: {
+    name: string
+    email: string | null
+    whatsapp: string | null
+    whatsapp_e164: string | null
+  }
+  followup: {
+    can_whatsapp: boolean
+    default_message: string
+    wa_url: string | null
+  }
+}
+
+export interface MarkAccountUserFollowupResponse {
+  success: boolean
+  user_id: string
+  followup_sent_at: string | null
+  followup_count: number
+  followup_channel: string | null
+  followup_note: string | null
 }
 
 export interface AccountProfile {
@@ -1256,6 +1329,48 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
       )
       const data = await parseApiResponse(response)
       if (!response.ok) throw new Error(data.message || 'Gagal menyinkronkan cookie')
+      return data
+    },
+    getAccountUserOrderDetail: async (
+      accountUserId: string,
+      signal?: AbortSignal,
+    ): Promise<AccountUserOrderDetail> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account-user/${accountUserId}/order-detail`,
+        undefined,
+        { signal },
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        const msg = Array.isArray(data.message) ? data.message[0] : data.message
+        throw new Error(msg || 'Gagal memuat detail order pengguna')
+      }
+      return data
+    },
+    markAccountUserFollowedUp: async (
+      accountUserId: string,
+      payload?: { channel?: string; note?: string; reset?: boolean },
+    ): Promise<MarkAccountUserFollowupResponse> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account-user/${accountUserId}/followup`,
+        undefined,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload || {}),
+        },
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        const msg = Array.isArray(data.message) ? data.message[0] : data.message
+        throw new Error(msg || 'Gagal menandai status follow up')
+      }
       return data
     },
   }

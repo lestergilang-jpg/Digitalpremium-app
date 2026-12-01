@@ -71,6 +71,7 @@ import { AccountMoveHistoryModal } from '@/dashboard/components/account-move-his
 import { AccountStatus } from '@/dashboard/components/account-status'
 import { FinancialDetailDialog } from '@/dashboard/components/financial-detail-dialog'
 import { NetflixAccountDetailDialog } from '@/dashboard/components/netflix-account-detail-dialog'
+import { AccountUserOrderDetailDialog } from '@/dashboard/components/account-user-order-detail-dialog'
 import { AccountEditForm } from '@/dashboard/components/forms/account-edit.form'
 import { AccountFreezeForm } from '@/dashboard/components/forms/account-freeze.form'
 import { AccountProfileForm } from '@/dashboard/components/forms/account-profile.form'
@@ -201,6 +202,7 @@ function RouteComponent() {
   const [dialogNetflixDetailOpen, setDialogNetflixDetailOpen] = useState<boolean>(false)
   const [netflixDetailAccount, setNetflixDetailAccount] = useState<Account | null>(null)
   const [netflixLiveDetail, setNetflixLiveDetail] = useState<NetflixLiveDetails | null>(null)
+  const [orderDetailUserId, setOrderDetailUserId] = useState<string | null>(null)
   const [dialogResetHttpOpen, setDialogResetHttpOpen] = useState<boolean>(false)
   const [resetHttpAccount, setResetHttpAccount] = useState<Account | null>(null)
   const [resetHttpPassword, setResetHttpPassword] = useState<string>('')
@@ -246,6 +248,29 @@ function RouteComponent() {
   const [tvHttpAccount, setTvHttpAccount] = useState<Account | null>(null)
   const [currentTvTask, setCurrentTvTask] = useState<{ taskId: string; botSocketId: string; accountId: string } | null>(null)
   const [tvPinProgress, setTvPinProgress] = useState<string | null>(null)
+
+  const {
+    data: accountUserOrderDetail,
+    isLoading: isLoadingOrderDetail,
+    error: orderDetailError,
+  } = useQuery({
+    queryKey: ['accountUserOrderDetail', orderDetailUserId],
+    queryFn: ({ signal }) => accountService.getAccountUserOrderDetail(orderDetailUserId!, signal),
+    enabled: Boolean(orderDetailUserId),
+  })
+
+  const markUserFollowupMutation = useMutation({
+    mutationFn: (accountUserId: string) =>
+      accountService.markAccountUserFollowedUp(accountUserId, { channel: 'wa_manual' }),
+    onSuccess: (_, accountUserId) => {
+      queryClient.invalidateQueries({ queryKey: ['accountUserOrderDetail', accountUserId] })
+      queryClient.invalidateQueries({ queryKey: ['account'] })
+      toast.success('Status Follow Up tercatat di sistem.')
+    },
+    onError: (error: Error) => {
+      toast.error(`Gagal menandai Follow Up: ${error.message}`)
+    },
+  })
 
   const loginTvHttpMutation = useMutation({
     mutationFn: ({ account, pin }: { account: Account; pin: string }) =>
@@ -2504,22 +2529,42 @@ function RouteComponent() {
                                 >
                                   <div className="w-full sm:w-auto break-words">
                                     <div>
-                                      {user.name.includes(' | Pindahan dari') ? (
-                                        <>
-                                          <p className="font-medium break-words">{user.name.split(' | Pindahan dari')[0]}</p>
-                                          <p className="text-[10px] text-red-500 font-medium break-words">
-                                            Pindahan dari {user.name.split(' | Pindahan dari ')[1]}
-                                          </p>
-                                        </>
-                                      ) : (
-                                        <p className="font-medium break-words">{user.name}</p>
+                                      <button
+                                        type="button"
+                                        onClick={() => setOrderDetailUserId(user.id)}
+                                        className="text-left group cursor-pointer focus:outline-none"
+                                        title="Klik untuk melihat detail order & follow up WA"
+                                      >
+                                        {user.name.includes(' | Pindahan dari') ? (
+                                          <>
+                                            <span className="font-medium break-words inline-flex items-center gap-1.5 group-hover:text-primary group-hover:underline transition-colors">
+                                              {user.name.split(' | Pindahan dari')[0]}
+                                              <Info className="size-3.5 text-muted-foreground group-hover:text-primary shrink-0" />
+                                            </span>
+                                            <p className="text-[10px] text-red-500 font-medium break-words">
+                                              Pindahan dari {user.name.split(' | Pindahan dari ')[1]}
+                                            </p>
+                                          </>
+                                        ) : (
+                                          <span className="font-medium break-words inline-flex items-center gap-1.5 group-hover:text-primary group-hover:underline transition-colors">
+                                            {user.name}
+                                            <Info className="size-3.5 text-muted-foreground group-hover:text-primary shrink-0" />
+                                          </span>
+                                        )}
+                                      </button>
+                                    </div>
+                                    <div className="flex items-center gap-2 flex-wrap mt-1">
+                                      <p className="text-xs">
+                                        Berakhir:
+                                        {' '}
+                                        {formatDateIdStandard(user.expired_at)}
+                                      </p>
+                                      {user.followup_sent_at && (
+                                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                                          Sudah FU
+                                        </span>
                                       )}
                                     </div>
-                                    <p className="text-xs mt-1">
-                                      Berakhir:
-                                      {' '}
-                                      {formatDateIdStandard(user.expired_at)}
-                                    </p>
                                   </div>
                                   <div className="flex flex-wrap gap-2 w-full sm:w-auto">
                                   <Button
@@ -2955,6 +3000,18 @@ function RouteComponent() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AccountUserOrderDetailDialog
+        open={Boolean(orderDetailUserId)}
+        onOpenChange={(open) => {
+          if (!open) setOrderDetailUserId(null)
+        }}
+        data={accountUserOrderDetail}
+        isLoading={isLoadingOrderDetail}
+        error={orderDetailError as Error | null}
+        isMarkingFollowup={markUserFollowupMutation.isPending}
+        onMarkFollowedUp={userId => markUserFollowupMutation.mutate(userId)}
+      />
     </>
   )
 }

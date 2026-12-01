@@ -16,7 +16,11 @@ import { RequirePermissions } from 'src/guards/permissions.decorator';
 import { AtLeastOnePropertyPipe } from 'src/pipes/at-least-one-property.pipe';
 import { AppRequest } from 'src/types/app-request.type';
 import { PaginationProvider } from '../utility/pagination.provider';
-import { AccountUserService } from './account-user.service';
+import {
+  AccountUserService,
+  ExpiringFollowupsQuery,
+  MarkFollowupBody,
+} from './account-user.service';
 import { CreateAccountUserDto } from './dto/create-account-user.dto';
 import { GetAllAccountUserQueryUrlDto } from './dto/get-all-account-user.dto';
 import { UpdateAccountUserDto } from './dto/update-account-user.dto';
@@ -40,6 +44,41 @@ export class AccountUserController {
       request.tenant_id!,
       pagination,
       filter,
+    );
+  }
+
+  @Get('expiring-followups')
+  @RequirePermissions('account.view')
+  getExpiringFollowups(
+    @Query() query: ExpiringFollowupsQuery,
+    @Request() request: AppRequest,
+  ) {
+    return this.accountUserService.getExpiringFollowups(
+      request.tenant_id!,
+      query,
+    );
+  }
+
+  @Get(':id/order-detail')
+  @RequirePermissions('account.view')
+  getOrderDetail(
+    @Param('id') id: string,
+    @Request() request: AppRequest,
+  ) {
+    return this.accountUserService.getOrderDetail(request.tenant_id!, id);
+  }
+
+  @Patch(':id/followup')
+  @RequirePermissions('account.edit')
+  markFollowedUp(
+    @Param('id') id: string,
+    @Body() body: MarkFollowupBody,
+    @Request() request: AppRequest,
+  ) {
+    return this.accountUserService.markFollowedUp(
+      request.tenant_id!,
+      id,
+      body || {},
     );
   }
 

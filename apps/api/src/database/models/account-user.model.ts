@@ -31,6 +31,10 @@ export interface AccountUserAttributes {
   updated_at: Date;
   expired_at?: Date;
   is_reminder_sent?: boolean;
+  followup_sent_at?: Date | null;
+  followup_count?: number;
+  followup_channel?: string | null;
+  followup_note?: string | null;
 }
 
 interface AccountUserCreationAttributes
@@ -88,4 +92,16 @@ export class AccountUser extends Model<
 
   @Column({ type: DataType.BOOLEAN, defaultValue: false })
   declare is_reminder_sent: boolean;
+
+  @Column({ type: DataType.DATE, allowNull: true })
+  declare followup_sent_at?: Date | null;
+
+  @Column({ type: DataType.INTEGER, allowNull: false, defaultValue: 0 })
+  declare followup_count: number;
+
+  @Column({ type: DataType.STRING(50), allowNull: true })
+  declare followup_channel?: string | null;
+
+  @Column({ type: DataType.TEXT, allowNull: true })
+  declare followup_note?: string | null;
 }
