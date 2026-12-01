@@ -18,7 +18,7 @@ export interface TaskQueueAttributes {
   context: string;
   payload: string;
   status?: string | null; // 'QUEUED', 'DISPATCHED', 'COMPLETED', 'FAILED'
-  error_message?: string;
+  error_message?: string | null;
   attempt?: number;
   tenant_id: string;
   tenant: TenantAttributes;

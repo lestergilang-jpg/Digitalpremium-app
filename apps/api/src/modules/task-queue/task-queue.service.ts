@@ -112,7 +112,10 @@ export class TaskQueueService {
           // Hapus entry lama dari Redis ZSET sebelum update,
           // agar tidak ada entry stale yang bisa di-dispatch ulang ke bot yang salah
           redisPipeline.zrem(ZSET_KEY, `${TASK_REFERENCE_KEY}:${taskQueue.id}`);
-          await taskQueue.update({ ...data, status: 'QUEUED' }, { transaction });
+          await taskQueue.update(
+            { ...data, status: 'QUEUED', attempt: 0, error_message: null },
+            { transaction },
+          );
         }
         else {
           const id = this.snowflakeIdProvider.generateId();
@@ -130,11 +133,14 @@ export class TaskQueueService {
         redisPipeline.zadd(ZSET_KEY, executeAt, `${TASK_REFERENCE_KEY}:${taskQueue.id}`);
       }
 
-      await redisPipeline.exec();
+      // Commit DB dulu baru push ke Redis agar worker tidak sempat pop task sebelum DB commit
       await transaction.commit();
+      await redisPipeline.exec();
     }
     catch (error) {
-      await transaction.rollback();
+      if (!(transaction as any).finished) {
+        await transaction.rollback();
+      }
       throw error;
     }
   }

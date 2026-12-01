@@ -98,11 +98,55 @@ async function check() {
       console.log(`  ${i + 1}. [${email}] Context: ${t.context} | Status: ${t.status} | Jadwal: ${wibTime} WIB -> ${isPast ? '🔴 HARUSNYA JALAN' : '🟡 BELUM WAKTUNYA'}`);
     });
 
-    const redisTasks = await redisClient.zrangebyscore('scheduler:task_zset', 0, now.getTime());
-    console.log(`\n🚀 TASK DI REDIS YANG SIAP JALAN (<= Waktu Sekarang): ${redisTasks.length}`);
+    const [topResetTasks] = await sequelize.query(`
+      SELECT id, subject_id, context, status, execute_at, payload
+      FROM master.task_queue
+      WHERE context = 'NETFLIX_RESET_PASSWORD'
+        AND status IN ('QUEUED', 'DISPATCHED')
+      ORDER BY execute_at ASC
+      LIMIT 10
+    `);
 
-    const allRedisTasks = await redisClient.zrange('scheduler:task_zset', 0, -1);
-    console.log(`📊 TOTAL SEMUA TASK DI REDIS (Termasuk Masa Depan): ${allRedisTasks.length}`);
+    console.log(`\n🔐 10 Antrian NETFLIX_RESET_PASSWORD Terdekat (${topResetTasks.length} ditampilkan):`);
+    if (topResetTasks.length === 0) {
+      console.log('  (Tidak ada antrian NETFLIX_RESET_PASSWORD yang aktif)');
+    }
+    else {
+      topResetTasks.forEach((t, i) => {
+        const execTime = new Date(t.execute_at);
+        const isPast = execTime <= now;
+        const wibTime = execTime.toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
+        let email = 'Tanpa Email';
+        try {
+          if (t.payload) {
+            const parsed = typeof t.payload === 'string' ? JSON.parse(t.payload) : t.payload;
+            if (parsed.email)
+              email = parsed.email;
+          }
+        }
+        catch (e) {}
+        console.log(`  ${i + 1}. [${email}] Status: ${t.status} | Jadwal: ${wibTime} WIB -> ${isPast ? '🔴 HARUSNYA JALAN' : '🟡 BELUM WAKTUNYA'}`);
+      });
+    }
+
+    const ZSET_KEY = 'vcscheduler:delayed_jobs';
+    const STREAM_KEY = 'vcscheduler:job_queue';
+    const CONSUMER_GROUP = 'vcapi';
+
+    const redisTasks = await redisClient.zrangebyscore(ZSET_KEY, '-inf', now.getTime());
+    console.log(`\n🚀 TASK DI REDIS (${ZSET_KEY}) YANG SIAP JALAN (<= Waktu Sekarang): ${redisTasks.length}`);
+
+    const allRedisTasks = await redisClient.zcard(ZSET_KEY);
+    console.log(`📊 TOTAL SEMUA TASK DI REDIS (${ZSET_KEY}, termasuk masa depan): ${allRedisTasks}`);
+
+    const streamLen = await redisClient.xlen(STREAM_KEY);
+    let pendingCount = 0;
+    try {
+      const pendingInfo = await redisClient.xpending(STREAM_KEY, CONSUMER_GROUP);
+      pendingCount = Array.isArray(pendingInfo) ? Number(pendingInfo[0] || 0) : 0;
+    }
+    catch (e) {}
+    console.log(`📨 REDIS STREAM (${STREAM_KEY}): len=${streamLen} | pending(${CONSUMER_GROUP})=${pendingCount}`);
   }
   catch (err) {
     console.error('❌ Error:', err);

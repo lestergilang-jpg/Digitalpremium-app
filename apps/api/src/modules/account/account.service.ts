@@ -2007,7 +2007,68 @@ export class AccountService {
         { where: { id: fromProfileId }, transaction }
       );
 
+      // Sinkronkan batch_end_date akun asal & akun tujuan (serta status akun tujuan -> active)
+      const affectedAccountIds = Array.from(
+        new Set([fromAccountId, payload.to_account_id].filter(Boolean)),
+      );
+      for (const accId of affectedAccountIds) {
+        const isTarget = accId === payload.to_account_id && accountUser.status === 'active';
+        await this.postgresProvider.rawQuery(
+          `
+            WITH max_expiry AS (
+              SELECT MAX(au.expired_at) AS max_expired_at
+              FROM account_user au
+              JOIN account_profile ap ON ap.id = au.account_profile_id
+              WHERE ap.account_id = :accountId AND au.status = 'active'
+            )
+            UPDATE account
+            SET
+              ${isTarget ? `status = CASE WHEN status = 'ready' THEN 'active' ELSE status END, batch_start_date = COALESCE(batch_start_date, NOW()),` : ''}
+              batch_end_date = (SELECT max_expired_at FROM max_expiry)
+            WHERE id = :accountId;
+          `,
+          {
+            type: QueryTypes.UPDATE,
+            replacements: { accountId: accId },
+            transaction,
+          },
+        );
+      }
+
+      const affectedAccounts = await this.accountRepository.findAll({
+        where: { id: { [Op.in]: affectedAccountIds } },
+        include: [
+          { model: Email, as: 'email' },
+          {
+            model: ProductVariant,
+            as: 'product_variant',
+            include: [{ model: Product, as: 'product' }],
+          },
+        ],
+        transaction,
+      });
+
       await transaction.commit();
+
+      // Re-register atau bersihkan task NETFLIX_RESET_PASSWORD sesuai batch_end_date terbaru
+      for (const acc of affectedAccounts) {
+        if (acc.batch_end_date) {
+          this.registerAutomaticTasks(tenantId, acc).catch(err => {
+            this.logger.error(
+              `Failed to register automatic tasks after moveAccountUser for account ${acc.id}: ${err.message}`,
+            );
+          });
+        } else {
+          this.taskQueueService
+            .removeByAccount(tenantId, acc.id, [NETFLIX_RESET_PASSWORD])
+            .catch(err => {
+              this.logger.error(
+                `Failed to remove stale reset task after moveAccountUser for account ${acc.id}: ${err.message}`,
+              );
+            });
+        }
+      }
+
       return accountUser;
     } catch (error) {
       await transaction.rollback();

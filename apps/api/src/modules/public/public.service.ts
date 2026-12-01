@@ -11,7 +11,7 @@ import * as https from 'https';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as nodemailer from 'nodemailer';
-import { Op } from 'sequelize';
+import { Op, QueryTypes } from 'sequelize';
 import {
   ACCOUNT_PROFILE_REPOSITORY,
   ACCOUNT_REPOSITORY,
@@ -49,6 +49,7 @@ import { Article } from 'src/database/models/article.model';
 import { ShortUrl } from 'src/database/models/short-url.model';
 import { AccountSession } from 'src/database/models/account-session.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
+import { AccountService } from '../account/account.service';
 import { TenantProvisioningService } from '../tenant/tenant-provisioning.service';
 import { PromoService } from '../promo/promo.service';
 import { TaskQueueService } from '../task-queue/task-queue.service';
@@ -95,6 +96,7 @@ export class PublicService {
     @Inject(ARTICLE_REPOSITORY)
     private readonly articleRepository: typeof Article,
     private readonly tenantProvisioningService: TenantProvisioningService,
+    private readonly accountService: AccountService,
     private readonly promoService: PromoService,
     private readonly whatsappService: WhatsappService,
     private readonly socketGateway: SocketGateway,
@@ -1155,6 +1157,44 @@ export class PublicService {
         { transaction },
       );
 
+      // 4b. Sinkronkan status, batch_start_date, dan batch_end_date akun
+      //     (sama seperti AccountUserService.create agar jadwal auto-reset selalu akurat)
+      await this.postgresProvider.rawQuery(
+        `
+          WITH max_expiry AS (
+            SELECT MAX(au.expired_at) AS max_expired_at
+            FROM account_user au
+            JOIN account_profile ap ON ap.id = au.account_profile_id
+            WHERE ap.account_id = :accountId AND au.status = 'active'
+          )
+          UPDATE account
+          SET
+            status = 'active',
+            batch_start_date = COALESCE(batch_start_date, NOW()),
+            batch_end_date = (SELECT max_expired_at FROM max_expiry),
+            updated_at = NOW()
+          WHERE id = :accountId;
+        `,
+        {
+          type: QueryTypes.UPDATE,
+          replacements: { accountId: chosenAccount.id },
+          transaction,
+        },
+      );
+
+      const updatedAccountForTasks = await this.accountRepository.findOne({
+        where: { id: chosenAccount.id },
+        include: [
+          { model: Email, as: 'email' },
+          {
+            model: ProductVariant,
+            as: 'product_variant',
+            include: [{ model: Product, as: 'product' }],
+          },
+        ],
+        transaction,
+      });
+
       // 5. Update voucher
       const accessToken = crypto.randomBytes(32).toString('hex');
       await voucher.update(
@@ -1180,6 +1220,16 @@ export class PublicService {
       }
 
       await transaction.commit();
+
+      if (updatedAccountForTasks) {
+        this.accountService
+          .registerAutomaticTasks(tenantId, updatedAccountForTasks)
+          .catch(err =>
+            this.logger.error(
+              `Failed to register automatic tasks after voucher redeem for account ${chosenAccount.id}: ${err.message}`,
+            ),
+          );
+      }
 
       return {
         message: 'Voucher berhasil diredeem!',

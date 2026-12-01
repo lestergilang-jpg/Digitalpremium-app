@@ -553,6 +553,10 @@ export class SocketGateway implements OnGatewayConnection, OnGatewayDisconnect, 
     }
 
 
+    this.logger.log(
+      `[SocketGateway] Emitting task-dispatch ${taskId} -> bot '${availableBot.name}' (primary=${availableBot.is_primary}, inflight=${availableBot.inflight})`,
+      'SocketGateway',
+    );
     availableBot.socket.emit('task-dispatch', { taskId, ...dispatchTaskData });
 
     // Langsung update status ke DISPATCHED di DB agar tidak di-dispatch ulang oleh scheduler

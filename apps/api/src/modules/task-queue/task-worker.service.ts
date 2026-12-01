@@ -478,7 +478,9 @@ export class TaskWorkerService {
 
     if (taskQueueUpdates.length) {
       const taskQueueUpdateQuery = taskQueueUpdates.map((tqu) => {
-        const safeErrorMessage = tqu.error_message ? `'${tqu.error_message}'` : 'NULL';
+        const safeErrorMessage = tqu.error_message
+          ? `'${String(tqu.error_message).replace(/'/g, "''")}'`
+          : 'NULL';
         return `(${tqu.id}, ${tqu.attempt}, '${tqu.status}', ${safeErrorMessage})`;
       }).join(', ');
       const transaction = await this.postgresProvider.transaction();
