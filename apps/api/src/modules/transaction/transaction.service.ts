@@ -29,6 +29,7 @@ import {
 } from 'src/database/models/transaction.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
 import { AccountUserService } from '../account-user/account-user.service';
+import { CrmSyncService } from '../crm/crm-sync.service';
 import { DateConverterProvider } from '../utility/date-converter.provider';
 import { PaginationProvider } from '../utility/pagination.provider';
 import { SnowflakeIdProvider } from '../utility/snowflake-id.provider';
@@ -59,6 +60,7 @@ export class TransactionService {
     @Inject(SHOP_REPOSITORY)
     private readonly shopRepository: typeof Shop,
     private readonly taskQueueService: TaskQueueService,
+    private readonly crmSyncService: CrmSyncService,
   ) {}
 
   async findAll(
@@ -432,6 +434,17 @@ export class TransactionService {
       }
 
       await tx.commit();
+
+      if (newTransaction.buyer_whatsapp) {
+        this.crmSyncService
+          .handleOrderEvent(tenantId, {
+            buyerWhatsapp: newTransaction.buyer_whatsapp,
+            transactionId: newTransaction.id,
+            totalPrice: newTransaction.total_price,
+            isPaid: true,
+          })
+          .catch(() => {});
+      }
 
       return {
         transaction: newTransaction.toJSON(),

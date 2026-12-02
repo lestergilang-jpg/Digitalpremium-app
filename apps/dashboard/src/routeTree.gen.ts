@@ -27,6 +27,7 @@ import { Route as DashboardPlatformProductIndexRouteImport } from './routes/dash
 import { Route as DashboardManualBookIndexRouteImport } from './routes/dashboard/manual-book/index'
 import { Route as DashboardEmailIndexRouteImport } from './routes/dashboard/email/index'
 import { Route as DashboardEmailMessageIndexRouteImport } from './routes/dashboard/email-message/index'
+import { Route as DashboardCrmIndexRouteImport } from './routes/dashboard/crm/index'
 import { Route as DashboardAccountsettingIndexRouteImport } from './routes/dashboard/accountsetting/index'
 import { Route as DashboardAccountIndexRouteImport } from './routes/dashboard/account/index'
 import { Route as DashboardTransactionCreateRouteImport } from './routes/dashboard/transaction/create'
@@ -151,6 +152,11 @@ const DashboardEmailMessageIndexRoute =
     path: '/email-message/',
     getParentRoute: () => DashboardRouteRoute,
   } as any)
+const DashboardCrmIndexRoute = DashboardCrmIndexRouteImport.update({
+  id: '/crm/',
+  path: '/crm/',
+  getParentRoute: () => DashboardRouteRoute,
+} as any)
 const DashboardAccountsettingIndexRoute =
   DashboardAccountsettingIndexRouteImport.update({
     id: '/accountsetting/',
@@ -338,6 +344,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/transaction/create': typeof DashboardTransactionCreateRoute
   '/dashboard/account': typeof DashboardAccountIndexRoute
   '/dashboard/accountsetting': typeof DashboardAccountsettingIndexRoute
+  '/dashboard/crm': typeof DashboardCrmIndexRoute
   '/dashboard/email-message': typeof DashboardEmailMessageIndexRoute
   '/dashboard/email': typeof DashboardEmailIndexRoute
   '/dashboard/manual-book': typeof DashboardManualBookIndexRoute
@@ -385,6 +392,7 @@ export interface FileRoutesByTo {
   '/dashboard/transaction/create': typeof DashboardTransactionCreateRoute
   '/dashboard/account': typeof DashboardAccountIndexRoute
   '/dashboard/accountsetting': typeof DashboardAccountsettingIndexRoute
+  '/dashboard/crm': typeof DashboardCrmIndexRoute
   '/dashboard/email-message': typeof DashboardEmailMessageIndexRoute
   '/dashboard/email': typeof DashboardEmailIndexRoute
   '/dashboard/manual-book': typeof DashboardManualBookIndexRoute
@@ -434,6 +442,7 @@ export interface FileRoutesById {
   '/dashboard/transaction/create': typeof DashboardTransactionCreateRoute
   '/dashboard/account/': typeof DashboardAccountIndexRoute
   '/dashboard/accountsetting/': typeof DashboardAccountsettingIndexRoute
+  '/dashboard/crm/': typeof DashboardCrmIndexRoute
   '/dashboard/email-message/': typeof DashboardEmailMessageIndexRoute
   '/dashboard/email/': typeof DashboardEmailIndexRoute
   '/dashboard/manual-book/': typeof DashboardManualBookIndexRoute
@@ -484,6 +493,7 @@ export interface FileRouteTypes {
     | '/dashboard/transaction/create'
     | '/dashboard/account'
     | '/dashboard/accountsetting'
+    | '/dashboard/crm'
     | '/dashboard/email-message'
     | '/dashboard/email'
     | '/dashboard/manual-book'
@@ -531,6 +541,7 @@ export interface FileRouteTypes {
     | '/dashboard/transaction/create'
     | '/dashboard/account'
     | '/dashboard/accountsetting'
+    | '/dashboard/crm'
     | '/dashboard/email-message'
     | '/dashboard/email'
     | '/dashboard/manual-book'
@@ -579,6 +590,7 @@ export interface FileRouteTypes {
     | '/dashboard/transaction/create'
     | '/dashboard/account/'
     | '/dashboard/accountsetting/'
+    | '/dashboard/crm/'
     | '/dashboard/email-message/'
     | '/dashboard/email/'
     | '/dashboard/manual-book/'
@@ -740,6 +752,13 @@ declare module '@tanstack/react-router' {
       path: '/email-message'
       fullPath: '/dashboard/email-message'
       preLoaderRoute: typeof DashboardEmailMessageIndexRouteImport
+      parentRoute: typeof DashboardRouteRoute
+    }
+    '/dashboard/crm/': {
+      id: '/dashboard/crm/'
+      path: '/crm'
+      fullPath: '/dashboard/crm'
+      preLoaderRoute: typeof DashboardCrmIndexRouteImport
       parentRoute: typeof DashboardRouteRoute
     }
     '/dashboard/accountsetting/': {
@@ -958,6 +977,7 @@ interface DashboardRouteRouteChildren {
   DashboardTransactionCreateRoute: typeof DashboardTransactionCreateRoute
   DashboardAccountIndexRoute: typeof DashboardAccountIndexRoute
   DashboardAccountsettingIndexRoute: typeof DashboardAccountsettingIndexRoute
+  DashboardCrmIndexRoute: typeof DashboardCrmIndexRoute
   DashboardEmailMessageIndexRoute: typeof DashboardEmailMessageIndexRoute
   DashboardEmailIndexRoute: typeof DashboardEmailIndexRoute
   DashboardManualBookIndexRoute: typeof DashboardManualBookIndexRoute
@@ -1000,6 +1020,7 @@ const DashboardRouteRouteChildren: DashboardRouteRouteChildren = {
   DashboardTransactionCreateRoute: DashboardTransactionCreateRoute,
   DashboardAccountIndexRoute: DashboardAccountIndexRoute,
   DashboardAccountsettingIndexRoute: DashboardAccountsettingIndexRoute,
+  DashboardCrmIndexRoute: DashboardCrmIndexRoute,
   DashboardEmailMessageIndexRoute: DashboardEmailMessageIndexRoute,
   DashboardEmailIndexRoute: DashboardEmailIndexRoute,
   DashboardManualBookIndexRoute: DashboardManualBookIndexRoute,

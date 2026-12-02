@@ -23,6 +23,7 @@ import { TransactionItem } from 'src/database/models/transaction-item.model';
 import { Transaction } from 'src/database/models/transaction.model';
 import { Voucher } from 'src/database/models/voucher.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
+import { CrmSyncService } from '../crm/crm-sync.service';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 
 @Injectable()
@@ -47,6 +48,7 @@ export class VoucherService {
     @Inject(SHOP_REPOSITORY)
     private readonly shopRepository: typeof Shop,
     private readonly whatsappService: WhatsappService,
+    private readonly crmSyncService: CrmSyncService,
   ) {}
 
   private generateVoucherCode(prefix: string = 'MNL-'): string {
@@ -160,6 +162,17 @@ export class VoucherService {
 
 
       await transaction.commit();
+
+      if (voucher.buyer_whatsapp) {
+        this.crmSyncService
+          .handleOrderEvent(tenantId, {
+            buyerWhatsapp: voucher.buyer_whatsapp,
+            transactionId: txn.id,
+            totalPrice: txn.total_price,
+            isPaid: true,
+          })
+          .catch(() => {});
+      }
 
       // Kirim kode voucher via WhatsApp (non-blocking — tidak gagalkan transaksi)
       if (voucher.buyer_whatsapp) {

@@ -65,6 +65,11 @@ export const ALL_PERMISSIONS = [
   { name: 'manualbook.create', description: 'Membuat manual book dan SOP baru' },
   { name: 'manualbook.edit', description: 'Mengelola dan mengubah manual book' },
   { name: 'manualbook.delete', description: 'Menghapus manual book' },
+  { name: 'crm.view', description: 'Melihat Overview CRM, Direktori Customer 360, dan Antrian Follow-Up' },
+  { name: 'crm.followup', description: 'Melakukan follow-up customer dan mencatat touchpoint serta tag/catatan' },
+  { name: 'crm.campaign', description: 'Membuat dan mengelola campaign CRM serta promo atribusi' },
+  { name: 'crm.manage', description: 'Menjalankan sinkronisasi CRM dan mengatur opt-out do_not_contact' },
+  { name: 'crm.export', description: 'Mengekspor data segmen customer CRM' },
 ];
 
 export const ROLE_PRESETS = [
@@ -76,7 +81,7 @@ export const ROLE_PRESETS = [
   {
     name: 'Admin',
     description: 'Akses ke semua fitur kecuali manajemen role',
-    permissions: ALL_PERMISSIONS.filter(p => !p.name.startsWith('role.')).map(p => p.name),
+    permissions: ALL_PERMISSIONS.filter(p => !p.name.startsWith('role.') && p.name !== 'crm.export').map(p => p.name),
   },
   {
     name: 'Staff CS',

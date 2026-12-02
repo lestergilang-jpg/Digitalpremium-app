@@ -22,6 +22,7 @@ import { ArticleModule } from './modules/article/article.module';
 import { AttendanceModule } from './modules/attendance/attendance.module';
 import { BankAccountModule } from './modules/bank-account/bank-account.module';
 import { CronModule } from './modules/cron/cron.module';
+import { CrmModule } from './modules/crm/crm.module';
 import { DashboardUserModule } from './modules/dashboard-user/dashboard-user.module';
 import { EmailForwardModule } from './modules/email-forward/email-forward.module';
 import { EmailMessageModule } from './modules/email-message/email-message.module';
@@ -80,6 +81,7 @@ import { WithdrawalModule } from './modules/withdrawal/withdrawal.module';
     }),
     ScheduleModule.forRoot(),
     CronModule,
+    CrmModule,
     TenantModule,
     TaskQueueModule,
     SocketModule,

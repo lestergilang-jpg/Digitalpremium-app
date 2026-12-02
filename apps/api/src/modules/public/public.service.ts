@@ -50,6 +50,7 @@ import { ShortUrl } from 'src/database/models/short-url.model';
 import { AccountSession } from 'src/database/models/account-session.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
 import { AccountService } from '../account/account.service';
+import { CrmSyncService } from '../crm/crm-sync.service';
 import { TenantProvisioningService } from '../tenant/tenant-provisioning.service';
 import { PromoService } from '../promo/promo.service';
 import { TaskQueueService } from '../task-queue/task-queue.service';
@@ -97,6 +98,7 @@ export class PublicService {
     private readonly articleRepository: typeof Article,
     private readonly tenantProvisioningService: TenantProvisioningService,
     private readonly accountService: AccountService,
+    private readonly crmSyncService: CrmSyncService,
     private readonly promoService: PromoService,
     private readonly whatsappService: WhatsappService,
     private readonly socketGateway: SocketGateway,
@@ -502,6 +504,17 @@ export class PublicService {
 
       await transaction.commit();
 
+      if (dto.buyer_whatsapp) {
+        this.crmSyncService
+          .handleOrderEvent(tenantId, {
+            buyerWhatsapp: dto.buyer_whatsapp,
+            transactionId: txn.id,
+            totalPrice: grossAmount,
+            isPaid: false,
+          })
+          .catch(() => {});
+      }
+
       return {
         order_id: orderId,
         payment_url: paymentUrl,
@@ -857,6 +870,17 @@ export class PublicService {
       await dbTransaction.commit();
 
       if (shouldSendEmail) {
+        if (voucher.buyer_whatsapp) {
+          this.crmSyncService
+            .handleOrderEvent(tenantId, {
+              buyerWhatsapp: voucher.buyer_whatsapp,
+              transactionId: voucher.transaction_id || orderId,
+              totalPrice: Number(transaction?.amount ?? order?.amount ?? 0),
+              isPaid: true,
+            })
+            .catch(() => {});
+        }
+
         const productName = `${(voucher.product_variant as any)?.product?.name ?? 'Produk'} - ${voucher.product_variant?.name ?? ''}`;
         
         // Kirim WhatsApp (non-blocking)
@@ -1229,6 +1253,12 @@ export class PublicService {
               `Failed to register automatic tasks after voucher redeem for account ${chosenAccount.id}: ${err.message}`,
             ),
           );
+      }
+
+      if (voucher.buyer_whatsapp) {
+        this.crmSyncService
+          .syncCustomerDirectory(tenantId, { filterWaE164: voucher.buyer_whatsapp })
+          .catch(() => {});
       }
 
       return {

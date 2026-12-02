@@ -1,0 +1,1326 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { Op, QueryTypes } from 'sequelize';
+import {
+  CRM_CAMPAIGN_REPOSITORY,
+  CRM_TOUCHPOINT_REPOSITORY,
+  CUSTOMER_REPOSITORY,
+  PROMO_CODE_REPOSITORY,
+} from 'src/constants/database.const';
+import { CrmCampaign } from 'src/database/models/crm-campaign.model';
+import { CrmTouchpoint } from 'src/database/models/crm-touchpoint.model';
+import { Customer } from 'src/database/models/customer.model';
+import { PromoCode } from 'src/database/models/promo-code.model';
+import { PostgresProvider } from 'src/database/postgres.provider';
+import { CrmSyncService } from './crm-sync.service';
+import {
+  CreateCrmCampaignDto,
+  CreateCrmTouchpointDto,
+  CrmCustomerListQuery,
+  CrmQueueQuery,
+  UpdateCrmCampaignDto,
+  UpdateCrmCustomerDto,
+  UpdateCrmTouchpointStatusDto,
+} from './dto/crm.dto';
+
+export type CrmPlaybookType =
+  | 'shopee_to_landing'
+  | 'winback_loyal'
+  | 'vip_churn_alert'
+  | 'cross_sell'
+  | 'abandoned_checkout'
+  | 'plan_upsell';
+
+const PLAYBOOK_DEFAULTS: Record<
+  CrmPlaybookType,
+  { goal: string; template: string }
+> = {
+  shopee_to_landing: {
+    goal: 'shopee_to_landing',
+    template:
+      'Halo Kak $$nama,\n\nTerima kasih ya sudah order *$$produk* di toko Shopee kami 😊\nUntuk perpanjangan berikutnya biar lebih cepat tanpa antri (plus lebih hemat tanpa biaya admin marketplace), Kakak bisa langsung order lewat web kami ya!$$promoLine\n\nBalas chat ini kalau mau dibantu link ordernya ya Kak 🙏',
+  },
+  winback_loyal: {
+    goal: 'winback',
+    template:
+      'Halo Kak $$nama, apa kabar? 😊\n\nKangen nih, sudah beberapa waktu belum lanjut langganan *$$produk*. Kebetulan stok akun lagi fresh & lancar!$$promoLine\n\nKalau mau aktifkan lagi hari ini, balas chat ini aja ya Kak biar langsung kami prioritaskan 🙌',
+  },
+  vip_churn_alert: {
+    goal: 'vip_care',
+    template:
+      'Halo Kak $$nama 😊\n\nTerima kasih sudah jadi pelanggan setia kami (*$$total_ordersx order*)! Kami perhatikan beberapa hari ini belum ada order *$$produk* lagi — apakah ada kendala di akun/sistem kami, atau lagi mau ambil paket baru?$$promoLine\n\nKabari kami ya Kak, siap bantu prioritas! 🙏',
+  },
+  cross_sell: {
+    goal: 'cross_sell',
+    template:
+      'Halo Kak $$nama 😊\n\nKarena Kakak langganan *$$produk*, sekalian mau infoin nih: kami juga ready *$$offer_product* dengan garansi penuh & proses instan!$$promoLine\n\nKalau tertarik coba atau mau tanya paketnya, balas pesan ini ya Kak ✨',
+  },
+  abandoned_checkout: {
+    goal: 'abandoned_cart',
+    template:
+      'Halo Kak $$nama 😊\n\nKami lihat sebelumnya Kakak sempat buat pesanan di web kami tapi pembayarannya belum selesai. Kalau masih butuh *$$produk*, sekarang stok sudah ready & bisa langsung diproses instan ya Kak!$$promoLine\n\nMau dibantu kirim link checkout barunya Kak?',
+  },
+  plan_upsell: {
+    goal: 'renewal',
+    template:
+      'Halo Kak $$nama 😊\n\nTerima kasih sudah sering langganan paket harian kami (*$$total_ordersx order*)! Biar lebih hemat dan nggak perlu ribet login ulang tiap hari, kami ada paket *Mingguan / Bulanan* lho.$$promoLine\n\nMau sekalian upgrade ke paket lebih lama Kak?',
+  },
+};
+
+@Injectable()
+export class CrmService {
+  constructor(
+    private readonly postgresProvider: PostgresProvider,
+    private readonly crmSyncService: CrmSyncService,
+    @Inject(CUSTOMER_REPOSITORY)
+    private readonly customerRepository: typeof Customer,
+    @Inject(CRM_CAMPAIGN_REPOSITORY)
+    private readonly crmCampaignRepository: typeof CrmCampaign,
+    @Inject(CRM_TOUCHPOINT_REPOSITORY)
+    private readonly crmTouchpointRepository: typeof CrmTouchpoint,
+    @Inject(PROMO_CODE_REPOSITORY)
+    private readonly promoCodeRepository: typeof PromoCode,
+  ) {}
+
+  private parseBool(val: boolean | string | undefined): boolean | undefined {
+    if (val === undefined || val === null || val === '') return undefined;
+    if (typeof val === 'boolean') return val;
+    const lower = String(val).trim().toLowerCase();
+    if (lower === 'true' || lower === '1' || lower === 'yes') return true;
+    if (lower === 'false' || lower === '0' || lower === 'no') return false;
+    return undefined;
+  }
+
+  private renderTemplate(
+    template: string,
+    customer: any,
+    options?: {
+      promoCode?: string | null;
+      offerProductName?: string | null;
+    },
+  ): string {
+    const nama = customer.display_name && customer.display_name !== '-' ? customer.display_name : 'Kak';
+    const produk = customer.last_product_name || 'Akun Premium';
+    const promo = options?.promoCode || '';
+    const promoLine = promo ? `\nPakai kode promo khusus: *${promo}*` : '';
+    const offerProduct = options?.offerProductName || 'Canva / CapCut / Streaming Lainnya';
+
+    return template
+      .replace(/\$\$nama/g, nama)
+      .replace(/\$\$produk/g, produk)
+      .replace(/\$\$product/g, produk)
+      .replace(/\$\$total_orders/g, String(customer.total_orders || 0))
+      .replace(/\$\$promoLine/g, promoLine)
+      .replace(/\$\$promo/g, promo || '-')
+      .replace(/\$\$offer_product/g, offerProduct)
+      .replace(/\$\$link/g, '')
+      .trim();
+  }
+
+  /**
+   * Ringkasan Overview CRM, distribusi segmen, channel profile, dan ROI 30 hari terakhir.
+   */
+  async getOverview(tenantId: string) {
+    await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+
+      const [summaryRows, matrixRows, channelRows, roiRows, productRows] = await Promise.all([
+        this.postgresProvider.rawQuery(
+          `
+            SELECT
+              COUNT(*)::integer AS total_customers,
+              COUNT(*) FILTER (WHERE loyalty_tier = 'VIP')::integer AS vip_customers,
+              COUNT(*) FILTER (WHERE loyalty_tier = 'LOYAL')::integer AS loyal_customers,
+              COUNT(*) FILTER (WHERE loyalty_tier = 'REPEAT')::integer AS repeat_customers,
+              COUNT(*) FILTER (WHERE loyalty_tier = 'ONE_TIME')::integer AS one_time_customers,
+              COUNT(*) FILTER (WHERE is_vip_churn_risk = TRUE AND do_not_contact = FALSE)::integer AS vip_churn_risk_count,
+              COUNT(*) FILTER (WHERE has_pending_checkout = TRUE AND do_not_contact = FALSE)::integer AS pending_checkout_count,
+              COUNT(*) FILTER (WHERE channel_profile = 'shopee_only' AND do_not_contact = FALSE)::integer AS shopee_only_count,
+              COUNT(*) FILTER (WHERE loyalty_tier IN ('VIP', 'LOYAL', 'REPEAT') AND lifecycle_status IN ('WARM', 'DORMANT') AND do_not_contact = FALSE)::integer AS winback_loyal_count,
+              COUNT(*) FILTER (WHERE do_not_contact = TRUE)::integer AS opted_out_count,
+              COALESCE(SUM(total_spent), 0)::bigint AS total_customer_ltv,
+              COALESCE(SUM(total_converted_rev), 0)::bigint AS total_all_time_crm_rev
+            FROM customer
+          `,
+          { type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+
+        this.postgresProvider.rawQuery(
+          `
+            SELECT
+              loyalty_tier,
+              lifecycle_status,
+              COUNT(*)::integer AS customers,
+              COALESCE(SUM(total_orders), 0)::integer AS orders,
+              COALESCE(SUM(total_spent), 0)::bigint AS revenue
+            FROM customer
+            GROUP BY loyalty_tier, lifecycle_status
+            ORDER BY loyalty_tier, lifecycle_status
+          `,
+          { type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+
+        this.postgresProvider.rawQuery(
+          `
+            SELECT
+              channel_profile,
+              COUNT(*)::integer AS customers,
+              COALESCE(SUM(total_orders), 0)::integer AS orders,
+              COALESCE(SUM(total_spent), 0)::bigint AS revenue,
+              ROUND(AVG(total_orders)::numeric, 2) AS avg_orders_per_customer
+            FROM customer
+            GROUP BY channel_profile
+            ORDER BY customers DESC
+          `,
+          { type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+
+        this.postgresProvider.rawQuery(
+          `
+            SELECT
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days')::integer AS sent_30d,
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days' AND status = 'REPLIED')::integer AS replied_30d,
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days' AND status = 'CONVERTED')::integer AS converted_30d,
+              COALESCE(SUM(converted_revenue) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days' AND status = 'CONVERTED'), 0)::bigint AS revenue_30d,
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days')::integer AS sent_7d,
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days' AND status = 'CONVERTED')::integer AS converted_7d,
+              COALESCE(SUM(converted_revenue) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days' AND status = 'CONVERTED'), 0)::bigint AS revenue_7d
+            FROM crm_touchpoint
+          `,
+          { type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+
+        this.postgresProvider.rawQuery(
+          `
+            SELECT id, name, slug
+            FROM product
+            ORDER BY name ASC
+          `,
+          { type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+      ]);
+
+      await tx.commit();
+
+      const summary = summaryRows[0] || {};
+      const roi = roiRows[0] || {};
+      const sent30 = Number(roi.sent_30d || 0);
+      const conv30 = Number(roi.converted_30d || 0);
+
+      return {
+        summary: {
+          ...summary,
+          total_customer_ltv: Number(summary.total_customer_ltv || 0),
+          total_all_time_crm_rev: Number(summary.total_all_time_crm_rev || 0),
+        },
+        roi: {
+          sent_30d: sent30,
+          replied_30d: Number(roi.replied_30d || 0),
+          converted_30d: conv30,
+          conversion_rate_30d: sent30 > 0 ? Number(((conv30 * 100) / sent30).toFixed(2)) : 0,
+          revenue_30d: Number(roi.revenue_30d || 0),
+          sent_7d: Number(roi.sent_7d || 0),
+          converted_7d: Number(roi.converted_7d || 0),
+          revenue_7d: Number(roi.revenue_7d || 0),
+        },
+        segment_matrix: matrixRows.map(r => ({
+          ...r,
+          revenue: Number(r.revenue || 0),
+        })),
+        channel_profiles: channelRows.map(r => ({
+          ...r,
+          revenue: Number(r.revenue || 0),
+          avg_orders_per_customer: Number(r.avg_orders_per_customer || 0),
+        })),
+        products: productRows.map(p => ({
+          id: String(p.id),
+          name: p.name,
+          slug: p.slug,
+        })),
+      };
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  /**
+   * Query builder shared oleh GET /crm/customers dan export.
+   */
+  private buildCustomerWhere(query: CrmCustomerListQuery): {
+    whereSql: string;
+    replacements: Record<string, any>;
+  } {
+    const clauses: string[] = [];
+    const replacements: Record<string, any> = {};
+
+    const search = query.search?.trim();
+    if (search) {
+      const digits = search.replace(/\D/g, '');
+      const waNormalized = this.crmSyncService.normalizeWaE164(search);
+      const searchParts = [
+        `c.display_name ILIKE :searchLike`,
+        `COALESCE(c.email, '') ILIKE :searchLike`,
+        `c.wa_e164 ILIKE :searchLike`,
+        `COALESCE(c.wa_raw_latest, '') ILIKE :searchLike`,
+        `c.shopee_usernames::text ILIKE :searchLike`,
+      ];
+      if (digits.length >= 6) {
+        searchParts.push(`c.wa_e164 LIKE :digitsLike`);
+        replacements.digitsLike = `%${digits}%`;
+      }
+      if (waNormalized) {
+        searchParts.push(`c.wa_e164 = :waExact`);
+        replacements.waExact = waNormalized;
+      }
+      clauses.push(`(${searchParts.join(' OR ')})`);
+      replacements.searchLike = `%${search}%`;
+    }
+
+    if (query.loyalty_tier) {
+      const tiers = query.loyalty_tier.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+      if (tiers.length) {
+        clauses.push(`c.loyalty_tier IN (:loyaltyTiers)`);
+        replacements.loyaltyTiers = tiers;
+      }
+    }
+
+    if (query.lifecycle_status) {
+      const lifecycles = query.lifecycle_status.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+      if (lifecycles.length) {
+        clauses.push(`c.lifecycle_status IN (:lifecycleStatuses)`);
+        replacements.lifecycleStatuses = lifecycles;
+      }
+    }
+
+    if (query.channel_profile) {
+      const channels = query.channel_profile.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+      if (channels.length) {
+        clauses.push(`c.channel_profile IN (:channelProfiles)`);
+        replacements.channelProfiles = channels;
+      }
+    }
+
+    if (query.product_slug?.trim()) {
+      const slug = query.product_slug.trim();
+      clauses.push(`EXISTS (
+        SELECT 1 FROM jsonb_array_elements(c.purchased_products) pp
+        WHERE LOWER(COALESCE(pp->>'slug', '')) = LOWER(:productSlug)
+           OR LOWER(COALESCE(pp->>'name', '')) ILIKE :productNameLike
+      )`);
+      replacements.productSlug = slug;
+      replacements.productNameLike = `%${slug}%`;
+    }
+
+    if (query.exclude_product_slug?.trim()) {
+      const slug = query.exclude_product_slug.trim();
+      clauses.push(`NOT EXISTS (
+        SELECT 1 FROM jsonb_array_elements(c.purchased_products) pp
+        WHERE LOWER(COALESCE(pp->>'slug', '')) = LOWER(:exclProductSlug)
+           OR LOWER(COALESCE(pp->>'name', '')) ILIKE :exclProductNameLike
+      )`);
+      replacements.exclProductSlug = slug;
+      replacements.exclProductNameLike = `%${slug}%`;
+    }
+
+    const churnRisk = this.parseBool(query.is_vip_churn_risk);
+    if (churnRisk !== undefined) {
+      clauses.push(`c.is_vip_churn_risk = :churnRisk`);
+      replacements.churnRisk = churnRisk;
+    }
+
+    const pendingCheckout = this.parseBool(query.has_pending_checkout);
+    if (pendingCheckout !== undefined) {
+      clauses.push(`c.has_pending_checkout = :pendingCheckout`);
+      replacements.pendingCheckout = pendingCheckout;
+    }
+
+    const dnc = this.parseBool(query.do_not_contact);
+    if (dnc !== undefined) {
+      clauses.push(`c.do_not_contact = :doNotContact`);
+      replacements.doNotContact = dnc;
+    }
+
+    const excludeDaysRaw = Number(query.exclude_contacted_days);
+    if (Number.isFinite(excludeDaysRaw) && excludeDaysRaw > 0) {
+      clauses.push(
+        `(c.last_contacted_at IS NULL OR c.last_contacted_at < NOW() - (:excludeDays * INTERVAL '1 day'))`,
+      );
+      replacements.excludeDays = excludeDaysRaw;
+    }
+
+    if (query.tag?.trim()) {
+      clauses.push(`c.tags @> :tagJson::jsonb`);
+      replacements.tagJson = JSON.stringify([query.tag.trim()]);
+    }
+
+    return {
+      whereSql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '',
+      replacements,
+    };
+  }
+
+  /**
+   * Daftar pelanggan CRM 360° dengan filter segmen, produk, channel, dan cooldown.
+   */
+  async listCustomers(tenantId: string, query: CrmCustomerListQuery = {}) {
+    await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
+
+    const pageRaw = Number(query.page ?? 1);
+    const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1;
+    const limitRaw = Number(query.limit ?? 30);
+    const limit = Number.isFinite(limitRaw)
+      ? Math.min(Math.max(Math.floor(limitRaw), 1), 200)
+      : 30;
+    const offset = (page - 1) * limit;
+
+    const allowedSort: Record<string, string> = {
+      total_spent: 'c.total_spent',
+      total_orders: 'c.total_orders',
+      last_order_at: 'c.last_order_at',
+      first_order_at: 'c.first_order_at',
+      last_contacted_at: 'c.last_contacted_at',
+      created_at: 'c.created_at',
+    };
+    const sortCol = allowedSort[query.sort_by || ''] || 'c.total_spent';
+    const sortDir = query.sort_dir?.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+
+    const { whereSql, replacements } = this.buildCustomerWhere(query);
+    replacements.limit = limit;
+    replacements.offset = offset;
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+
+      const countRows = (await this.postgresProvider.rawQuery(
+        `SELECT COUNT(*)::integer AS total FROM customer c ${whereSql}`,
+        { replacements, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as Array<{ total: number }>;
+
+      const total = Number(countRows?.[0]?.total || 0);
+
+      const rows = (await this.postgresProvider.rawQuery(
+        `
+          SELECT
+            c.*,
+            ROUND(EXTRACT(EPOCH FROM (NOW() - c.last_order_at)) / 86400.0, 1) AS days_since_last_order
+          FROM customer c
+          ${whereSql}
+          ORDER BY ${sortCol} ${sortDir} NULLS LAST, c.id DESC
+          LIMIT :limit OFFSET :offset
+        `,
+        { replacements, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+
+      await tx.commit();
+
+      return {
+        pagination: {
+          page,
+          limit,
+          total,
+          total_pages: Math.ceil(total / limit),
+        },
+        items: rows.map(r => ({
+          ...r,
+          id: String(r.id),
+          total_spent: Number(r.total_spent || 0),
+          total_converted_rev: Number(r.total_converted_rev || 0),
+          avg_repeat_days: r.avg_repeat_days !== null && r.avg_repeat_days !== undefined ? Number(r.avg_repeat_days) : null,
+          days_since_last_order: r.days_since_last_order !== null ? Number(r.days_since_last_order) : null,
+        })),
+      };
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  /**
+   * Ekspor segmen customer CRM (permission: crm.export).
+   */
+  async exportCustomers(tenantId: string, query: CrmCustomerListQuery = {}) {
+    await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
+
+    const { whereSql, replacements } = this.buildCustomerWhere(query);
+    const maxLimit = Math.min(Math.max(Number(query.limit || 5000), 1), 10000);
+    replacements.limit = maxLimit;
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+
+      const rows = (await this.postgresProvider.rawQuery(
+        `
+          SELECT
+            c.id,
+            c.wa_e164,
+            c.display_name,
+            c.email,
+            c.loyalty_tier,
+            c.lifecycle_status,
+            c.channel_profile,
+            c.total_orders,
+            c.total_spent,
+            c.last_product_name,
+            c.last_order_at,
+            c.last_contacted_at,
+            c.do_not_contact
+          FROM customer c
+          ${whereSql}
+          ORDER BY c.total_spent DESC NULLS LAST
+          LIMIT :limit
+        `,
+        { replacements, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+
+      await tx.commit();
+
+      if (query.format === 'csv') {
+        const headers = [
+          'id',
+          'wa_e164',
+          'display_name',
+          'email',
+          'loyalty_tier',
+          'lifecycle_status',
+          'channel_profile',
+          'total_orders',
+          'total_spent',
+          'last_product_name',
+          'last_order_at',
+          'last_contacted_at',
+          'do_not_contact',
+        ];
+        const escapeCsv = (v: any) => {
+          const s = v === null || v === undefined ? '' : String(v);
+          return s.includes(',') || s.includes('"') || s.includes('\n')
+            ? `"${s.replace(/"/g, '""')}"`
+            : s;
+        };
+        const lines = [
+          headers.join(','),
+          ...rows.map(r => headers.map(h => escapeCsv(r[h])).join(',')),
+        ];
+        return { format: 'csv', count: rows.length, csv: lines.join('\n') };
+      }
+
+      return { format: 'json', count: rows.length, items: rows };
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  /**
+   * Profil Customer 360° berdasarkan customer.id atau nomor WA (08.../628...).
+   */
+  async getCustomerDetail(tenantId: string, identifier: string) {
+    await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
+
+    const trimmed = identifier.trim();
+    const waNormalized = this.crmSyncService.normalizeWaE164(trimmed);
+    const isNumericId = /^\d+$/.test(trimmed) && !trimmed.startsWith('628') && !trimmed.startsWith('08');
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+
+      let customerRows: any[] = [];
+      if (isNumericId) {
+        customerRows = (await this.postgresProvider.rawQuery(
+          `SELECT * FROM customer WHERE id = :id LIMIT 1`,
+          { replacements: { id: trimmed }, type: QueryTypes.SELECT, transaction: tx },
+        )) as unknown as any[];
+      }
+
+      if (!customerRows.length && waNormalized) {
+        customerRows = (await this.postgresProvider.rawQuery(
+          `SELECT * FROM customer WHERE wa_e164 = :wa LIMIT 1`,
+          { replacements: { wa: waNormalized }, type: QueryTypes.SELECT, transaction: tx },
+        )) as unknown as any[];
+      }
+
+      if (!customerRows.length) {
+        throw new NotFoundException(`Customer '${identifier}' tidak ditemukan di CRM`);
+      }
+
+      const customer = customerRows[0];
+      const waE164 = customer.wa_e164 as string;
+      const waVariants = Array.from(
+        new Set([
+          waE164,
+          waE164.startsWith('62') ? `0${waE164.slice(2)}` : waE164,
+          waE164.startsWith('62') ? waE164.slice(2) : waE164,
+        ]),
+      );
+
+      const [recentTxns, activeSubs, touchpoints] = await Promise.all([
+        this.postgresProvider.rawQuery(
+          `
+            WITH candidate_txns AS (
+              SELECT id AS txn_id
+              FROM transaction
+              WHERE buyer_whatsapp IS NOT NULL
+                AND REGEXP_REPLACE(buyer_whatsapp, '[^0-9]', '', 'g') IN (:waVariants)
+              UNION
+              SELECT COALESCE(v.transaction_id, v.payment_id) AS txn_id
+              FROM voucher v
+              WHERE v.buyer_whatsapp IS NOT NULL
+                AND REGEXP_REPLACE(v.buyer_whatsapp, '[^0-9]', '', 'g') IN (:waVariants)
+                AND COALESCE(v.transaction_id, v.payment_id) IS NOT NULL
+              UNION
+              SELECT ti.transaction_id AS txn_id
+              FROM voucher v
+              JOIN transaction_item ti ON ti.id = v.transaction_item_id
+              WHERE v.buyer_whatsapp IS NOT NULL
+                AND REGEXP_REPLACE(v.buyer_whatsapp, '[^0-9]', '', 'g') IN (:waVariants)
+            )
+            SELECT
+              t.id AS transaction_id,
+              t.customer,
+              t.platform,
+              t.total_price,
+              t.created_at,
+              s.name AS shop_name,
+              v.id AS voucher_id,
+              v.status AS voucher_status,
+              v.payment_status,
+              COALESCE(p_v.name, p_a.name) AS product_name,
+              COALESCE(pv_v.name, pv_a.name) AS variant_name,
+              ti.account_user_id,
+              au.status AS user_status,
+              au.expired_at AS user_expired_at
+            FROM candidate_txns ct
+            JOIN transaction t ON t.id = ct.txn_id
+            LEFT JOIN shop s ON s.id = t.shop_id
+            LEFT JOIN LATERAL (
+              SELECT ti.* FROM transaction_item ti WHERE ti.transaction_id = t.id ORDER BY ti.id DESC LIMIT 1
+            ) ti ON true
+            LEFT JOIN account_user au ON au.id = ti.account_user_id
+            LEFT JOIN account a ON a.id = au.account_id
+            LEFT JOIN product_variant pv_a ON pv_a.id = a.product_variant_id
+            LEFT JOIN product p_a ON p_a.id = pv_a.product_id
+            LEFT JOIN LATERAL (
+              SELECT v.* FROM voucher v
+              WHERE v.transaction_id = t.id OR v.payment_id = t.id OR (ti.id IS NOT NULL AND v.transaction_item_id = ti.id)
+              ORDER BY (v.payment_status = 'PAID') DESC, v.created_at DESC
+              LIMIT 1
+            ) v ON true
+            LEFT JOIN product_variant pv_v ON pv_v.id = v.product_variant_id
+            LEFT JOIN product p_v ON p_v.id = pv_v.product_id
+            ORDER BY t.created_at DESC
+            LIMIT 25
+          `,
+          { replacements: { waVariants }, type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+
+        this.postgresProvider.rawQuery(
+          `
+            WITH candidate_txns AS (
+              SELECT id AS txn_id
+              FROM transaction
+              WHERE buyer_whatsapp IS NOT NULL
+                AND REGEXP_REPLACE(buyer_whatsapp, '[^0-9]', '', 'g') IN (:waVariants)
+              UNION
+              SELECT COALESCE(v.transaction_id, v.payment_id) AS txn_id
+              FROM voucher v
+              WHERE v.buyer_whatsapp IS NOT NULL
+                AND REGEXP_REPLACE(v.buyer_whatsapp, '[^0-9]', '', 'g') IN (:waVariants)
+                AND COALESCE(v.transaction_id, v.payment_id) IS NOT NULL
+              UNION
+              SELECT ti.transaction_id AS txn_id
+              FROM voucher v
+              JOIN transaction_item ti ON ti.id = v.transaction_item_id
+              WHERE v.buyer_whatsapp IS NOT NULL
+                AND REGEXP_REPLACE(v.buyer_whatsapp, '[^0-9]', '', 'g') IN (:waVariants)
+            )
+            SELECT DISTINCT ON (au.id)
+              au.id AS user_id,
+              au.name AS user_name,
+              au.status,
+              au.expired_at,
+              au.followup_sent_at,
+              au.followup_count,
+              e.email AS account_email,
+              ap.name AS profile_name,
+              p.name AS product_name,
+              pv.name AS variant_name
+            FROM candidate_txns ct
+            JOIN transaction_item ti ON ti.transaction_id = ct.txn_id
+            JOIN account_user au ON au.id = ti.account_user_id
+            JOIN account a ON a.id = au.account_id
+            LEFT JOIN email e ON e.id = a.email_id
+            LEFT JOIN account_profile ap ON ap.id = au.account_profile_id
+            LEFT JOIN product_variant pv ON pv.id = a.product_variant_id
+            LEFT JOIN product p ON p.id = pv.product_id
+            WHERE LOWER(au.status) = 'active'
+            ORDER BY au.id, au.expired_at ASC
+          `,
+          { replacements: { waVariants }, type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+
+        this.postgresProvider.rawQuery(
+          `
+            SELECT
+              tp.*,
+              camp.name AS campaign_name
+            FROM crm_touchpoint tp
+            LEFT JOIN crm_campaign camp ON camp.id = tp.campaign_id
+            WHERE tp.customer_id = :customerId
+            ORDER BY tp.created_at DESC
+            LIMIT 30
+          `,
+          { replacements: { customerId: customer.id }, type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+      ]);
+
+      await tx.commit();
+
+      return {
+        customer: {
+          ...customer,
+          id: String(customer.id),
+          total_spent: Number(customer.total_spent || 0),
+          total_converted_rev: Number(customer.total_converted_rev || 0),
+          avg_repeat_days:
+            customer.avg_repeat_days !== null && customer.avg_repeat_days !== undefined
+              ? Number(customer.avg_repeat_days)
+              : null,
+        },
+        recent_transactions: recentTxns.map(t => ({
+          ...t,
+          total_price: Number(t.total_price || 0),
+          account_user_id: t.account_user_id ? String(t.account_user_id) : null,
+        })),
+        active_subscriptions: activeSubs.map(s => ({
+          ...s,
+          user_id: String(s.user_id),
+        })),
+        touchpoints: touchpoints.map(tp => ({
+          ...tp,
+          id: String(tp.id),
+          customer_id: String(tp.customer_id),
+          campaign_id: tp.campaign_id ? String(tp.campaign_id) : null,
+          converted_revenue: Number(tp.converted_revenue || 0),
+        })),
+      };
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  /**
+   * Update metadata manual customer (tags, notes, display_name, do_not_contact).
+   */
+  async updateCustomer(
+    tenantId: string,
+    customerId: string,
+    dto: UpdateCrmCustomerDto,
+  ) {
+    await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+
+      const customer = await this.customerRepository.findByPk(customerId, { transaction: tx });
+      if (!customer) {
+        throw new NotFoundException(`Customer dengan id ${customerId} tidak ditemukan`);
+      }
+
+      const updateFields: Record<string, any> = {};
+      if (dto.display_name !== undefined && dto.display_name.trim()) {
+        updateFields.display_name = dto.display_name.trim();
+      }
+      if (dto.tags !== undefined) {
+        updateFields.tags = Array.from(
+          new Set(dto.tags.map(t => t.trim()).filter(Boolean)),
+        );
+      }
+      if (dto.notes !== undefined) {
+        updateFields.notes = dto.notes;
+      }
+      if (dto.do_not_contact !== undefined) {
+        updateFields.do_not_contact = Boolean(dto.do_not_contact);
+        updateFields.do_not_contact_reason = dto.do_not_contact
+          ? (dto.do_not_contact_reason || customer.do_not_contact_reason || 'Opt-out manual')
+          : null;
+      }
+
+      await customer.update(updateFields, { transaction: tx });
+      await tx.commit();
+      return customer;
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  /**
+   * Antrian Follow-Up siap eksekusi per Playbook (Admin Dashboard & Muse).
+   */
+  async getPlaybookQueue(
+    tenantId: string,
+    playbook: string,
+    query: CrmQueueQuery = {},
+  ) {
+    await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
+
+    const validPlaybooks: CrmPlaybookType[] = [
+      'shopee_to_landing',
+      'winback_loyal',
+      'vip_churn_alert',
+      'cross_sell',
+      'abandoned_checkout',
+      'plan_upsell',
+    ];
+    if (!validPlaybooks.includes(playbook as CrmPlaybookType)) {
+      throw new BadRequestException(
+        `Playbook tidak dikenali. Pilihan valid: ${validPlaybooks.join(', ')}`,
+      );
+    }
+
+    const pb = playbook as CrmPlaybookType;
+    const pageRaw = Number(query.page ?? 1);
+    const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1;
+    const limitRaw = Number(query.limit ?? 30);
+    const limit = Number.isFinite(limitRaw)
+      ? Math.min(Math.max(Math.floor(limitRaw), 1), 200)
+      : 30;
+    const offset = (page - 1) * limit;
+
+    const excludeDaysRaw = Number(query.exclude_contacted_days ?? 7);
+    const excludeDays = Number.isFinite(excludeDaysRaw) && excludeDaysRaw >= 0 ? excludeDaysRaw : 7;
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+
+      let campaign: CrmCampaign | null = null;
+      let promoCodeStr: string | null = null;
+      if (query.campaign_id) {
+        campaign = await this.crmCampaignRepository.findByPk(query.campaign_id, {
+          include: [{ model: PromoCode, as: 'promo_code' }],
+          transaction: tx,
+        });
+        if (campaign?.promo_code?.code) {
+          promoCodeStr = campaign.promo_code.code;
+        }
+      }
+
+      const clauses: string[] = [`c.do_not_contact = FALSE`];
+      const replacements: Record<string, any> = { limit, offset };
+
+      if (excludeDays > 0) {
+        clauses.push(
+          `(c.last_contacted_at IS NULL OR c.last_contacted_at < NOW() - (:excludeDays * INTERVAL '1 day'))`,
+        );
+        replacements.excludeDays = excludeDays;
+      }
+
+      let orderBySql = 'c.total_spent DESC, c.last_order_at DESC NULLS LAST';
+
+      if (pb === 'shopee_to_landing') {
+        clauses.push(`c.channel_profile = 'shopee_only'`);
+        clauses.push(`c.total_orders >= 1`);
+        orderBySql = 'c.last_order_at DESC NULLS LAST, c.total_orders DESC';
+      }
+      else if (pb === 'winback_loyal') {
+        clauses.push(`c.loyalty_tier IN ('VIP', 'LOYAL', 'REPEAT')`);
+        clauses.push(`c.lifecycle_status IN ('WARM', 'DORMANT')`);
+        orderBySql = 'c.total_spent DESC, c.total_orders DESC';
+      }
+      else if (pb === 'vip_churn_alert') {
+        clauses.push(`c.is_vip_churn_risk = TRUE`);
+        orderBySql = 'c.total_spent DESC, c.total_orders DESC';
+      }
+      else if (pb === 'abandoned_checkout') {
+        clauses.push(`c.has_pending_checkout = TRUE`);
+        clauses.push(`c.last_pending_at >= NOW() - INTERVAL '30 days'`);
+        orderBySql = 'c.last_pending_at DESC';
+      }
+      else if (pb === 'plan_upsell') {
+        clauses.push(`c.total_orders >= 3`);
+        clauses.push(`LOWER(COALESCE(c.last_variant_name, '')) LIKE '%harian%'`);
+        clauses.push(`c.lifecycle_status IN ('ACTIVE', 'WARM')`);
+        orderBySql = 'c.total_orders DESC, c.last_order_at DESC';
+      }
+      else if (pb === 'cross_sell') {
+        const ownedSlug = query.product_slug?.trim() || 'netflix';
+        const offerSlug = query.exclude_product_slug?.trim() || 'capcut';
+        clauses.push(`c.lifecycle_status IN ('ACTIVE', 'WARM')`);
+        clauses.push(`EXISTS (
+          SELECT 1 FROM jsonb_array_elements(c.purchased_products) pp
+          WHERE LOWER(COALESCE(pp->>'slug', '')) = LOWER(:ownedSlug)
+             OR LOWER(COALESCE(pp->>'name', '')) ILIKE :ownedLike
+        )`);
+        clauses.push(`NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(c.purchased_products) pp
+          WHERE LOWER(COALESCE(pp->>'slug', '')) = LOWER(:offerSlug)
+             OR LOWER(COALESCE(pp->>'name', '')) ILIKE :offerLike
+        )`);
+        replacements.ownedSlug = ownedSlug;
+        replacements.ownedLike = `%${ownedSlug}%`;
+        replacements.offerSlug = offerSlug;
+        replacements.offerLike = `%${offerSlug}%`;
+        orderBySql = 'c.total_orders DESC, c.total_spent DESC';
+      }
+
+      if (query.product_slug?.trim() && pb !== 'cross_sell') {
+        const slug = query.product_slug.trim();
+        clauses.push(`EXISTS (
+          SELECT 1 FROM jsonb_array_elements(c.purchased_products) pp
+          WHERE LOWER(COALESCE(pp->>'slug', '')) = LOWER(:filterProductSlug)
+             OR LOWER(COALESCE(pp->>'name', '')) ILIKE :filterProductLike
+        )`);
+        replacements.filterProductSlug = slug;
+        replacements.filterProductLike = `%${slug}%`;
+      }
+
+      const whereSql = `WHERE ${clauses.join(' AND ')}`;
+
+      const countRows = (await this.postgresProvider.rawQuery(
+        `SELECT COUNT(*)::integer AS total FROM customer c ${whereSql}`,
+        { replacements, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as Array<{ total: number }>;
+
+      const total = Number(countRows?.[0]?.total || 0);
+
+      const rows = (await this.postgresProvider.rawQuery(
+        `
+          SELECT
+            c.*,
+            ROUND(EXTRACT(EPOCH FROM (NOW() - c.last_order_at)) / 86400.0, 1) AS days_since_last_order
+          FROM customer c
+          ${whereSql}
+          ORDER BY ${orderBySql}
+          LIMIT :limit OFFSET :offset
+        `,
+        { replacements, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+
+      await tx.commit();
+
+      const def = PLAYBOOK_DEFAULTS[pb];
+      const templateToUse = campaign?.message_template || def.template;
+      const offerLabel = query.exclude_product_slug?.trim()
+        ? query.exclude_product_slug.trim().toUpperCase()
+        : undefined;
+
+      return {
+        playbook: pb,
+        goal: campaign?.goal || def.goal,
+        campaign: campaign
+          ? {
+              id: String(campaign.id),
+              name: campaign.name,
+              promo_code: promoCodeStr,
+            }
+          : null,
+        pagination: {
+          page,
+          limit,
+          total,
+          total_pages: Math.ceil(total / limit),
+        },
+        items: rows.map((row) => {
+          const suggestedMessage = this.renderTemplate(templateToUse, row, {
+            promoCode: promoCodeStr,
+            offerProductName: offerLabel,
+          });
+          return {
+            customer_id: String(row.id),
+            wa_e164: row.wa_e164,
+            display_name: row.display_name,
+            email: row.email,
+            shopee_usernames: row.shopee_usernames || [],
+            loyalty_tier: row.loyalty_tier,
+            lifecycle_status: row.lifecycle_status,
+            channel_profile: row.channel_profile,
+            total_orders: Number(row.total_orders || 0),
+            total_spent: Number(row.total_spent || 0),
+            avg_repeat_days: row.avg_repeat_days !== null && row.avg_repeat_days !== undefined ? Number(row.avg_repeat_days) : null,
+            days_since_last_order: row.days_since_last_order !== null ? Number(row.days_since_last_order) : null,
+            is_vip_churn_risk: Boolean(row.is_vip_churn_risk),
+            has_pending_checkout: Boolean(row.has_pending_checkout),
+            last_order_at: row.last_order_at,
+            last_pending_at: row.last_pending_at,
+            last_product_name: row.last_product_name,
+            last_variant_name: row.last_variant_name,
+            last_contacted_at: row.last_contacted_at,
+            total_touchpoints: Number(row.total_touchpoints || 0),
+            suggested_message: suggestedMessage,
+            wa_url: `https://wa.me/${row.wa_e164}?text=${encodeURIComponent(suggestedMessage)}`,
+          };
+        }),
+      };
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  /**
+   * Catat touchpoint follow-up baru dengan Global Cooldown & Opt-Out Guard.
+   */
+  async createTouchpoint(
+    tenantId: string,
+    dto: CreateCrmTouchpointDto,
+    actorNameFallback?: string,
+  ) {
+    await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
+
+    if (!dto.customer_id && !dto.wa_e164) {
+      throw new BadRequestException('customer_id atau wa_e164 wajib diisi.');
+    }
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+
+      let customer: Customer | null = null;
+      if (dto.customer_id) {
+        customer = await this.customerRepository.findByPk(dto.customer_id, { transaction: tx });
+      }
+      if (!customer && dto.wa_e164) {
+        const waNormalized = this.crmSyncService.normalizeWaE164(dto.wa_e164);
+        if (!waNormalized) {
+          throw new BadRequestException('Format nomor WhatsApp tidak valid.');
+        }
+        customer = await this.customerRepository.findOne({
+          where: { wa_e164: waNormalized },
+          transaction: tx,
+        });
+      }
+
+      if (!customer) {
+        throw new NotFoundException('Customer tidak ditemukan di CRM.');
+      }
+
+      if (customer.do_not_contact) {
+        throw new ConflictException(
+          `Customer ${customer.wa_e164} masuk daftar opt-out (do_not_contact). Tidak boleh dihubungi.`,
+        );
+      }
+
+      let campaign: CrmCampaign | null = null;
+      if (dto.campaign_id) {
+        campaign = await this.crmCampaignRepository.findByPk(dto.campaign_id, {
+          include: [{ model: PromoCode, as: 'promo_code' }],
+          transaction: tx,
+        });
+      }
+
+      const cooldownDays = Number(
+        dto.cooldown_days ?? campaign?.cooldown_days ?? 7,
+      );
+      const isRenewal = (dto.goal || campaign?.goal || '') === 'renewal';
+
+      if (!dto.force && !isRenewal && cooldownDays > 0 && customer.last_contacted_at) {
+        const msSince = Date.now() - new Date(customer.last_contacted_at).getTime();
+        const minMs = cooldownDays * 24 * 60 * 60 * 1000;
+        if (msSince < minMs) {
+          const daysAgo = Math.max(0, Math.floor(msSince / (24 * 60 * 60 * 1000)));
+          throw new ConflictException(
+            `Cooldown aktif: Customer ${customer.wa_e164} baru saja dihubungi ${daysAgo} hari lalu (batas ${cooldownDays} hari).`,
+          );
+        }
+      }
+
+      const goal = dto.goal || campaign?.goal || 'manual';
+      const actor = dto.actor || 'admin';
+      const actorName = dto.actor_name || actorNameFallback || (actor === 'muse' ? 'Muse' : 'Admin');
+      const channel = dto.channel || (actor === 'muse' ? 'muse_wa' : 'wa_manual');
+      const status = dto.status || 'SENT';
+      const promoUsed = dto.promo_code_used || campaign?.promo_code?.code || null;
+
+      const touchpoint = await this.crmTouchpointRepository.create(
+        {
+          customer_id: String(customer.id),
+          campaign_id: campaign ? String(campaign.id) : null,
+          account_user_id: dto.account_user_id || null,
+          goal,
+          actor,
+          actor_name: actorName,
+          channel,
+          message_preview: dto.message_preview || null,
+          promo_code_used: promoUsed,
+          status,
+        },
+        { transaction: tx },
+      );
+
+      await this.postgresProvider.rawQuery(
+        `
+          UPDATE customer
+          SET
+            last_contacted_at = NOW(),
+            last_contact_channel = :channel,
+            last_contact_actor = :actor,
+            total_touchpoints = total_touchpoints + 1,
+            ${status === 'OPTED_OUT' ? `do_not_contact = TRUE, do_not_contact_reason = 'Opt-out via touchpoint',` : ''}
+            updated_at = NOW()
+          WHERE id = :customerId
+        `,
+        {
+          replacements: {
+            customerId: customer.id,
+            channel,
+            actor,
+          },
+          type: QueryTypes.UPDATE,
+          transaction: tx,
+        },
+      );
+
+      if (campaign && status === 'SENT') {
+        await this.postgresProvider.rawQuery(
+          `
+            UPDATE crm_campaign
+            SET
+              total_sent = total_sent + 1,
+              updated_at = NOW()
+            WHERE id = :campaignId
+          `,
+          {
+            replacements: { campaignId: campaign.id },
+            type: QueryTypes.UPDATE,
+            transaction: tx,
+          },
+        );
+      }
+
+      await tx.commit();
+
+      return {
+        ...touchpoint.toJSON(),
+        id: String(touchpoint.id),
+        customer_id: String(touchpoint.customer_id),
+        campaign_id: touchpoint.campaign_id ? String(touchpoint.campaign_id) : null,
+      };
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  /**
+   * Update status touchpoint (REPLIED / OPTED_OUT / FAILED).
+   */
+  async updateTouchpointStatus(
+    tenantId: string,
+    touchpointId: string,
+    dto: UpdateCrmTouchpointStatusDto,
+  ) {
+    await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+
+      const tp = await this.crmTouchpointRepository.findByPk(touchpointId, { transaction: tx });
+      if (!tp) {
+        throw new NotFoundException(`Touchpoint ${touchpointId} tidak ditemukan`);
+      }
+
+      const prevStatus = tp.status;
+      await tp.update({ status: dto.status }, { transaction: tx });
+
+      if (dto.status === 'REPLIED' && prevStatus !== 'REPLIED' && tp.campaign_id) {
+        await this.postgresProvider.rawQuery(
+          `UPDATE crm_campaign SET total_replied = total_replied + 1, updated_at = NOW() WHERE id = :campaignId`,
+          { replacements: { campaignId: tp.campaign_id }, type: QueryTypes.UPDATE, transaction: tx },
+        );
+      }
+
+      if (dto.status === 'OPTED_OUT') {
+        await this.postgresProvider.rawQuery(
+          `
+            UPDATE customer
+            SET
+              do_not_contact = TRUE,
+              do_not_contact_reason = :reason,
+              updated_at = NOW()
+            WHERE id = :customerId
+          `,
+          {
+            replacements: {
+              customerId: tp.customer_id,
+              reason: dto.do_not_contact_reason || 'Customer meminta berhenti dikirim pesan',
+            },
+            type: QueryTypes.UPDATE,
+            transaction: tx,
+          },
+        );
+      }
+
+      await tx.commit();
+      return tp;
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  /**
+   * Daftar campaign CRM beserta performa & kode promo terhubung.
+   */
+  async listCampaigns(tenantId: string) {
+    await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+
+      const campaigns = await this.crmCampaignRepository.findAll({
+        include: [{ model: PromoCode, as: 'promo_code' }],
+        order: [['created_at', 'DESC']],
+        transaction: tx,
+      });
+
+      await tx.commit();
+
+      return campaigns.map((c) => {
+        const plain = c.toJSON() as any;
+        const sent = Number(plain.total_sent || 0);
+        const converted = Number(plain.total_converted || 0);
+        return {
+          ...plain,
+          id: String(plain.id),
+          total_sent: sent,
+          total_replied: Number(plain.total_replied || 0),
+          total_converted: converted,
+          total_revenue: Number(plain.total_revenue || 0),
+          conversion_rate: sent > 0 ? Number(((converted * 100) / sent).toFixed(2)) : 0,
+        };
+      });
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  async createCampaign(
+    tenantId: string,
+    dto: CreateCrmCampaignDto,
+    createdBy?: string,
+  ) {
+    await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
+
+    if (!dto.name?.trim() || !dto.goal?.trim() || !dto.message_template?.trim()) {
+      throw new BadRequestException('name, goal, dan message_template wajib diisi.');
+    }
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+
+      const campaign = await this.crmCampaignRepository.create(
+        {
+          name: dto.name.trim(),
+          goal: dto.goal.trim(),
+          description: dto.description || null,
+          status: dto.status || 'ACTIVE',
+          segment_filter: dto.segment_filter || {},
+          promo_code_id: dto.promo_code_id || null,
+          message_template: dto.message_template.trim(),
+          cooldown_days: dto.cooldown_days ?? 7,
+          created_by: createdBy || 'Admin',
+        },
+        { transaction: tx },
+      );
+
+      await tx.commit();
+      return campaign;
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  async updateCampaign(
+    tenantId: string,
+    campaignId: string,
+    dto: UpdateCrmCampaignDto,
+  ) {
+    await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+
+      const campaign = await this.crmCampaignRepository.findByPk(campaignId, { transaction: tx });
+      if (!campaign) {
+        throw new NotFoundException(`Campaign ${campaignId} tidak ditemukan`);
+      }
+
+      const updateFields: Record<string, any> = {};
+      if (dto.name !== undefined) updateFields.name = dto.name.trim();
+      if (dto.goal !== undefined) updateFields.goal = dto.goal.trim();
+      if (dto.description !== undefined) updateFields.description = dto.description;
+      if (dto.status !== undefined) updateFields.status = dto.status;
+      if (dto.segment_filter !== undefined) updateFields.segment_filter = dto.segment_filter;
+      if (dto.promo_code_id !== undefined) updateFields.promo_code_id = dto.promo_code_id || null;
+      if (dto.message_template !== undefined) updateFields.message_template = dto.message_template.trim();
+      if (dto.cooldown_days !== undefined) updateFields.cooldown_days = dto.cooldown_days;
+
+      await campaign.update(updateFields, { transaction: tx });
+      await tx.commit();
+      return campaign;
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  async getPromoOptions(tenantId: string) {
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+
+      const promos = await this.promoCodeRepository.findAll({
+        where: { is_active: true },
+        order: [['code', 'ASC']],
+        transaction: tx,
+      });
+
+      await tx.commit();
+      return promos.map(p => ({
+        id: p.id,
+        code: p.code,
+        type: p.type,
+        value: Number(p.value),
+        min_purchase: Number(p.min_purchase),
+        current_usage: p.current_usage,
+        max_usage: p.max_usage,
+        end_date: p.end_date,
+      }));
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+}

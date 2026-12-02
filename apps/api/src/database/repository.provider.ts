@@ -54,8 +54,14 @@ import {
   WITHDRAWAL_REQUEST_REPOSITORY,
   PLATFORM_ACCOUNTING_SETTING_REPOSITORY,
   ACCOUNT_SESSION_REPOSITORY,
+  CUSTOMER_REPOSITORY,
+  CRM_CAMPAIGN_REPOSITORY,
+  CRM_TOUCHPOINT_REPOSITORY,
 } from 'src/constants/database.const';
 import { AccountSession } from './models/account-session.model';
+import { Customer } from './models/customer.model';
+import { CrmCampaign } from './models/crm-campaign.model';
+import { CrmTouchpoint } from './models/crm-touchpoint.model';
 import { AccountCapital } from './models/account-capital.model';
 import { AccountLabel } from './models/account-label.model';
 import { AccountProfile } from './models/account-profile.model';
@@ -152,4 +158,7 @@ export const RepositoryProvider: Provider[] = [
   { provide: SHORT_URL_REPOSITORY, useValue: ShortUrl },
   { provide: SHOP_REPOSITORY, useValue: Shop },
   { provide: ACCOUNT_SESSION_REPOSITORY, useValue: AccountSession },
+  { provide: CUSTOMER_REPOSITORY, useValue: Customer },
+  { provide: CRM_CAMPAIGN_REPOSITORY, useValue: CrmCampaign },
+  { provide: CRM_TOUCHPOINT_REPOSITORY, useValue: CrmTouchpoint },
 ];

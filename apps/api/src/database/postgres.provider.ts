@@ -51,6 +51,9 @@ import { WithdrawalRequest } from './models/withdrawal-request.model';
 import { Shop } from './models/shop.model';
 import { ShortUrl } from './models/short-url.model';
 import { AccountSession } from './models/account-session.model';
+import { Customer } from './models/customer.model';
+import { CrmCampaign } from './models/crm-campaign.model';
+import { CrmTouchpoint } from './models/crm-touchpoint.model';
 
 @Injectable()
 export class PostgresProvider {
@@ -134,6 +137,9 @@ export class PostgresProvider {
         Shop,
         ShortUrl,
         AccountSession,
+        Customer,
+        CrmCampaign,
+        CrmTouchpoint,
       ]);
     }
     else {
