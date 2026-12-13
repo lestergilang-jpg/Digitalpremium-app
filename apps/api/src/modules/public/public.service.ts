@@ -29,6 +29,9 @@ import {
   ARTICLE_REPOSITORY,
   SHORT_URL_REPOSITORY,
   ACCOUNT_SESSION_REPOSITORY,
+  PROMO_CODE_REPOSITORY,
+  REFUND_RECORD_REPOSITORY,
+  PROMO_BALANCE_USAGE_REPOSITORY,
 } from 'src/constants/database.const';
 import { AccountProfile } from 'src/database/models/account-profile.model';
 import { AccountUser } from 'src/database/models/account-user.model';
@@ -48,6 +51,9 @@ import { Tutorial } from 'src/database/models/tutorial.model';
 import { Article } from 'src/database/models/article.model';
 import { ShortUrl } from 'src/database/models/short-url.model';
 import { AccountSession } from 'src/database/models/account-session.model';
+import { PromoCode } from 'src/database/models/promo-code.model';
+import { RefundRecord } from 'src/database/models/refund-record.model';
+import { PromoBalanceUsage } from 'src/database/models/promo-balance-usage.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
 import { AccountService } from '../account/account.service';
 import { CrmSyncService } from '../crm/crm-sync.service';
@@ -57,8 +63,15 @@ import { TaskQueueService } from '../task-queue/task-queue.service';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { SocketGateway } from '../socket/socket.gateway';
 import { CreatePaymentDto } from './dto/create-payment.dto';
+import { ClaimRefundPromoDto, RevealRefundPromoDto } from './dto/claim-refund-promo.dto';
 import { RegisterTenantDto } from './dto/register-tenant.dto';
 import { RedeemVoucherDto } from './dto/redeem-voucher.dto';
+import {
+  calculateRefund,
+  maskPromoCode,
+  RefundCalculationResult,
+  verifyVoucherOwnership,
+} from './refund-calculator.util';
 
 @Injectable()
 export class PublicService {
@@ -107,6 +120,12 @@ export class PublicService {
     private readonly shortUrlRepository: typeof ShortUrl,
     @Inject(ACCOUNT_SESSION_REPOSITORY)
     private readonly accountSessionRepository: typeof AccountSession,
+    @Inject(PROMO_CODE_REPOSITORY)
+    private readonly promoCodeRepository: typeof PromoCode,
+    @Inject(REFUND_RECORD_REPOSITORY)
+    private readonly refundRecordRepository: typeof RefundRecord,
+    @Inject(PROMO_BALANCE_USAGE_REPOSITORY)
+    private readonly promoBalanceUsageRepository: typeof PromoBalanceUsage,
   ) {}
 
   async getSettings(tenantId: string) {
@@ -399,25 +418,188 @@ export class PublicService {
       let grossAmount = variant.price;
       let discountAmount = 0;
       let promoCodeId: string | null = null;
+      let isBalancePromo = false;
+      let promoRemainingBalance: number | null = null;
 
       // Validate promo code if provided
       if (dto.promo_code) {
         try {
           const promoResult = await this.promoService.validate(
-            tenantId, 
-            dto.promo_code, 
-            grossAmount, 
-            dto.product_variant_id
+            tenantId,
+            dto.promo_code,
+            grossAmount,
+            dto.product_variant_id,
           );
           promoCodeId = promoResult.id;
-          discountAmount = promoResult.discount_amount;
-          grossAmount -= discountAmount;
-          
-          // Ensure amount is not negative
-          if (grossAmount < 0) grossAmount = 0;
+          isBalancePromo = Boolean(promoResult.is_balance_mode);
+
+          if (isBalancePromo) {
+            const lockedPromo = await this.promoCodeRepository.findOne({
+              where: { id: promoCodeId },
+              lock: transaction.LOCK.UPDATE,
+              transaction,
+            });
+            if (!lockedPromo || !lockedPromo.is_active) {
+              throw new BadRequestException('Kode promo tidak aktif atau sudah habis');
+            }
+            if (lockedPromo.end_date && new Date() > new Date(lockedPromo.end_date)) {
+              throw new BadRequestException('Promo sudah berakhir');
+            }
+            const availableBalance = Number(lockedPromo.remaining_balance ?? 0);
+            if (availableBalance <= 0) {
+              throw new BadRequestException('Saldo kode promo sudah habis');
+            }
+
+            discountAmount = Math.min(availableBalance, grossAmount);
+            grossAmount = Math.max(0, grossAmount - discountAmount);
+            promoRemainingBalance = Math.max(0, availableBalance - discountAmount);
+
+            await lockedPromo.update(
+              {
+                remaining_balance: promoRemainingBalance,
+                is_active: promoRemainingBalance > 0,
+              },
+              { transaction },
+            );
+          }
+          else {
+            discountAmount = promoResult.discount_amount;
+            grossAmount -= discountAmount;
+            if (grossAmount < 0) grossAmount = 0;
+          }
         } catch (error: any) {
           throw new BadRequestException(error.message || 'Kode promo tidak valid');
         }
+      }
+
+      const productFullName = `${(variant as any).product?.name ?? 'Produk'} - ${variant.name}`;
+
+      // 3b. Free checkout bypass (total bayar Rp 0 — saldo/promo menutupi 100% harga)
+      if (grossAmount === 0) {
+        const txn = await this.transactionRepository.create(
+          {
+            id: orderId,
+            customer: dto.buyer_name,
+            platform: 'landing',
+            total_price: 0,
+            mdr_fee: 0,
+            platform_fee: 0,
+            net_profit: 0,
+          },
+          { transaction },
+        );
+
+        const txnItem = await this.transactionItemRepository.create(
+          {
+            name: productFullName,
+            transaction_id: txn.id,
+          },
+          { transaction },
+        );
+
+        const expiryHours = variant.voucher_expiry_hours ?? 24;
+        const voucherExpiry = new Date(Date.now() + expiryHours * 60 * 60 * 1000);
+        const createdVoucher = await this.voucherRepository.create(
+          {
+            id: `VC-${Date.now().toString(36).toUpperCase()}`,
+            buyer_name: dto.buyer_name,
+            buyer_email: dto.buyer_email,
+            buyer_whatsapp: dto.buyer_whatsapp,
+            product_variant_id: variant.id,
+            payment_id: orderId,
+            transaction_id: txn.id,
+            transaction_item_id: txnItem.id,
+            payment_status: 'PAID',
+            status: 'UNUSED',
+            expired_at: voucherExpiry,
+            promo_code_id: promoCodeId,
+            discount_amount: discountAmount,
+          },
+          { transaction },
+        );
+
+        if (promoCodeId) {
+          await this.postgresProvider.rawQuery(
+            `UPDATE promo_code SET current_usage = current_usage + 1, updated_at = NOW() WHERE id = :id`,
+            {
+              replacements: { id: promoCodeId },
+              transaction,
+            },
+          );
+
+          if (isBalancePromo && discountAmount > 0) {
+            await this.promoBalanceUsageRepository.create(
+              {
+                promo_code_id: promoCodeId,
+                voucher_id: createdVoucher.id,
+                transaction_id: txn.id,
+                amount_used: discountAmount,
+                status: 'USED',
+              },
+              { transaction },
+            );
+          }
+        }
+
+        let siteName = 'Volve Capital';
+        try {
+          const setting = await this.tenantSettingRepository.findOne({
+            where: { key: 'SITE_NAME' } as any,
+            transaction,
+          });
+          if (setting) siteName = setting.value;
+        }
+        catch {
+          // ignore
+        }
+
+        await transaction.commit();
+
+        if (dto.buyer_whatsapp) {
+          this.crmSyncService
+            .handleOrderEvent(tenantId, {
+              buyerWhatsapp: dto.buyer_whatsapp,
+              transactionId: txn.id,
+              totalPrice: 0,
+              isPaid: true,
+            })
+            .catch(() => {});
+
+          this.whatsappService
+            .sendVoucherCode({
+              buyerPhone: dto.buyer_whatsapp,
+              buyerName: dto.buyer_name,
+              voucherCode: String(createdVoucher.id),
+              productName: productFullName,
+              expiredAt: createdVoucher.expired_at,
+              tenantId,
+            })
+            .catch(err =>
+              this.logger.error(`[WA] Gagal kirim voucher gratis ${createdVoucher.id}:`, err),
+            );
+        }
+
+        this.sendPaymentConfirmationEmail(
+          tenantId,
+          dto.buyer_email,
+          dto.buyer_name,
+          createdVoucher.id,
+          productFullName,
+          createdVoucher.expired_at,
+          siteName,
+        ).catch((err) => {
+          this.logger.error(`[CreatePayment] Failed to send free checkout email: ${err.message}`);
+        });
+
+        return {
+          order_id: orderId,
+          voucher_code: createdVoucher.id,
+          is_free_checkout: true,
+          payment_url: null,
+          qris_string: '',
+          amount: 0,
+          promo_remaining_balance: promoRemainingBalance,
+        };
       }
 
       // Build DOKU callback URL with tenant subdomain or custom domain
@@ -461,7 +643,7 @@ export class PublicService {
       // 5. Create transaction item
       const txnItem = await this.transactionItemRepository.create(
         {
-          name: `${(variant as any).product?.name ?? 'Produk'} - ${variant.name}`,
+          name: productFullName,
           transaction_id: txn.id,
         },
         { transaction },
@@ -472,7 +654,7 @@ export class PublicService {
       const voucherExpiry = new Date();
       voucherExpiry.setHours(voucherExpiry.getHours() + 24);
 
-      await this.voucherRepository.create(
+      const createdVoucher = await this.voucherRepository.create(
         {
           id: `VC-${Date.now().toString(36).toUpperCase()}`, 
           buyer_name: dto.buyer_name,
@@ -490,6 +672,19 @@ export class PublicService {
         },
         { transaction },
       );
+
+      if (isBalancePromo && promoCodeId && discountAmount > 0) {
+        await this.promoBalanceUsageRepository.create(
+          {
+            promo_code_id: promoCodeId,
+            voucher_id: createdVoucher.id,
+            transaction_id: txn.id,
+            amount_used: discountAmount,
+            status: 'RESERVED',
+          },
+          { transaction },
+        );
+      }
 
       // 7. Send invoice email (non-blocking)
       this.sendInvoiceEmail(
@@ -836,22 +1031,62 @@ export class PublicService {
 
         // Update promo code usage if applicable
         if (voucher.promo_code_id) {
-          const promo = await this.postgresProvider.rawQuery(
+          await this.postgresProvider.rawQuery(
             `UPDATE promo_code SET current_usage = current_usage + 1 WHERE id = :id`,
             {
               replacements: { id: voucher.promo_code_id },
               transaction: dbTransaction,
-            }
+            },
+          );
+
+          await this.promoBalanceUsageRepository.update(
+            { status: 'USED' },
+            {
+              where: {
+                voucher_id: voucher.id,
+                status: 'RESERVED',
+              },
+              transaction: dbTransaction,
+            },
           );
         }
-
-
       }
       else if (isExpiredOrFailed) {
         await voucher.update(
           { payment_status: 'FAILED', status: 'EXPIRED' },
           { transaction: dbTransaction },
         );
+
+        // Release reserved promo balance if payment failed or expired
+        const reservedUsages = await this.promoBalanceUsageRepository.findAll({
+          where: {
+            voucher_id: voucher.id,
+            status: 'RESERVED',
+          },
+          lock: dbTransaction.LOCK.UPDATE,
+          transaction: dbTransaction,
+        });
+
+        for (const usage of reservedUsages) {
+          const refundBack = Number(usage.amount_used || 0);
+          if (refundBack > 0) {
+            await this.postgresProvider.rawQuery(
+              `UPDATE promo_code
+               SET remaining_balance = COALESCE(remaining_balance, 0) + :refundBack,
+                   is_active = CASE WHEN (end_date IS NULL OR end_date > NOW()) THEN true ELSE is_active END,
+                   updated_at = NOW()
+               WHERE id = :promoCodeId`,
+              {
+                replacements: {
+                  refundBack,
+                  promoCodeId: usage.promo_code_id,
+                },
+                transaction: dbTransaction,
+              },
+            );
+          }
+          await usage.update({ status: 'RELEASED' }, { transaction: dbTransaction });
+        }
       }
 
       let siteName = 'Volve Capital';
@@ -1083,6 +1318,320 @@ export class PublicService {
         voucher, 
         account: accountData,
         is_expired: isExpired
+      };
+    }
+    catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  }
+
+  // ─── REFUND CALCULATOR BY VOUCHER CODE ───────────────────────────────────────
+
+  async calculateRefundByVoucher(
+    tenantId: string,
+    code: string,
+  ): Promise<RefundCalculationResult> {
+    const normalizedCode = (code || '').trim();
+    if (!normalizedCode) {
+      throw new BadRequestException('Kode voucher wajib diisi');
+    }
+
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+      const voucher = await this.voucherRepository.findOne({
+        where: { id: { [Op.iLike]: normalizedCode } },
+        include: [
+          {
+            model: ProductVariant,
+            as: 'product_variant',
+            include: [{ model: Product, as: 'product' }],
+          },
+          {
+            model: Transaction,
+            as: 'transaction',
+            attributes: ['id', 'total_price'],
+          },
+          {
+            model: TransactionItem,
+            as: 'transaction_item',
+            attributes: ['id', 'account_user_id'],
+            include: [
+              {
+                model: AccountUser,
+                as: 'user',
+                attributes: ['id', 'status', 'created_at', 'expired_at'],
+              },
+            ],
+          },
+        ],
+        transaction,
+      });
+
+      if (!voucher) {
+        throw new NotFoundException('Kode voucher tidak ditemukan');
+      }
+
+      const variant = voucher.product_variant;
+      const accountUser = (voucher.transaction_item as any)?.user;
+
+      const existingRefund = await this.refundRecordRepository.findOne({
+        where: { voucher_id: voucher.id },
+        include: [{ model: PromoCode, as: 'promo_code' }],
+        transaction,
+      });
+
+      const effectiveStatus =
+        existingRefund?.status === 'COMPLETED' ? 'REFUNDED' : voucher.status;
+
+      const result = calculateRefund({
+        voucherCode: voucher.id,
+        status: effectiveStatus,
+        paymentStatus: voucher.payment_status,
+        productName: variant?.product?.name || 'Produk',
+        variantName: variant?.name || 'Varian',
+        originalPrice: Number(variant?.price ?? 0),
+        discountAmount: Number(voucher.discount_amount ?? 0),
+        transactionTotalPrice: voucher.transaction?.total_price ?? null,
+        variantDurationMs: Number(variant?.duration ?? 0),
+        startedAt: accountUser?.created_at ?? voucher.used_at ?? null,
+        expiredAt:
+          accountUser?.expired_at
+          ?? (voucher.status === 'USED' ? voucher.expired_at : null),
+      });
+
+      if (existingRefund) {
+        const promo = existingRefund.promo_code;
+        result.refund_info = {
+          method: existingRefund.method,
+          status: existingRefund.status,
+          refund_amount: Number(existingRefund.refund_amount || 0),
+          refunded_at: new Date(existingRefund.updated_at || existingRefund.created_at).toISOString(),
+          note: existingRefund.note ?? null,
+          promo_code_masked: promo?.code ? maskPromoCode(promo.code) : null,
+          promo_initial_balance: promo?.initial_balance ?? null,
+          promo_remaining_balance: promo?.remaining_balance ?? null,
+          promo_expires_at: promo?.end_date ? new Date(promo.end_date).toISOString() : null,
+          promo_is_active: promo ? Boolean(promo.is_active) : null,
+        };
+
+        if (existingRefund.status === 'PENDING') {
+          result.eligible = false;
+          result.ineligible_reason =
+            'Pengajuan refund menjadi kode promo sedang menunggu persetujuan admin.';
+        }
+      }
+
+      await transaction.commit();
+      return result;
+    }
+    catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  }
+
+  async claimRefundAsPromo(
+    tenantId: string,
+    code: string,
+    dto: ClaimRefundPromoDto,
+  ) {
+    const normalizedCode = (code || '').trim();
+    if (!normalizedCode) {
+      throw new BadRequestException('Kode voucher wajib diisi');
+    }
+    const buyerReason = (dto.reason || '').trim();
+    if (!buyerReason) {
+      throw new BadRequestException('Alasan atau kendala pengajuan refund wajib diisi');
+    }
+
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+
+      // Lock voucher row to prevent duplicate concurrent submissions
+      const lockedVoucher = await this.voucherRepository.findOne({
+        where: { id: { [Op.iLike]: normalizedCode } },
+        lock: transaction.LOCK.UPDATE,
+        transaction,
+      });
+
+      if (!lockedVoucher) {
+        throw new NotFoundException('Kode voucher tidak ditemukan');
+      }
+
+      const existingRefund = await this.refundRecordRepository.findOne({
+        where: { voucher_id: lockedVoucher.id },
+        lock: transaction.LOCK.UPDATE,
+        transaction,
+      });
+
+      if (existingRefund?.status === 'PENDING') {
+        throw new BadRequestException(
+          'Pengajuan refund untuk voucher ini sedang menunggu persetujuan admin.',
+        );
+      }
+
+      if (existingRefund?.status === 'COMPLETED' || lockedVoucher.status === 'REFUNDED') {
+        throw new BadRequestException('Voucher ini sudah pernah direfund sebelumnya.');
+      }
+
+      const isOwner = verifyVoucherOwnership(
+        dto.verification,
+        lockedVoucher.buyer_whatsapp,
+        lockedVoucher.buyer_email,
+        lockedVoucher.buyer_name,
+      );
+      if (!isOwner) {
+        throw new BadRequestException(
+          'Verifikasi tidak cocok. Masukkan 4 digit terakhir nomor WhatsApp atau email pembelian Anda.',
+        );
+      }
+
+      const [variant, txnRecord, txnItem] = await Promise.all([
+        this.productVariantRepository.findByPk(lockedVoucher.product_variant_id, {
+          include: [{ model: Product, as: 'product' }],
+          transaction,
+        }),
+        lockedVoucher.transaction_id
+          ? this.transactionRepository.findByPk(lockedVoucher.transaction_id, {
+              attributes: ['id', 'total_price'],
+              transaction,
+            })
+          : Promise.resolve(null),
+        lockedVoucher.transaction_item_id
+          ? this.transactionItemRepository.findByPk(lockedVoucher.transaction_item_id, {
+              include: [{ model: AccountUser, as: 'user' }],
+              transaction,
+            })
+          : Promise.resolve(null),
+      ]);
+
+      const accountUser = (txnItem as any)?.user as AccountUser | undefined;
+      const calc = calculateRefund({
+        voucherCode: lockedVoucher.id,
+        status: lockedVoucher.status,
+        paymentStatus: lockedVoucher.payment_status,
+        productName: variant?.product?.name || 'Produk',
+        variantName: variant?.name || 'Varian',
+        originalPrice: Number(variant?.price ?? 0),
+        discountAmount: Number(lockedVoucher.discount_amount ?? 0),
+        transactionTotalPrice: txnRecord?.total_price ?? null,
+        variantDurationMs: Number(variant?.duration ?? 0),
+        startedAt: accountUser?.created_at ?? lockedVoucher.used_at ?? null,
+        expiredAt:
+          accountUser?.expired_at
+          ?? (lockedVoucher.status === 'USED' ? lockedVoucher.expired_at : null),
+      });
+
+      if (!calc.eligible || calc.total_refund <= 0) {
+        throw new BadRequestException(
+          calc.ineligible_reason || 'Voucher ini tidak memenuhi syarat untuk pengajuan refund.',
+        );
+      }
+
+      // Create PENDING refund request (or re-open previously REJECTED request)
+      if (existingRefund && existingRefund.status === 'REJECTED') {
+        await existingRefund.update(
+          {
+            method: 'PROMO_CODE',
+            status: 'PENDING',
+            refund_amount: calc.total_refund,
+            promo_code_id: null,
+            note: buyerReason,
+          },
+          { transaction },
+        );
+      }
+      else {
+        await this.refundRecordRepository.create(
+          {
+            voucher_id: lockedVoucher.id,
+            method: 'PROMO_CODE',
+            status: 'PENDING',
+            refund_amount: calc.total_refund,
+            promo_code_id: null,
+            note: buyerReason,
+          },
+          { transaction },
+        );
+      }
+
+      await transaction.commit();
+
+      return {
+        status: 'PENDING',
+        voucher_code: lockedVoucher.id,
+        refund_amount: calc.total_refund,
+        product_name: calc.product_name,
+        variant_name: calc.variant_name,
+        reason: buyerReason,
+        message:
+          'Pengajuan refund ke kode promo berhasil dikirim! Mohon tunggu persetujuan admin.',
+      };
+    }
+    catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  }
+
+  async revealRefundPromo(
+    tenantId: string,
+    code: string,
+    dto: RevealRefundPromoDto,
+  ) {
+    const normalizedCode = (code || '').trim();
+    if (!normalizedCode) {
+      throw new BadRequestException('Kode voucher wajib diisi');
+    }
+
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+
+      const voucher = await this.voucherRepository.findOne({
+        where: { id: { [Op.iLike]: normalizedCode } },
+        transaction,
+      });
+
+      if (!voucher) {
+        throw new NotFoundException('Kode voucher tidak ditemukan');
+      }
+
+      const refundRecord = await this.refundRecordRepository.findOne({
+        where: { voucher_id: voucher.id, status: 'COMPLETED', method: 'PROMO_CODE' },
+        include: [{ model: PromoCode, as: 'promo_code' }],
+        transaction,
+      });
+
+      if (!refundRecord || !refundRecord.promo_code) {
+        throw new NotFoundException('Kode promo refund belum tersedia atau belum disetujui admin');
+      }
+
+      const isOwner = verifyVoucherOwnership(
+        dto.verification,
+        voucher.buyer_whatsapp,
+        voucher.buyer_email,
+        voucher.buyer_name,
+      );
+      if (!isOwner) {
+        throw new BadRequestException(
+          'Verifikasi tidak cocok. Masukkan 4 digit terakhir nomor WhatsApp atau email pembelian Anda.',
+        );
+      }
+
+      const promo = refundRecord.promo_code;
+      await transaction.commit();
+
+      return {
+        promo_code: promo.code,
+        initial_balance: Number(promo.initial_balance ?? promo.value ?? 0),
+        remaining_balance: Number(promo.remaining_balance ?? 0),
+        expires_at: promo.end_date ? new Date(promo.end_date).toISOString() : null,
+        is_active: Boolean(promo.is_active),
+        voucher_code: voucher.id,
       };
     }
     catch (error) {

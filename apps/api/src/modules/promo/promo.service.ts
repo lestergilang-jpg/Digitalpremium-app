@@ -203,8 +203,22 @@ export class PromoService {
         throw new BadRequestException(`Minimal belanja Rp ${Number(promoCode.min_purchase).toLocaleString('id-ID')} untuk menggunakan kode ini`);
       }
 
+      const isBalanceMode = Boolean(promoCode.is_balance_mode);
       let discountAmount = 0;
-      if (promoCode.type === 'FIXED') {
+      let remainingBalance: number | null = null;
+      let initialBalance: number | null = null;
+      let remainingAfterPurchase: number | null = null;
+
+      if (isBalanceMode) {
+        remainingBalance = Number(promoCode.remaining_balance ?? 0);
+        initialBalance = Number(promoCode.initial_balance ?? promoCode.value ?? 0);
+        if (remainingBalance <= 0) {
+          throw new BadRequestException('Saldo kode promo sudah habis');
+        }
+        discountAmount = Math.min(remainingBalance, totalPurchase);
+        remainingAfterPurchase = Math.max(0, remainingBalance - discountAmount);
+      }
+      else if (promoCode.type === 'FIXED') {
         discountAmount = promoCode.value;
       }
       else {
@@ -221,6 +235,10 @@ export class PromoService {
         discount_amount: discountAmount,
         type: promoCode.type,
         value: promoCode.value,
+        is_balance_mode: isBalanceMode,
+        initial_balance: initialBalance,
+        remaining_balance: remainingBalance,
+        remaining_after_purchase: remainingAfterPurchase,
       };
     }
     catch (error) {

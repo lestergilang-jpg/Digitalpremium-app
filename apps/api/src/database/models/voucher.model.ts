@@ -14,7 +14,7 @@ import { PromoCode } from './promo-code.model';
 import { TransactionItem } from './transaction-item.model';
 import { Transaction, TransactionAttributes } from './transaction.model';
 
-export type VoucherStatus = 'PENDING' | 'UNUSED' | 'USED' | 'EXPIRED';
+export type VoucherStatus = 'PENDING' | 'UNUSED' | 'USED' | 'EXPIRED' | 'REFUNDED';
 export type PaymentStatus = 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED';
 
 export interface VoucherAttributes {

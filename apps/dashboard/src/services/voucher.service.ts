@@ -39,5 +39,47 @@ export function VoucherServiceGenerator(apiUrl: string, accessToken: string, ten
     return response.json()
   }
 
-  return { generate, list, getStatistics }
+  const listRefundRequests = async (status: string = 'ALL') => {
+    const response = await generateApiFetch(apiUrl, accessToken, tenantId, '/voucher/refund-requests', { status })
+    if (!response.ok) {
+      const errorData = await parseApiResponse(response)
+      throw new Error(errorData.message || 'Failed to fetch refund requests')
+    }
+    return response.json()
+  }
+
+  const approveRefundRequest = async (id: string, note?: string) => {
+    const response = await generateApiFetch(apiUrl, accessToken, tenantId, `/voucher/refund-requests/${id}/approve`, undefined, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note }),
+    })
+    if (!response.ok) {
+      const errorData = await parseApiResponse(response)
+      throw new Error(errorData.message || 'Gagal menyetujui pengajuan refund')
+    }
+    return response.json()
+  }
+
+  const rejectRefundRequest = async (id: string, note?: string) => {
+    const response = await generateApiFetch(apiUrl, accessToken, tenantId, `/voucher/refund-requests/${id}/reject`, undefined, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note }),
+    })
+    if (!response.ok) {
+      const errorData = await parseApiResponse(response)
+      throw new Error(errorData.message || 'Gagal menolak pengajuan refund')
+    }
+    return response.json()
+  }
+
+  return {
+    generate,
+    list,
+    getStatistics,
+    listRefundRequests,
+    approveRefundRequest,
+    rejectRefundRequest,
+  }
 }

@@ -21,6 +21,8 @@ import {
   Ticket, 
   Trash2,
   User, 
+  XCircle,
+  MessageCircle,
   Zap 
 } from 'lucide-react'
 import { useState, useEffect } from 'react'
@@ -86,6 +88,12 @@ function RouteComponent() {
   })
   const [promoToDelete, setPromoToDelete] = useState<string | null>(null)
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false)
+
+  // Refund Requests Approval State
+  const [refundStatusFilter, setRefundStatusFilter] = useState('ALL')
+  const [rejectTargetId, setRejectTargetId] = useState<string | null>(null)
+  const [rejectReason, setRejectReason] = useState('')
+  const [isRejectDialogOpen, setIsRejectDialogOpen] = useState(false)
 
   // Debounce search
   useEffect(() => {
@@ -155,6 +163,11 @@ function RouteComponent() {
     queryFn: () => promoService.list({ limit: 100 }),
   })
 
+  const { data: refundRequestsData, isLoading: isRefundRequestsLoading } = useQuery({
+    queryKey: ['vouchers', 'refund-requests', refundStatusFilter],
+    queryFn: () => voucherService.listRefundRequests(refundStatusFilter),
+  })
+
   useEffect(() => {
     if (settings?.VOUCHER_COPY_TEMPLATE) {
       setCopyTemplate(settings.VOUCHER_COPY_TEMPLATE)
@@ -206,6 +219,70 @@ function RouteComponent() {
       toast.error(`Gagal menghapus promo: ${error.message}`)
     },
   })
+
+  const approveRefundMutation = useMutation({
+    mutationFn: (id: string) => voucherService.approveRefundRequest(id),
+    onSuccess: (data) => {
+      toast.success(data?.message || 'Pengajuan refund disetujui & kode promo berhasil dibuat!')
+      queryClient.invalidateQueries({ queryKey: ['vouchers'] })
+      queryClient.invalidateQueries({ queryKey: ['promo'] })
+    },
+    onError: (error: any) => {
+      toast.error(`Gagal menyetujui refund: ${error.message}`)
+    },
+  })
+
+  const rejectRefundMutation = useMutation({
+    mutationFn: ({ id, note }: { id: string, note?: string }) =>
+      voucherService.rejectRefundRequest(id, note),
+    onSuccess: () => {
+      toast.success('Pengajuan refund berhasil ditolak')
+      setIsRejectDialogOpen(false)
+      setRejectTargetId(null)
+      setRejectReason('')
+      queryClient.invalidateQueries({ queryKey: ['vouchers', 'refund-requests'] })
+    },
+    onError: (error: any) => {
+      toast.error(`Gagal menolak refund: ${error.message}`)
+    },
+  })
+
+  const handleSendRefundPromoWA = (req: any) => {
+    const wa = req?.voucher?.buyer_whatsapp
+    if (!wa) {
+      toast.error('Nomor WhatsApp buyer tidak ditemukan')
+      return
+    }
+    let phone = String(wa).replace(/\D/g, '')
+    if (phone.startsWith('0')) {
+      phone = '62' + phone.substring(1)
+    }
+    const promoCode = req?.promo_code?.code || '-'
+    const amount = Number(req?.refund_amount || 0).toLocaleString('id-ID')
+    const expDate = req?.promo_code?.end_date
+      ? new Date(req.promo_code.end_date).toLocaleDateString('id-ID', {
+          day: 'numeric',
+          month: 'long',
+          year: 'numeric',
+        })
+      : '30 hari'
+
+    const msg = [
+      `Halo Kak ${req?.voucher?.buyer_name || ''},`,
+      '',
+      `Pengajuan refund untuk voucher *${req.voucher_id}* telah *DISETUJUI*!`,
+      '',
+      `Kode Promo Anda: *${promoCode}*`,
+      `Saldo Refund: *Rp ${amount}*`,
+      `Berlaku s/d: *${expDate}*`,
+      '',
+      'Kode promo bisa langsung dipakai saat checkout produk lain. Jika masih ada sisa saldo, kode dapat digunakan kembali sampai saldo habis.',
+      '',
+      'Terima kasih!',
+    ].join('\n')
+
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, '_blank')
+  }
 
   const handleCopy = (voucher: any, label: string = 'Kode voucher') => {
     if (!voucher) return
@@ -402,6 +479,230 @@ function RouteComponent() {
           </Card>
         ))}
       </div>
+
+      {/* Refund Promo Approval Queue */}
+      <Card className="border bg-card shadow-none">
+        <CardHeader>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
+                <ShieldCheck className="size-5 text-amber-500" />
+                Approval Refund Kode Promo
+                {(refundRequestsData?.pendingCount ?? 0) > 0 && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-xs font-black">
+                    {refundRequestsData.pendingCount} Menunggu
+                  </span>
+                )}
+              </CardTitle>
+              <CardDescription className="text-xs mt-1">
+                Tinjau pengajuan refund buyer dari Kalkulator Refund sebelum kode promo bersaldo diterbitkan.
+              </CardDescription>
+            </div>
+            <Select value={refundStatusFilter} onValueChange={setRefundStatusFilter}>
+              <SelectTrigger className="h-9 w-full sm:w-44 text-xs">
+                <SelectValue placeholder="Filter Status" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL">Semua Pengajuan</SelectItem>
+                <SelectItem value="PENDING">Menunggu Approval</SelectItem>
+                <SelectItem value="COMPLETED">Disetujui</SelectItem>
+                <SelectItem value="REJECTED">Ditolak</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {isRefundRequestsLoading ? (
+            <div className="flex justify-center py-8">
+              <Loader2 className="size-5 animate-spin text-muted-foreground" />
+            </div>
+          ) : refundRequestsData?.items?.length ? (
+            <div className="space-y-3">
+              {refundRequestsData.items.map((req: any) => {
+                const productLabel = req.voucher?.product_variant
+                  ? `${req.voucher.product_variant.product?.name || 'Produk'} - ${req.voucher.product_variant.name}`
+                  : 'Produk'
+                const isPending = req.status === 'PENDING'
+                const isApproved = req.status === 'COMPLETED'
+                const isRejected = req.status === 'REJECTED'
+
+                return (
+                  <div
+                    key={req.id}
+                    className={cn(
+                      'p-4 rounded-xl border flex flex-col lg:flex-row lg:items-center justify-between gap-4',
+                      isPending ? 'border-amber-500/40 bg-amber-500/5' : 'border-border bg-background',
+                    )}
+                  >
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-black text-sm">{req.voucher_id}</span>
+                        <span className="text-xs font-semibold text-muted-foreground">• {productLabel}</span>
+                        <span
+                          className={cn(
+                            'px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider',
+                            isPending && 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+                            isApproved && 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+                            isRejected && 'bg-destructive/15 text-destructive',
+                          )}
+                        >
+                          {isPending ? 'Menunggu Approval' : isApproved ? 'Disetujui' : 'Ditolak'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                        <span className="flex items-center gap-1">
+                          <User className="size-3.5" />
+                          {req.voucher?.buyer_name || '-'}
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <Phone className="size-3.5" />
+                          {req.voucher?.buyer_whatsapp || '-'}
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <Mail className="size-3.5" />
+                          {req.voucher?.buyer_email || '-'}
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <Calendar className="size-3.5" />
+                          {formatDate(req.created_at)}
+                        </span>
+                      </div>
+
+                      {req.note && (
+                        <p className="text-xs bg-muted/60 px-3 py-2 rounded-lg text-foreground">
+                          <span className="font-bold text-muted-foreground">Kendala / Catatan: </span>
+                          {req.note}
+                        </p>
+                      )}
+
+                      {isApproved && req.promo_code && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                          <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 font-mono font-black text-emerald-600 dark:text-emerald-400">
+                            {req.promo_code.code}
+                          </span>
+                          <span className="text-muted-foreground font-medium">
+                            Sisa Saldo: <strong className="text-foreground">Rp {Number(req.promo_code.remaining_balance ?? 0).toLocaleString('id-ID')}</strong>
+                            {' / '}Rp {Number(req.promo_code.initial_balance ?? req.refund_amount).toLocaleString('id-ID')}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end justify-between gap-3 shrink-0">
+                      <div className="text-left lg:text-right">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Nominal Refund</p>
+                        <p className="text-lg font-black text-primary">
+                          Rp {Number(req.refund_amount || 0).toLocaleString('id-ID')}
+                        </p>
+                      </div>
+
+                      {isPending && (
+                        <div className="flex items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs text-destructive hover:text-destructive border-destructive/30"
+                            disabled={rejectRefundMutation.isPending || approveRefundMutation.isPending}
+                            onClick={() => {
+                              setRejectTargetId(req.id)
+                              setRejectReason('')
+                              setIsRejectDialogOpen(true)
+                            }}
+                          >
+                            <XCircle className="size-3.5 mr-1.5" />
+                            Tolak
+                          </Button>
+                          <Button
+                            size="sm"
+                            className="h-8 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+                            disabled={approveRefundMutation.isPending || rejectRefundMutation.isPending}
+                            onClick={() => approveRefundMutation.mutate(req.id)}
+                          >
+                            {approveRefundMutation.isPending ? (
+                              <Loader2 className="size-3.5 animate-spin mr-1.5" />
+                            ) : (
+                              <Check className="size-3.5 mr-1.5" />
+                            )}
+                            Approve & Buat Promo
+                          </Button>
+                        </div>
+                      )}
+
+                      {isApproved && req.promo_code && (
+                        <div className="flex items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs"
+                            onClick={() => handleCopy(req.promo_code.code, 'Kode promo')}
+                          >
+                            <Copy className="size-3.5 mr-1.5" />
+                            Salin Kode
+                          </Button>
+                          <Button
+                            size="sm"
+                            className="h-8 text-xs bg-[#25D366] hover:bg-[#20bd5a] text-white"
+                            onClick={() => handleSendRefundPromoWA(req)}
+                          >
+                            <MessageCircle className="size-3.5 mr-1.5" />
+                            Kirim WA
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <p className="text-center text-xs text-muted-foreground py-6 italic">
+              Belum ada pengajuan refund kode promo.
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Reject Refund Dialog */}
+      <Dialog open={isRejectDialogOpen} onOpenChange={setIsRejectDialogOpen}>
+        <DialogContent className="sm:max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <XCircle className="size-5" />
+              Tolak Pengajuan Refund
+            </DialogTitle>
+            <DialogDescription>
+              Tuliskan alasan penolakan (akan tampil kepada buyer jika mereka mengecek ulang voucher).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <Textarea
+              placeholder="Contoh: Akun masih normal dan tidak ditemukan kendala..."
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              className="text-xs min-h-[90px]"
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setIsRejectDialogOpen(false)}>
+                Batal
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={rejectRefundMutation.isPending}
+                onClick={() => {
+                  if (rejectTargetId) {
+                    rejectRefundMutation.mutate({ id: rejectTargetId, note: rejectReason })
+                  }
+                }}
+              >
+                {rejectRefundMutation.isPending ? <Loader2 className="size-3.5 animate-spin mr-1.5" /> : null}
+                Tolak Pengajuan
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
         <div className="flex flex-col gap-8">
@@ -645,11 +946,13 @@ function RouteComponent() {
                         <div className="flex items-center gap-2">
                           <span className="font-black text-xs uppercase tracking-tight">{promo.code}</span>
                           <span className="text-[8px] px-1.5 py-0.5 bg-secondary rounded-full font-bold uppercase">
-                            {promo.type === 'FIXED' ? 'Rp' : '%'}
+                            {promo.is_balance_mode ? 'Saldo Refund' : (promo.type === 'FIXED' ? 'Rp' : '%')}
                           </span>
                         </div>
                         <p className="text-[10px] text-muted-foreground font-medium">
-                          Potongan {promo.type === 'FIXED' ? `Rp ${promo.value.toLocaleString()}` : `${promo.value}%`} 
+                          {promo.is_balance_mode
+                            ? `Sisa Rp ${Number(promo.remaining_balance ?? 0).toLocaleString('id-ID')} / Rp ${Number(promo.initial_balance ?? promo.value).toLocaleString('id-ID')}`
+                            : `Potongan ${promo.type === 'FIXED' ? `Rp ${promo.value.toLocaleString()}` : `${promo.value}%`}`}
                           {' • '} 
                           {promo.current_usage} / {promo.max_usage === 0 ? '∞' : promo.max_usage} Terpakai
                         </p>
@@ -754,6 +1057,7 @@ function RouteComponent() {
                     <SelectItem value="PENDING">Pending</SelectItem>
                     <SelectItem value="UNUSED">Unused</SelectItem>
                     <SelectItem value="USED">Used</SelectItem>
+                    <SelectItem value="REFUNDED">Refunded</SelectItem>
                     <SelectItem value="EXPIRED">Expired</SelectItem>
                   </SelectContent>
                 </Select>

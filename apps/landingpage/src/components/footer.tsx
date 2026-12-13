@@ -142,6 +142,7 @@ export function Footer({ config: initialConfig }: FooterProps) {
           <div>
             <h4 className="text-foreground font-black uppercase tracking-[0.2em] text-xs mb-8">Bantuan</h4>
             <ul className="space-y-5">
+              <li><Link href="/refundkalkulator" className="text-muted-foreground hover:text-primary transition-colors text-base font-bold">Kalkulator Refund</Link></li>
               <li><Link href="/terms" className="text-muted-foreground hover:text-primary transition-colors text-base font-bold">Syarat & Ketentuan</Link></li>
               <li><Link href="/privacy" className="text-muted-foreground hover:text-primary transition-colors text-base font-bold">Kebijakan Privasi</Link></li>
             </ul>

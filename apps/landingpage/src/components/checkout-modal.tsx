@@ -31,7 +31,14 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
   const [isShaking, setIsShaking] = useState(false)
   const [paymentUrl, setPaymentUrl] = useState<string | null>(initialData?.paymentUrl || null)
   const [promoCode, setPromoCode] = useState(initialData?.promoCode || '')
-  const [promoData, setPromoData] = useState<{ id: string, discount_amount: number } | null>(null)
+  const [promoData, setPromoData] = useState<{
+    id: string
+    discount_amount: number
+    is_balance_mode?: boolean
+    initial_balance?: number | null
+    remaining_balance?: number | null
+    remaining_after_purchase?: number | null
+  } | null>(null)
   const [isPromoLoading, setIsPromoLoading] = useState(false)
   const [promoError, setPromoError] = useState('')
   const [showCloseConfirm, setShowCloseConfirm] = useState(false)
@@ -182,7 +189,13 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
         promo_code: finalPromoCode
       })
 
-      if (data.qris_string) {
+      if (data.is_free_checkout && data.voucher_code) {
+        toast.success('Voucher berhasil diterbitkan menggunakan saldo promo!')
+        if (typeof data.promo_remaining_balance === 'number' && data.promo_remaining_balance > 0) {
+          toast.info(`Sisa saldo kode promo Anda: ${formatCurrency(data.promo_remaining_balance)}`)
+        }
+        window.location.href = `/success?order_id=${encodeURIComponent(data.order_id)}&voucher=${encodeURIComponent(data.voucher_code)}`
+      } else if (data.qris_string) {
         setQrisData({
           isOpen: true,
           qrString: data.qris_string,
@@ -391,6 +404,17 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                               {promoError && (
                                 <p className="text-[10px] text-red-500 font-bold mt-2 ml-1 uppercase tracking-wider">{promoError}</p>
                               )}
+                              {promoData?.is_balance_mode && (
+                                <div className="mt-3 p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-xs space-y-1">
+                                  <p className="font-black text-emerald-600 dark:text-emerald-400">
+                                    Kode Promo Bersaldo Aktif
+                                  </p>
+                                  <p className="text-muted-foreground font-medium">
+                                    Saldo tersedia: <strong className="text-foreground">{formatCurrency(promoData.remaining_balance || 0)}</strong> • Sisa setelah transaksi:{' '}
+                                    <strong className="text-foreground">{formatCurrency(promoData.remaining_after_purchase || 0)}</strong>
+                                  </p>
+                                </div>
+                              )}
                             </div>
 
                             <div className="pt-6 border-t-2 border-border border-dashed space-y-4">
@@ -403,7 +427,7 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                               <div className="flex justify-between items-center py-2">
                                 <span className="text-lg font-medium text-slate-400">Total Bayar</span>
                                 <span className="text-3xl font-bold text-primary tracking-tight">
-                                  {formatCurrency((variant?.price || 0) - (promoData?.discount_amount || 0))}
+                                  {formatCurrency(Math.max(0, (variant?.price || 0) - (promoData?.discount_amount || 0)))}
                                 </span>
                               </div>
                             </div>
@@ -414,7 +438,9 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                             className="w-full mt-6 py-5 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-black rounded-2xl transition-all flex items-center justify-center gap-3 text-base shadow-xl shadow-primary/20 active:scale-95"
                           >
                             <ShieldCheck className="size-5" />
-                            Bayar Sekarang
+                            {Math.max(0, (variant?.price || 0) - (promoData?.discount_amount || 0)) === 0
+                              ? 'Klaim Gratis dengan Saldo Promo'
+                              : 'Bayar Sekarang'}
                           </button>
                         </div>
                       </div>
@@ -436,16 +462,22 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                     </div>
 
                     <div className="max-w-md space-y-4">
-                      <h3 className="text-2xl font-black text-foreground tracking-tight">Pembayaran Aman</h3>
+                      <h3 className="text-2xl font-black text-foreground tracking-tight">
+                        {Math.max(0, (variant?.price || 0) - (promoData?.discount_amount || 0)) === 0
+                          ? 'Klaim Voucher Gratis'
+                          : 'Pembayaran Aman'}
+                      </h3>
                       <p className="text-muted-foreground text-sm font-medium leading-relaxed">
-                        Anda akan dialihkan ke DOKU Gateway untuk menyelesaikan pembayaran secara aman.
+                        {Math.max(0, (variant?.price || 0) - (promoData?.discount_amount || 0)) === 0
+                          ? 'Pesanan ini 100% ditanggung saldo kode promo Anda. Voucher akan langsung diterbitkan tanpa pembayaran DOKU.'
+                          : 'Anda akan dialihkan ke DOKU Gateway untuk menyelesaikan pembayaran secara aman.'}
                       </p>
                     </div>
 
                     <div className="w-full max-w-sm bg-muted/30 border border-border rounded-2xl p-6 space-y-2">
                       <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Total Tagihan</p>
                       <p className="text-3xl font-black text-foreground tracking-tighter">
-                        {formatCurrency((variant?.price || 0) - (promoData?.discount_amount || 0))}
+                        {formatCurrency(Math.max(0, (variant?.price || 0) - (promoData?.discount_amount || 0)))}
                       </p>
                     </div>
 
@@ -455,7 +487,11 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                         disabled={isLoading}
                         className="w-full py-4 bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-sm rounded-xl flex items-center justify-center gap-2 shadow-lg transition-all active:scale-95 disabled:opacity-50"
                       >
-                        {isLoading ? <Loader2 className="size-5 animate-spin" /> : 'Lanjutkan'}
+                        {isLoading ? <Loader2 className="size-5 animate-spin" /> : (
+                          Math.max(0, (variant?.price || 0) - (promoData?.discount_amount || 0)) === 0
+                            ? 'Terbitkan Voucher Sekarang'
+                            : 'Lanjutkan'
+                        )}
                       </button>
                       <button 
                         onClick={() => setStep(1)}

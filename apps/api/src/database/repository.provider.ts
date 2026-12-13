@@ -57,11 +57,15 @@ import {
   CUSTOMER_REPOSITORY,
   CRM_CAMPAIGN_REPOSITORY,
   CRM_TOUCHPOINT_REPOSITORY,
+  REFUND_RECORD_REPOSITORY,
+  PROMO_BALANCE_USAGE_REPOSITORY,
 } from 'src/constants/database.const';
 import { AccountSession } from './models/account-session.model';
 import { Customer } from './models/customer.model';
 import { CrmCampaign } from './models/crm-campaign.model';
 import { CrmTouchpoint } from './models/crm-touchpoint.model';
+import { RefundRecord } from './models/refund-record.model';
+import { PromoBalanceUsage } from './models/promo-balance-usage.model';
 import { AccountCapital } from './models/account-capital.model';
 import { AccountLabel } from './models/account-label.model';
 import { AccountProfile } from './models/account-profile.model';
@@ -161,4 +165,6 @@ export const RepositoryProvider: Provider[] = [
   { provide: CUSTOMER_REPOSITORY, useValue: Customer },
   { provide: CRM_CAMPAIGN_REPOSITORY, useValue: CrmCampaign },
   { provide: CRM_TOUCHPOINT_REPOSITORY, useValue: CrmTouchpoint },
+  { provide: REFUND_RECORD_REPOSITORY, useValue: RefundRecord },
+  { provide: PROMO_BALANCE_USAGE_REPOSITORY, useValue: PromoBalanceUsage },
 ];

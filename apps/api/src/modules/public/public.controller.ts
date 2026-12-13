@@ -18,6 +18,7 @@ import { PublicRoute } from 'src/guards/public-route.decorator';
 import { AccountService } from '../account/account.service';
 import { SocketGateway } from '../socket/socket.gateway';
 import { CreatePaymentDto } from './dto/create-payment.dto';
+import { ClaimRefundPromoDto, RevealRefundPromoDto } from './dto/claim-refund-promo.dto';
 import { RedeemVoucherDto } from './dto/redeem-voucher.dto';
 import { RegisterTenantDto } from './dto/register-tenant.dto';
 import { PublicService } from './public.service';
@@ -226,6 +227,44 @@ export class PublicController {
     const xForwardedHost = headers['x-forwarded-host'];
     const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
     return this.publicService.getVoucher(tenantId, code);
+  }
+
+  @Get('refund-calculator/:code')
+  async calculateRefundByVoucher(
+    @Headers() headers: any,
+    @Param('code') code: string,
+  ) {
+    const host = headers.host || '';
+    const xTenantId = headers['x-tenant-id'];
+    const xForwardedHost = headers['x-forwarded-host'];
+    const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
+    return this.publicService.calculateRefundByVoucher(tenantId, code);
+  }
+
+  @Post('refund-calculator/:code/claim-promo')
+  async claimRefundAsPromo(
+    @Headers() headers: any,
+    @Param('code') code: string,
+    @Body() dto: ClaimRefundPromoDto,
+  ) {
+    const host = headers.host || '';
+    const xTenantId = headers['x-tenant-id'];
+    const xForwardedHost = headers['x-forwarded-host'];
+    const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
+    return this.publicService.claimRefundAsPromo(tenantId, code, dto);
+  }
+
+  @Post('refund-calculator/:code/reveal-promo')
+  async revealRefundPromo(
+    @Headers() headers: any,
+    @Param('code') code: string,
+    @Body() dto: RevealRefundPromoDto,
+  ) {
+    const host = headers.host || '';
+    const xTenantId = headers['x-tenant-id'];
+    const xForwardedHost = headers['x-forwarded-host'];
+    const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
+    return this.publicService.revealRefundPromo(tenantId, code, dto);
   }
 
   @Post('voucher/redeem')

@@ -14,11 +14,22 @@ export interface PromoCodeAttributes {
   end_date: Date | string | null;
   is_active: boolean;
   product_variant_id: string | null;
+  is_balance_mode?: boolean;
+  initial_balance?: number | null;
+  remaining_balance?: number | null;
+  source_voucher_id?: string | null;
 }
 
 export type PromoCodeCreationAttributes = Optional<
   PromoCodeAttributes,
-  'id' | 'current_usage' | 'is_active' | 'product_variant_id'
+  | 'id'
+  | 'current_usage'
+  | 'is_active'
+  | 'product_variant_id'
+  | 'is_balance_mode'
+  | 'initial_balance'
+  | 'remaining_balance'
+  | 'source_voucher_id'
 >;
 
 @Table({
@@ -105,4 +116,37 @@ export class PromoCode extends Model<PromoCodeAttributes, PromoCodeCreationAttri
 
   @BelongsTo(() => ProductVariant)
   declare product_variant: ProductVariant;
+
+  @Column({
+    allowNull: false,
+    type: DataType.BOOLEAN,
+    defaultValue: false,
+  })
+  declare is_balance_mode: boolean;
+
+  @Column({
+    type: DataType.DECIMAL(10, 2),
+    allowNull: true,
+    get() {
+      const val = this.getDataValue('initial_balance');
+      return val === null || val === undefined ? null : Number(val);
+    },
+  })
+  declare initial_balance: number | null;
+
+  @Column({
+    type: DataType.DECIMAL(10, 2),
+    allowNull: true,
+    get() {
+      const val = this.getDataValue('remaining_balance');
+      return val === null || val === undefined ? null : Number(val);
+    },
+  })
+  declare remaining_balance: number | null;
+
+  @Column({
+    type: DataType.STRING,
+    allowNull: true,
+  })
+  declare source_voucher_id: string | null;
 }

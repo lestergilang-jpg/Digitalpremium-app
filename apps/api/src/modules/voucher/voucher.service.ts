@@ -1,8 +1,11 @@
-import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Op, QueryTypes } from 'sequelize';
 import {
+  ACCOUNT_USER_REPOSITORY,
   PRODUCT_VARIANT_REPOSITORY,
+  PROMO_CODE_REPOSITORY,
+  REFUND_RECORD_REPOSITORY,
   TENANT_REPOSITORY,
   TENANT_SETTING_REPOSITORY,
   TRANSACTION_ITEM_REPOSITORY,
@@ -18,12 +21,19 @@ import { Account } from 'src/database/models/account.model';
 import { Email } from 'src/database/models/email.model';
 import { ProductVariant } from 'src/database/models/product-variant.model';
 import { Product } from 'src/database/models/product.model';
+import { PromoCode } from 'src/database/models/promo-code.model';
+import { RefundRecord } from 'src/database/models/refund-record.model';
 import { Tenant } from 'src/database/models/tenant.model';
 import { TransactionItem } from 'src/database/models/transaction-item.model';
 import { Transaction } from 'src/database/models/transaction.model';
 import { Voucher } from 'src/database/models/voucher.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
 import { CrmSyncService } from '../crm/crm-sync.service';
+import {
+  generateRefundPromoCode,
+  MS_PER_DAY,
+  REFUND_PROMO_EXPIRY_DAYS,
+} from '../public/refund-calculator.util';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 
 @Injectable()
@@ -47,6 +57,12 @@ export class VoucherService {
     private readonly tenantSettingRepository: typeof TenantSetting,
     @Inject(SHOP_REPOSITORY)
     private readonly shopRepository: typeof Shop,
+    @Inject(REFUND_RECORD_REPOSITORY)
+    private readonly refundRecordRepository: typeof RefundRecord,
+    @Inject(PROMO_CODE_REPOSITORY)
+    private readonly promoCodeRepository: typeof PromoCode,
+    @Inject(ACCOUNT_USER_REPOSITORY)
+    private readonly accountUserRepository: typeof AccountUser,
     private readonly whatsappService: WhatsappService,
     private readonly crmSyncService: CrmSyncService,
   ) {}
@@ -349,19 +365,76 @@ export class VoucherService {
         try {
           await this.postgresProvider.setSchema(tenant.id, transaction);
 
-          const [updatedCount] = await this.voucherRepository.update(
-            { status: 'EXPIRED' },
-            {
-              where: {
-                status: { [Op.in]: ['UNUSED', 'PENDING'] },
-                expired_at: { [Op.lte]: new Date() },
-              },
-              transaction,
+          const expiringVouchers = await this.voucherRepository.findAll({
+            attributes: ['id'],
+            where: {
+              status: { [Op.in]: ['UNUSED', 'PENDING'] },
+              expired_at: { [Op.lte]: new Date() },
             },
-          );
+            raw: true,
+            transaction,
+          });
 
-          if (updatedCount > 0) {
-            console.log(`[VoucherCron] Expired ${updatedCount} vouchers for tenant ${tenant.id}`);
+          const expiringIds = expiringVouchers.map(v => v.id);
+
+          if (expiringIds.length > 0) {
+            const [updatedCount] = await this.voucherRepository.update(
+              { status: 'EXPIRED' },
+              {
+                where: {
+                  id: { [Op.in]: expiringIds },
+                  status: { [Op.in]: ['UNUSED', 'PENDING'] },
+                },
+                transaction,
+              },
+            );
+
+            // Release reserved promo balances for expired pending orders
+            const reservedUsages: Array<{ id: string; promo_code_id: string; amount_used: string | number }> =
+              await this.postgresProvider.rawQuery(
+                `SELECT id, promo_code_id, amount_used
+                 FROM promo_balance_usage
+                 WHERE voucher_id IN (:voucherIds) AND status = 'RESERVED'
+                 FOR UPDATE`,
+                {
+                  type: QueryTypes.SELECT,
+                  replacements: { voucherIds: expiringIds },
+                  transaction,
+                },
+              ) as any;
+
+            for (const usage of reservedUsages) {
+              const refundAmount = Number(usage.amount_used || 0);
+              if (refundAmount > 0) {
+                await this.postgresProvider.rawQuery(
+                  `UPDATE promo_code
+                   SET remaining_balance = COALESCE(remaining_balance, 0) + :refundAmount,
+                       is_active = CASE WHEN (end_date IS NULL OR end_date > NOW()) THEN true ELSE is_active END,
+                       updated_at = NOW()
+                   WHERE id = :promoCodeId`,
+                  {
+                    replacements: {
+                      refundAmount,
+                      promoCodeId: usage.promo_code_id,
+                    },
+                    transaction,
+                  },
+                );
+              }
+              await this.postgresProvider.rawQuery(
+                `UPDATE promo_balance_usage
+                 SET status = 'RELEASED', updated_at = NOW()
+                 WHERE id = :usageId`,
+                {
+                  replacements: { usageId: usage.id },
+                  transaction,
+                },
+              );
+            }
+
+            if (updatedCount > 0) {
+              console.log(`[VoucherCron] Expired ${updatedCount} vouchers for tenant ${tenant.id}`);
+            }
           }
 
           await transaction.commit();
@@ -375,6 +448,233 @@ export class VoucherService {
     catch (error) {
       await masterTransaction.rollback();
       console.error(`[VoucherCron] Error fetching tenants:`, error.message);
+    }
+  }
+
+  // ─── REFUND REQUEST APPROVAL (ADMIN) ────────────────────────────────────────
+
+  async getRefundRequests(tenantId: string, status?: string) {
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+
+      const where: any = {};
+      if (status && status !== 'ALL') {
+        where.status = status.toUpperCase();
+      }
+
+      const [items, pendingCount] = await Promise.all([
+        this.refundRecordRepository.findAll({
+          where,
+          include: [
+            {
+              model: Voucher,
+              as: 'voucher',
+              include: [
+                {
+                  model: ProductVariant,
+                  as: 'product_variant',
+                  include: [{ model: Product, as: 'product' }],
+                },
+              ],
+            },
+            {
+              model: PromoCode,
+              as: 'promo_code',
+            },
+          ],
+          order: [['created_at', 'DESC']],
+          transaction,
+        }),
+        this.refundRecordRepository.count({
+          where: { status: 'PENDING' },
+          transaction,
+        }),
+      ]);
+
+      await transaction.commit();
+      return {
+        items,
+        total: items.length,
+        pendingCount,
+      };
+    }
+    catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  }
+
+  async approveRefundRequest(tenantId: string, id: string, adminNote?: string) {
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+
+      const refundRecord = await this.refundRecordRepository.findOne({
+        where: { id },
+        lock: transaction.LOCK.UPDATE,
+        transaction,
+      });
+
+      if (!refundRecord) {
+        throw new NotFoundException('Pengajuan refund tidak ditemukan');
+      }
+
+      if (refundRecord.status !== 'PENDING') {
+        throw new BadRequestException(
+          `Pengajuan refund sudah diproses dengan status ${refundRecord.status}`,
+        );
+      }
+
+      const voucher = await this.voucherRepository.findOne({
+        where: { id: refundRecord.voucher_id },
+        lock: transaction.LOCK.UPDATE,
+        transaction,
+      });
+
+      if (!voucher) {
+        throw new NotFoundException('Voucher terkait tidak ditemukan');
+      }
+
+      const refundAmount = Number(refundRecord.refund_amount || 0);
+      if (refundAmount <= 0) {
+        throw new BadRequestException('Nominal refund tidak valid');
+      }
+
+      // Generate unique RFD-XXXXXXXX promo code
+      let promoCodeString = generateRefundPromoCode();
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const collision = await this.promoCodeRepository.findOne({
+          where: { code: promoCodeString },
+          transaction,
+        });
+        if (!collision) break;
+        promoCodeString = generateRefundPromoCode();
+      }
+
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + REFUND_PROMO_EXPIRY_DAYS * MS_PER_DAY);
+
+      const createdPromo = await this.promoCodeRepository.create(
+        {
+          code: promoCodeString,
+          type: 'FIXED',
+          value: refundAmount,
+          max_usage: 0,
+          current_usage: 0,
+          min_purchase: 0,
+          start_date: now,
+          end_date: expiresAt,
+          is_active: true,
+          product_variant_id: null,
+          is_balance_mode: true,
+          initial_balance: refundAmount,
+          remaining_balance: refundAmount,
+          source_voucher_id: voucher.id,
+        },
+        { transaction },
+      );
+
+      const updatedNote = adminNote?.trim()
+        ? `${refundRecord.note ? `${refundRecord.note} | ` : ''}Disetujui admin: ${adminNote.trim()}`
+        : refundRecord.note;
+
+      await refundRecord.update(
+        {
+          status: 'COMPLETED',
+          promo_code_id: createdPromo.id,
+          note: updatedNote,
+        },
+        { transaction },
+      );
+
+      await voucher.update({ status: 'REFUNDED' }, { transaction });
+
+      // Deactivate linked account_user if exists
+      if (voucher.transaction_item_id) {
+        const txnItem = await this.transactionItemRepository.findByPk(
+          voucher.transaction_item_id,
+          { transaction },
+        );
+        if (txnItem?.account_user_id) {
+          await this.accountUserRepository.update(
+            {
+              status: 'expired',
+              expired_at: now,
+            },
+            {
+              where: { id: txnItem.account_user_id },
+              transaction,
+            },
+          );
+        }
+      }
+
+      await transaction.commit();
+
+      return {
+        message: `Pengajuan refund disetujui! Kode promo ${createdPromo.code} berhasil dibuat.`,
+        refund_id: refundRecord.id,
+        voucher_id: voucher.id,
+        promo_code: createdPromo.code,
+        refund_amount: refundAmount,
+        expires_at: expiresAt.toISOString(),
+        buyer_whatsapp: voucher.buyer_whatsapp,
+        buyer_name: voucher.buyer_name,
+      };
+    }
+    catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  }
+
+  async rejectRefundRequest(tenantId: string, id: string, reason?: string) {
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+
+      const refundRecord = await this.refundRecordRepository.findOne({
+        where: { id },
+        lock: transaction.LOCK.UPDATE,
+        transaction,
+      });
+
+      if (!refundRecord) {
+        throw new NotFoundException('Pengajuan refund tidak ditemukan');
+      }
+
+      if (refundRecord.status !== 'PENDING') {
+        throw new BadRequestException(
+          `Pengajuan refund sudah diproses dengan status ${refundRecord.status}`,
+        );
+      }
+
+      const rejectNote = reason?.trim()
+        ? `Ditolak admin: ${reason.trim()}`
+        : 'Ditolak oleh admin.';
+
+      await refundRecord.update(
+        {
+          status: 'REJECTED',
+          note: refundRecord.note
+            ? `${refundRecord.note} | ${rejectNote}`
+            : rejectNote,
+        },
+        { transaction },
+      );
+
+      await transaction.commit();
+
+      return {
+        message: 'Pengajuan refund berhasil ditolak.',
+        refund_id: refundRecord.id,
+        status: 'REJECTED',
+      };
+    }
+    catch (error) {
+      await transaction.rollback();
+      throw error;
     }
   }
 }

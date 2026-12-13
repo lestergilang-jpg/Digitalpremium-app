@@ -1,6 +1,7 @@
-import { Body, Controller, Get, Headers, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { RequirePermissions } from 'src/guards/permissions.decorator';
 import { VcAuthGuard } from 'src/guards/vc-auth.guard';
+import { ProcessRefundRequestDto } from '../public/dto/claim-refund-promo.dto';
 import { VoucherService } from './voucher.service';
 
 @Controller('voucher')
@@ -34,5 +35,34 @@ export class VoucherController {
   @RequirePermissions('voucher.view')
   async statistics(@Headers('x-tenant-id') tenantId: string) {
     return this.voucherService.getStatistics(tenantId);
+  }
+
+  @Get('refund-requests')
+  @RequirePermissions('voucher.view')
+  async listRefundRequests(
+    @Headers('x-tenant-id') tenantId: string,
+    @Query('status') status?: string,
+  ) {
+    return this.voucherService.getRefundRequests(tenantId, status);
+  }
+
+  @Post('refund-requests/:id/approve')
+  @RequirePermissions('voucher.edit')
+  async approveRefundRequest(
+    @Headers('x-tenant-id') tenantId: string,
+    @Param('id') id: string,
+    @Body() dto?: ProcessRefundRequestDto,
+  ) {
+    return this.voucherService.approveRefundRequest(tenantId, id, dto?.note);
+  }
+
+  @Post('refund-requests/:id/reject')
+  @RequirePermissions('voucher.edit')
+  async rejectRefundRequest(
+    @Headers('x-tenant-id') tenantId: string,
+    @Param('id') id: string,
+    @Body() dto?: ProcessRefundRequestDto,
+  ) {
+    return this.voucherService.rejectRefundRequest(tenantId, id, dto?.note);
   }
 }

@@ -54,6 +54,8 @@ import { AccountSession } from './models/account-session.model';
 import { Customer } from './models/customer.model';
 import { CrmCampaign } from './models/crm-campaign.model';
 import { CrmTouchpoint } from './models/crm-touchpoint.model';
+import { RefundRecord } from './models/refund-record.model';
+import { PromoBalanceUsage } from './models/promo-balance-usage.model';
 
 @Injectable()
 export class PostgresProvider {
@@ -140,6 +142,8 @@ export class PostgresProvider {
         Customer,
         CrmCampaign,
         CrmTouchpoint,
+        RefundRecord,
+        PromoBalanceUsage,
       ]);
     }
     else {
