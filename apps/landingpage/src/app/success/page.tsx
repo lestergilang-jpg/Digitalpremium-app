@@ -33,6 +33,7 @@ function SuccessContent() {
   const [bundleItems, setBundleItems] = useState<any[]>([])
   const [isChecking, setIsChecking] = useState(false)
   const [isClaiming, setIsClaiming] = useState(false)
+  const [claimingItemCode, setClaimingItemCode] = useState<string | null>(null)
   const { addNotification, removePendingByOrderId, markVoucherAsClaimed } = useNotification()
 
   // Polling for payment status if only orderId is present
@@ -136,9 +137,10 @@ function SuccessContent() {
     }
   }, [code, orderId])
 
-  const copyCode = () => {
-    if (code) {
-      navigator.clipboard.writeText(code)
+  const copyCode = (targetCode?: string) => {
+    const value = targetCode || code
+    if (value) {
+      navigator.clipboard.writeText(value)
       toast.success('Kode voucher disalin!')
     }
   }
@@ -151,7 +153,7 @@ function SuccessContent() {
       markVoucherAsClaimed(code)
       toast.success(
         bundleOrderData
-          ? 'Paket bundle berhasil diaktivasi! Mengalihkan ke halaman akun...'
+          ? 'Semua voucher bundle berhasil diklaim! Mengalihkan ke halaman akun...'
           : 'Voucher berhasil diklaim! Mengalihkan ke halaman akun...'
       )
       window.location.href = `/redeem?code=${encodeURIComponent(code)}`
@@ -161,8 +163,23 @@ function SuccessContent() {
     }
   }
 
-  const activeStatus = bundleOrderData?.status || voucherData?.status
+  const handleClaimSingle = async (itemVoucherCode: string) => {
+    if (!itemVoucherCode) return
+    setClaimingItemCode(itemVoucherCode)
+    try {
+      await api.post('/public/voucher/redeem', { voucher_code: itemVoucherCode })
+      markVoucherAsClaimed(itemVoucherCode)
+      toast.success(`Voucher ${itemVoucherCode} berhasil diklaim!`)
+      window.location.href = `/redeem?code=${encodeURIComponent(itemVoucherCode)}`
+    } catch (error: any) {
+      toast.error(error.response?.data?.message || `Gagal mengklaim ${itemVoucherCode}`)
+      setClaimingItemCode(null)
+    }
+  }
+
   const activeExpiredAt = bundleOrderData?.expired_at || voucherData?.expired_at
+  const unclaimedBundleItems = bundleItems.filter(item => item?.voucher?.status === 'UNUSED')
+  const hasUnclaimedBundleItems = unclaimedBundleItems.length > 0
 
   return (
     <main className="min-h-screen flex flex-col pt-32 bg-muted/50">
@@ -186,61 +203,142 @@ function SuccessContent() {
           <hr className="border-border mb-8" />
 
           {/* Voucher / Bundle Code Section */}
-          <div className="flex flex-col items-center justify-center mb-6">
-            <p className="text-xs uppercase tracking-widest text-slate-500 font-bold mb-2">
-              {bundleOrderData ? 'Kode Paket Bundle' : 'Kode Voucher'}
-            </p>
-            <div className="flex items-center gap-3 mb-6">
-              <span className="text-2xl md:text-3xl font-black text-primary tracking-tight">
-                {code || (isChecking ? 'MENGECEK...' : 'VC-XXXXXXXX')}
-              </span>
-              <button
-                onClick={copyCode}
-                className="p-2 text-primary hover:bg-primary/10 rounded-xl transition-all duration-300 active:scale-95 flex items-center justify-center"
-                title="Salin Kode"
-              >
-                <Copy className="size-5" />
-              </button>
-            </div>
-
-            {bundleOrderData && bundleItems.length > 0 && (
-              <div className="w-full max-w-md mb-6 p-4 rounded-2xl bg-muted/50 border border-border text-left space-y-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-primary uppercase tracking-wider">
-                  <Layers className="size-4" />
-                  <span>{bundleOrderData.bundle?.name || 'Paket Bundling'}</span>
-                </div>
-                <div className="space-y-1">
-                  {bundleItems.map((item, idx) => (
-                    <div key={item?.voucher?.id || idx} className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <Check className="size-3.5 text-emerald-600 shrink-0" />
-                      <span>
-                        {item?.voucher?.product_variant?.product?.name || 'Produk'} -{' '}
-                        {item?.voucher?.product_variant?.name || 'Varian'}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+          {bundleOrderData && bundleItems.length > 0 ? (
+            <div className="flex flex-col items-center justify-center mb-6 space-y-5">
+              <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-primary/10 border border-primary/20 text-xs font-bold text-primary uppercase tracking-wider">
+                <Layers className="size-3.5" />
+                <span>{bundleOrderData.bundle?.name || 'Paket Bundling'}</span>
+                <span className="opacity-60">•</span>
+                <button
+                  type="button"
+                  onClick={() => copyCode(code || undefined)}
+                  className="font-mono hover:underline cursor-pointer"
+                  title="Salin Kode Bundle"
+                >
+                  {code}
+                </button>
               </div>
-            )}
 
-            {/* Primary: Claim directly from this page */}
-            {code && activeStatus === 'UNUSED' && (
-              <button
-                onClick={handleClaim}
-                disabled={isClaiming}
-                className="px-8 py-3 bg-primary hover:bg-primary/90 text-primary-foreground font-bold rounded-xl transition-all duration-300 shadow-md active:scale-95 flex items-center justify-center gap-2 text-sm"
-              >
-                {isClaiming ? (
-                  <><Loader2 className="size-4 animate-spin" /> Memproses...</>
-                ) : (
-                  <><Zap className="size-4" /> {bundleOrderData ? 'Aktivasi Paket Bundle' : 'Claim Sekarang'}</>
-                )}
-              </button>
-            )}
-          </div>
+              <div className="w-full max-w-lg space-y-3 text-left">
+                {bundleItems.map((item, idx) => {
+                  const v = item?.voucher
+                  const vCode = v?.id || '-'
+                  const isUsed = v?.status === 'USED'
+                  const isUnused = v?.status === 'UNUSED'
+                  const isClaimingThis = claimingItemCode === vCode
+
+                  return (
+                    <div
+                      key={vCode !== '-' ? vCode : idx}
+                      className="p-4 rounded-2xl bg-muted/50 border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-muted-foreground truncate">
+                          {v?.product_variant?.product?.name || 'Produk'} - {v?.product_variant?.name || 'Varian'}
+                        </p>
+                        <div className="flex items-center gap-2 mt-1">
+                          <span className="text-lg font-black text-primary font-mono tracking-tight">
+                            {vCode}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyCode(vCode)}
+                            className="p-1.5 text-primary hover:bg-primary/10 rounded-lg transition-colors cursor-pointer"
+                            title={`Salin ${vCode}`}
+                          >
+                            <Copy className="size-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="shrink-0 flex items-center gap-2">
+                        {isUnused && (
+                          <button
+                            type="button"
+                            onClick={() => handleClaimSingle(vCode)}
+                            disabled={isClaiming || isClaimingThis}
+                            className="px-4 py-2 bg-background hover:bg-primary hover:text-primary-foreground text-primary border border-primary/30 font-bold rounded-xl transition-all text-xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                          >
+                            {isClaimingThis ? (
+                              <><Loader2 className="size-3.5 animate-spin" /> Klaim...</>
+                            ) : (
+                              <><Zap className="size-3.5" /> Claim</>
+                            )}
+                          </button>
+                        )}
+                        {isUsed && (
+                          <Link
+                            href={`/redeem?code=${encodeURIComponent(vCode)}`}
+                            className="px-4 py-2 bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 font-bold rounded-xl text-xs inline-flex items-center gap-1.5 hover:bg-emerald-500/20 transition-colors"
+                          >
+                            <Check className="size-3.5" /> Lihat Akun
+                          </Link>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+
+              {hasUnclaimedBundleItems ? (
+                <button
+                  type="button"
+                  onClick={handleClaim}
+                  disabled={isClaiming || !!claimingItemCode}
+                  className="w-full max-w-lg py-3.5 bg-primary hover:bg-primary/90 text-primary-foreground font-bold rounded-xl transition-all duration-300 shadow-md active:scale-95 flex items-center justify-center gap-2 text-sm disabled:opacity-50 cursor-pointer"
+                >
+                  {isClaiming ? (
+                    <><Loader2 className="size-4 animate-spin" /> Memproses...</>
+                  ) : (
+                    <><Zap className="size-4" /> Claim Semua Voucher ({unclaimedBundleItems.length})</>
+                  )}
+                </button>
+              ) : (
+                <Link
+                  href={`/redeem?code=${encodeURIComponent(code || '')}`}
+                  className="w-full max-w-lg py-3.5 bg-primary hover:bg-primary/90 text-primary-foreground font-bold rounded-xl transition-all duration-300 shadow-md flex items-center justify-center gap-2 text-sm"
+                >
+                  <Check className="size-4" /> Lihat Semua Akun
+                </Link>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center justify-center mb-6">
+              <p className="text-xs uppercase tracking-widest text-slate-500 font-bold mb-2">
+                Kode Voucher
+              </p>
+              <div className="flex items-center gap-3 mb-6">
+                <span className="text-2xl md:text-3xl font-black text-primary tracking-tight">
+                  {code || (isChecking ? 'MENGECEK...' : 'VC-XXXXXXXX')}
+                </span>
+                <button
+                  onClick={() => copyCode()}
+                  className="p-2 text-primary hover:bg-primary/10 rounded-xl transition-all duration-300 active:scale-95 flex items-center justify-center"
+                  title="Salin Kode"
+                >
+                  <Copy className="size-5" />
+                </button>
+              </div>
+
+              {/* Primary: Claim directly from this page */}
+              {code && voucherData?.status === 'UNUSED' && (
+                <button
+                  onClick={handleClaim}
+                  disabled={isClaiming}
+                  className="px-8 py-3 bg-primary hover:bg-primary/90 text-primary-foreground font-bold rounded-xl transition-all duration-300 shadow-md active:scale-95 flex items-center justify-center gap-2 text-sm"
+                >
+                  {isClaiming ? (
+                    <><Loader2 className="size-4 animate-spin" /> Memproses...</>
+                  ) : (
+                    <><Zap className="size-4" /> Claim Sekarang</>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
 
           <p className="text-sm text-slate-500 mb-10 font-medium px-4 text-center">
-            simpan kode {bundleOrderData ? 'bundle' : 'voucher'} ini untuk Akses Akun dan Kode OTP Email
+            simpan kode voucher ini untuk Akses Akun dan Kode OTP Email
           </p>
 
           {activeExpiredAt && (

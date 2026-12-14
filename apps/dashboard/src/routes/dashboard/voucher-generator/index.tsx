@@ -1077,7 +1077,14 @@ function RouteComponent() {
                         className="flex items-center justify-between p-3 border border-border hover:bg-muted/50 rounded-xl transition-all cursor-pointer group min-w-0 gap-3"
                       >
                         <div className="flex flex-col min-w-0 flex-1">
-                          <span className="font-bold text-sm group-hover:text-primary transition-colors truncate">{v.id}</span>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-bold text-sm group-hover:text-primary transition-colors truncate">{v.id}</span>
+                            {v.bundle_order_id && (
+                              <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-primary/10 text-primary shrink-0">
+                                {v.bundle_order_id}
+                              </span>
+                            )}
+                          </div>
                           <span className="text-[10px] text-muted-foreground truncate">
                             {v.product_variant?.product?.name} - {v.product_variant?.name}
                           </span>

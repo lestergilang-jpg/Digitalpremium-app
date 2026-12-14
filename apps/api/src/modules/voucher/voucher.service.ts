@@ -234,6 +234,7 @@ export class VoucherService {
       if (search) {
         where[Op.or] = [
           { id: { [Op.iLike]: `%${search}%` } },
+          { bundle_order_id: { [Op.iLike]: `%${search}%` } },
           { buyer_name: { [Op.iLike]: `%${search}%` } },
           { buyer_whatsapp: { [Op.iLike]: `%${search}%` } },
           { buyer_email: { [Op.iLike]: `%${search}%` } },

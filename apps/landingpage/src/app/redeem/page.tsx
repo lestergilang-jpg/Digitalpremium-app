@@ -267,6 +267,12 @@ function getStatusBadge(status?: string, buyerName?: string) {
       label: `Sudah diklaim oleh ${buyerName || 'Pembeli'}`,
     }
   }
+  if (status === 'PARTIAL') {
+    return {
+      className: 'bg-amber-500/10 text-amber-600 border border-amber-500/20',
+      label: 'Sebagian Diklaim',
+    }
+  }
   if (status === 'PENDING') {
     return {
       className: 'bg-amber-500/10 text-amber-600 border border-amber-500/20',
@@ -335,13 +341,22 @@ export default function RedeemPage() {
     }
   }, [urlCode, tenantId])
 
-  const handleRedeem = async () => {
+  const handleRedeem = async (targetVoucherCode?: string) => {
+    const voucherCodeToRedeem = targetVoucherCode || code
+    if (!voucherCodeToRedeem) return
     setIsLoading(true)
     try {
-      await api.post('/public/voucher/redeem', { voucher_code: code })
-      markVoucherAsClaimed(code)
+      await api.post('/public/voucher/redeem', { voucher_code: voucherCodeToRedeem })
+      markVoucherAsClaimed(voucherCodeToRedeem)
+      if (!targetVoucherCode && result?.is_bundle) {
+        (result.items || []).forEach((item: any) => {
+          if (item?.voucher?.id) markVoucherAsClaimed(item.voucher.id)
+        })
+      }
       toast.success(
-        result?.is_bundle ? 'Paket bundle berhasil diaktivasi!' : 'Voucher berhasil diredeem!',
+        !targetVoucherCode && result?.is_bundle
+          ? 'Semua voucher bundle berhasil diaktivasi!'
+          : 'Voucher berhasil diredeem!',
       )
       await handleSearch(undefined, code)
     } catch (error: any) {
@@ -433,14 +448,20 @@ export default function RedeemPage() {
                     </div>
                   </div>
 
-                  {result.bundle_order.status === 'UNUSED' &&
+                  {(result.bundle_order.status === 'UNUSED' || result.bundle_order.status === 'PARTIAL') &&
                     result.bundle_order.payment_status === 'PAID' && (
                       <button
-                        onClick={handleRedeem}
+                        onClick={() => handleRedeem()}
                         disabled={isLoading}
-                        className="w-full md:w-auto px-12 py-5 bg-gradient-to-br from-primary to-primary/80 text-primary-foreground font-black rounded-2xl hover:scale-105 transition-all flex items-center justify-center gap-3 shadow-xl shadow-primary/20"
+                        className="w-full md:w-auto px-12 py-5 bg-gradient-to-br from-primary to-primary/80 text-primary-foreground font-black rounded-2xl hover:scale-105 transition-all flex items-center justify-center gap-3 shadow-xl shadow-primary/20 cursor-pointer"
                       >
-                        {isLoading ? <Loader2 className="size-5 animate-spin" /> : 'Aktivasi Paket Bundle'}
+                        {isLoading ? (
+                          <Loader2 className="size-5 animate-spin" />
+                        ) : result.bundle_order.status === 'PARTIAL' ? (
+                          'Claim Sisa Voucher'
+                        ) : (
+                          'Claim Semua Voucher'
+                        )}
                       </button>
                     )}
                 </div>
@@ -451,11 +472,14 @@ export default function RedeemPage() {
                       item?.voucher?.product_variant?.product?.name || 'Produk'
                     const itemVariantName =
                       item?.voucher?.product_variant?.name || 'Varian'
-                    const itemCode = item?.voucher?.code
+                    const itemCode = item?.voucher?.id
+                    const itemUnused =
+                      item?.voucher?.status === 'UNUSED' &&
+                      item?.voucher?.payment_status === 'PAID'
 
                     return (
                       <div
-                        key={item?.voucher?.id || idx}
+                        key={itemCode || idx}
                         className="p-6 md:p-8 rounded-[32px] border border-border bg-muted/20 space-y-6"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
@@ -465,11 +489,29 @@ export default function RedeemPage() {
                               {itemVariantName}
                             </p>
                           </div>
-                          {itemCode && (
-                            <span className="px-3 py-1 rounded-full bg-background border border-border text-[11px] font-mono text-muted-foreground">
-                              {itemCode}
-                            </span>
-                          )}
+                          <div className="flex items-center gap-2">
+                            {itemCode && (
+                              <button
+                                type="button"
+                                onClick={() => copyToClipboard(itemCode)}
+                                className="px-3 py-1.5 rounded-full bg-background border border-border text-[11px] font-mono text-muted-foreground hover:text-primary hover:border-primary/40 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                                title={`Salin ${itemCode}`}
+                              >
+                                <span>{itemCode}</span>
+                                <Copy className="size-3" />
+                              </button>
+                            )}
+                            {itemUnused && itemCode && (
+                              <button
+                                type="button"
+                                onClick={() => handleRedeem(itemCode)}
+                                disabled={isLoading}
+                                className="px-4 py-1.5 rounded-full bg-primary text-primary-foreground text-xs font-bold hover:bg-primary/90 transition-colors disabled:opacity-50 cursor-pointer"
+                              >
+                                Claim Item Ini
+                              </button>
+                            )}
+                          </div>
                         </div>
 
                         <RedeemItemDetails
@@ -527,7 +569,7 @@ export default function RedeemPage() {
 
                   {result?.voucher?.status === 'UNUSED' && result?.voucher?.payment_status === 'PAID' && (
                     <button
-                      onClick={handleRedeem}
+                      onClick={() => handleRedeem()}
                       disabled={isLoading}
                       className="w-full md:w-auto px-12 py-5 bg-gradient-to-br from-primary to-primary/80 text-primary-foreground font-black rounded-2xl hover:scale-105 transition-all flex items-center justify-center gap-3 shadow-xl shadow-primary/20"
                     >
