@@ -2,7 +2,7 @@
 
 import { useSearchParams } from 'next/navigation'
 import { motion } from 'framer-motion'
-import { Copy, Home, MessageSquare, ArrowRight, Loader2, Zap, BadgeCheck } from 'lucide-react'
+import { Copy, Home, MessageSquare, Loader2, Zap, BadgeCheck, Layers, Check } from 'lucide-react'
 import Link from 'next/link'
 import { toast } from 'sonner'
 import { Suspense, useState, useEffect } from 'react'
@@ -29,6 +29,8 @@ function SuccessContent() {
   const [code, setCode] = useState<string | null>(searchParams.get('voucher') || searchParams.get('code'))
   const orderId = searchParams.get('order_id')
   const [voucherData, setVoucherData] = useState<any>(null)
+  const [bundleOrderData, setBundleOrderData] = useState<any>(null)
+  const [bundleItems, setBundleItems] = useState<any[]>([])
   const [isChecking, setIsChecking] = useState(false)
   const [isClaiming, setIsClaiming] = useState(false)
   const { addNotification, removePendingByOrderId, markVoucherAsClaimed } = useNotification()
@@ -72,22 +74,51 @@ function SuccessContent() {
     }
   }, [orderId, code])
 
-  // Fetch voucher details once code is available
+  // Fetch voucher / bundle details once code is available
   useEffect(() => {
     if (code) {
       api.get(`/public/voucher/${code}`)
         .then(res => {
-          const voucher = res.data.voucher
-          setVoucherData(voucher)
-          
-          // 1. Bersihkan dulu notifikasi pending yang berkaitan
-          const targetOrderId = orderId || voucher.payment_id;
-          if (targetOrderId) {
-            removePendingByOrderId(targetOrderId);
+          if (res.data?.is_bundle && res.data?.bundle_order) {
+            const bundleOrder = res.data.bundle_order
+            const items = res.data.items || []
+            setBundleOrderData(bundleOrder)
+            setBundleItems(items)
+            setVoucherData(null)
+
+            const targetOrderId = orderId || bundleOrder.id
+            if (targetOrderId) {
+              removePendingByOrderId(targetOrderId)
+            }
+
+            const bundleName = bundleOrder.bundle?.name || 'Paket Bundling'
+            addNotification({
+              type: 'success',
+              title: 'Pembayaran Bundle Berhasil!',
+              message: `Kode bundle ${bundleName} siap diklaim.`,
+              data: {
+                orderId: targetOrderId || undefined,
+                productName: bundleName,
+                voucherCode: code,
+                price: bundleOrder.bundle?.bundle_price || 0,
+              },
+            })
+            return
           }
 
-          const productName = voucher.product_variant ? `${voucher.product_variant.product?.name || 'Produk'} - ${voucher.product_variant.name}` : 'Produk';
-          
+          const voucher = res.data.voucher
+          setVoucherData(voucher)
+          setBundleOrderData(null)
+          setBundleItems([])
+
+          // 1. Bersihkan dulu notifikasi pending yang berkaitan
+          const targetOrderId = orderId || voucher.payment_id
+          if (targetOrderId) {
+            removePendingByOrderId(targetOrderId)
+          }
+
+          const productName = voucher.product_variant ? `${voucher.product_variant.product?.name || 'Produk'} - ${voucher.product_variant.name}` : 'Produk'
+
           // 2. Tambahkan notifikasi sukses
           addNotification({
             type: 'success',
@@ -97,9 +128,9 @@ function SuccessContent() {
               orderId: targetOrderId || undefined,
               productName: productName,
               voucherCode: code,
-              price: voucher.price
-            }
-          });
+              price: voucher.price,
+            },
+          })
         })
         .catch(err => console.error('Gagal mengambil data voucher:', err))
     }
@@ -118,20 +149,20 @@ function SuccessContent() {
     try {
       await api.post('/public/voucher/redeem', { voucher_code: code })
       markVoucherAsClaimed(code)
-      toast.success('Voucher berhasil diklaim! Mengalihkan ke halaman akun...')
-      // Refresh voucher data to get access_token, then redirect
-      const res = await api.get(`/public/voucher/${code}`)
-      const accessToken = res.data?.voucher?.access_token
-      if (accessToken) {
-        window.location.href = `/redeem?code=${code}`
-      } else {
-        window.location.href = `/redeem?code=${code}`
-      }
+      toast.success(
+        bundleOrderData
+          ? 'Paket bundle berhasil diaktivasi! Mengalihkan ke halaman akun...'
+          : 'Voucher berhasil diklaim! Mengalihkan ke halaman akun...'
+      )
+      window.location.href = `/redeem?code=${encodeURIComponent(code)}`
     } catch (error: any) {
       toast.error(error.response?.data?.message || 'Gagal mengklaim voucher. Coba gunakan halaman Redeem.')
       setIsClaiming(false)
     }
   }
+
+  const activeStatus = bundleOrderData?.status || voucherData?.status
+  const activeExpiredAt = bundleOrderData?.expired_at || voucherData?.expired_at
 
   return (
     <main className="min-h-screen flex flex-col pt-32 bg-muted/50">
@@ -154,24 +185,46 @@ function SuccessContent() {
 
           <hr className="border-border mb-8" />
 
-          {/* Voucher Code Section */}
+          {/* Voucher / Bundle Code Section */}
           <div className="flex flex-col items-center justify-center mb-6">
-            <p className="text-xs uppercase tracking-widest text-slate-500 font-bold mb-2">Kode Voucher</p>
+            <p className="text-xs uppercase tracking-widest text-slate-500 font-bold mb-2">
+              {bundleOrderData ? 'Kode Paket Bundle' : 'Kode Voucher'}
+            </p>
             <div className="flex items-center gap-3 mb-6">
               <span className="text-2xl md:text-3xl font-black text-primary tracking-tight">
                 {code || (isChecking ? 'MENGECEK...' : 'VC-XXXXXXXX')}
               </span>
-              <button 
+              <button
                 onClick={copyCode}
                 className="p-2 text-primary hover:bg-primary/10 rounded-xl transition-all duration-300 active:scale-95 flex items-center justify-center"
-                title="Salin Voucher"
+                title="Salin Kode"
               >
                 <Copy className="size-5" />
               </button>
             </div>
-            
+
+            {bundleOrderData && bundleItems.length > 0 && (
+              <div className="w-full max-w-md mb-6 p-4 rounded-2xl bg-muted/50 border border-border text-left space-y-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-primary uppercase tracking-wider">
+                  <Layers className="size-4" />
+                  <span>{bundleOrderData.bundle?.name || 'Paket Bundling'}</span>
+                </div>
+                <div className="space-y-1">
+                  {bundleItems.map((item, idx) => (
+                    <div key={item?.voucher?.id || idx} className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <Check className="size-3.5 text-emerald-600 shrink-0" />
+                      <span>
+                        {item?.voucher?.product_variant?.product?.name || 'Produk'} -{' '}
+                        {item?.voucher?.product_variant?.name || 'Varian'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Primary: Claim directly from this page */}
-            {code && voucherData?.status === 'UNUSED' && (
+            {code && activeStatus === 'UNUSED' && (
               <button
                 onClick={handleClaim}
                 disabled={isClaiming}
@@ -180,23 +233,23 @@ function SuccessContent() {
                 {isClaiming ? (
                   <><Loader2 className="size-4 animate-spin" /> Memproses...</>
                 ) : (
-                  <><Zap className="size-4" /> Claim Sekarang</>
+                  <><Zap className="size-4" /> {bundleOrderData ? 'Aktivasi Paket Bundle' : 'Claim Sekarang'}</>
                 )}
               </button>
             )}
           </div>
 
           <p className="text-sm text-slate-500 mb-10 font-medium px-4 text-center">
-            simpan kode voucher ini untuk Akses Akun dan Kode OTP Email
+            simpan kode {bundleOrderData ? 'bundle' : 'voucher'} ini untuk Akses Akun dan Kode OTP Email
           </p>
 
-          {voucherData?.expired_at && (
+          {activeExpiredAt && (
             <div className="mb-6 p-4 bg-orange-50 border border-orange-200 rounded-xl flex items-start gap-3 text-left">
               <AlertCircle className="size-5 text-orange-500 shrink-0 mt-0.5" />
               <div>
                 <p className="text-xs font-bold text-orange-600 uppercase tracking-widest mb-1">Peringatan Penting</p>
                 <p className="text-xs text-orange-800 font-medium leading-relaxed">
-                  Segera klaim voucher Anda sebelum <span className="font-bold">{new Date(voucherData.expired_at).toLocaleString('id-ID', { dateStyle: 'long', timeStyle: 'short' })}</span> agar tidak hangus.
+                  Segera klaim kode Anda sebelum <span className="font-bold">{new Date(activeExpiredAt).toLocaleString('id-ID', { dateStyle: 'long', timeStyle: 'short' })}</span> agar tidak hangus.
                 </p>
               </div>
             </div>

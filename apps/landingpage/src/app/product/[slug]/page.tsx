@@ -2,13 +2,15 @@
 
 import { useState, use } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Zap, ArrowRight, Loader2, Sparkles, ShieldCheck, MessageSquare } from 'lucide-react'
+import { ArrowLeft, Zap, ArrowRight, Loader2, Sparkles, ShieldCheck, MessageSquare, Layers, Check } from 'lucide-react'
 import { useProducts, Product, ProductVariant } from '@/hooks/use-products'
+import { PublicBundle, useBundles } from '@/hooks/use-bundles'
 import { useTenant } from '@/hooks/use-tenant'
 import { formatCurrency, formatDuration } from '@/lib/format'
 import { Navbar } from '@/components/navbar'
 import { Footer } from '@/components/footer'
 import { CheckoutModal } from '@/components/checkout-modal'
+import { BundleCheckoutModal } from '@/components/bundle-checkout-modal'
 import { api } from '@/lib/api'
 import { toast } from 'sonner'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -30,10 +32,18 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
   const variantId = searchParams.get('variant')
 
   const product = products?.find(p => p.slug === slug)
+  const { data: relatedBundles } = useBundles(tenantId, product?.id || null)
+  const [mounted, setMounted] = useState(false)
   const [selectedVariant, setSelectedVariant] = useState<ProductVariant | null>(null)
   const [isProcessing, setIsProcessing] = useState(false)
   const [isCheckoutModalOpen, setIsCheckoutModalOpen] = useState(false)
+  const [selectedBundle, setSelectedBundle] = useState<PublicBundle | null>(null)
+  const [isBundleModalOpen, setIsBundleModalOpen] = useState(false)
   const [isVariantShaking, setIsVariantShaking] = useState(false)
+
+  useEffect(() => {
+    setMounted(true)
+  }, [])
 
   // Auto-select variant from query param
   useEffect(() => {
@@ -173,6 +183,80 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
               </div>
             </motion.div>
 
+            {mounted && relatedBundles && relatedBundles.length > 0 && (
+              <div className="space-y-4">
+                <div className="flex items-center gap-2">
+                  <Layers className="size-4 text-primary" />
+                  <h3 className="text-foreground font-black uppercase tracking-widest text-xs">
+                    Lebih Hemat Pakai Bundling!
+                  </h3>
+                </div>
+                <div className="space-y-4">
+                  {relatedBundles.map(bundle => {
+                    const outOfStock = bundle.stock <= 0
+                    return (
+                      <div
+                        key={bundle.id}
+                        className="p-6 rounded-2xl border-2 border-primary/25 bg-primary/5 space-y-4"
+                      >
+                        <div className="flex items-start justify-between gap-4">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2 mb-1">
+                              <span className="font-black text-lg text-foreground">{bundle.name}</span>
+                              {bundle.savings_amount > 0 && (
+                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/15 text-emerald-600 border border-emerald-500/20">
+                                  Hemat {formatCurrency(bundle.savings_amount)}
+                                </span>
+                              )}
+                            </div>
+                            {bundle.description && (
+                              <p className="text-xs text-muted-foreground">{bundle.description}</p>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0">
+                            {bundle.normal_price > bundle.bundle_price && (
+                              <span className="text-[11px] text-slate-400 line-through block">
+                                {formatCurrency(bundle.normal_price)}
+                              </span>
+                            )}
+                            <span className="font-black text-xl text-primary">
+                              {formatCurrency(bundle.bundle_price)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          {bundle.items.map(item => (
+                            <span
+                              key={item.id}
+                              className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl bg-background border border-border text-foreground font-medium"
+                            >
+                              <Check className="size-3 text-emerald-600" />
+                              {item.quantity > 1 ? `${item.quantity}x ` : ''}
+                              {item.product_name} ({item.variant_name})
+                            </span>
+                          ))}
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={outOfStock}
+                          onClick={() => {
+                            setSelectedBundle(bundle)
+                            setIsBundleModalOpen(true)
+                          }}
+                          className="w-full py-3.5 bg-primary text-primary-foreground rounded-xl text-xs font-black uppercase tracking-widest hover:bg-primary/90 transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                        >
+                          {outOfStock ? 'Stok Bundle Habis' : 'Beli Paket Bundle'}
+                          {!outOfStock && <ArrowRight className="size-4" />}
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
             </div>
 
           {/* Right Side: CTA Button and Visual */}
@@ -271,6 +355,13 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
         onClose={() => setIsCheckoutModalOpen(false)}
         product={product}
         variant={selectedVariant}
+      />
+
+      <BundleCheckoutModal
+        key={`${selectedBundle?.id}-${isBundleModalOpen}`}
+        isOpen={isBundleModalOpen}
+        onClose={() => setIsBundleModalOpen(false)}
+        bundle={selectedBundle}
       />
 
       <Footer />

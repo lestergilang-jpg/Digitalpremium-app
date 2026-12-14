@@ -9,6 +9,7 @@ import {
   PrimaryKey,
   Table,
 } from 'sequelize-typescript';
+import { BundleOrder } from './bundle-order.model';
 import { ProductVariant, ProductVariantAttributes } from './product-variant.model';
 import { PromoCode } from './promo-code.model';
 import { TransactionItem } from './transaction-item.model';
@@ -31,6 +32,8 @@ export interface VoucherAttributes {
   payment_status: PaymentStatus;
   promo_code_id?: string | null;
   discount_amount?: number | null;
+  bundle_order_id?: string | null;
+  allocated_price?: number | null;
   product_variant?: ProductVariantAttributes;
   transaction?: TransactionAttributes;
   used_at?: Date | null;
@@ -54,6 +57,8 @@ interface VoucherCreationAttributes
     | 'payment_id'
     | 'product_variant'
     | 'transaction'
+    | 'bundle_order_id'
+    | 'allocated_price'
     | 'used_at'
     | 'created_at'
     | 'updated_at'
@@ -140,4 +145,14 @@ export class Voucher extends Model<VoucherAttributes, VoucherCreationAttributes>
     },
   })
   declare discount_amount?: number | null;
+
+  @ForeignKey(() => BundleOrder)
+  @Column(DataType.STRING(64))
+  declare bundle_order_id?: string | null;
+
+  @BelongsTo(() => BundleOrder, 'bundle_order_id')
+  declare bundle_order?: BundleOrder;
+
+  @Column(DataType.INTEGER)
+  declare allocated_price?: number | null;
 }

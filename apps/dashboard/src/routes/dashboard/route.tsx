@@ -11,6 +11,7 @@ import {
   ChevronDown,
   House,
   Inbox,
+  Layers,
   LogOut,
   Mail,
   MessageSquareHeart,
@@ -58,6 +59,7 @@ const navGroups = [
     items: [
       { title: 'Produk', url: '/dashboard/product', icon: Package, permission: 'product.view' },
       { title: 'Kategori Produk', url: '/dashboard/product-category', icon: Tags, permission: 'product.view' },
+      { title: 'Paket Bundling', url: '/dashboard/product-bundle', icon: Layers, permission: 'product.view' },
       {
         title: 'Produk di Platform',
         url: '/dashboard/platform-product',

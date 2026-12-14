@@ -61,6 +61,9 @@ import {
   PROMO_BALANCE_USAGE_REPOSITORY,
   PRODUCT_CATEGORY_REPOSITORY,
   PRODUCT_CATEGORY_MAP_REPOSITORY,
+  PRODUCT_BUNDLE_REPOSITORY,
+  PRODUCT_BUNDLE_ITEM_REPOSITORY,
+  BUNDLE_ORDER_REPOSITORY,
 } from 'src/constants/database.const';
 import { AccountSession } from './models/account-session.model';
 import { Customer } from './models/customer.model';
@@ -70,6 +73,9 @@ import { RefundRecord } from './models/refund-record.model';
 import { PromoBalanceUsage } from './models/promo-balance-usage.model';
 import { ProductCategory } from './models/product-category.model';
 import { ProductCategoryMap } from './models/product-category-map.model';
+import { ProductBundle } from './models/product-bundle.model';
+import { ProductBundleItem } from './models/product-bundle-item.model';
+import { BundleOrder } from './models/bundle-order.model';
 import { AccountCapital } from './models/account-capital.model';
 import { AccountLabel } from './models/account-label.model';
 import { AccountProfile } from './models/account-profile.model';
@@ -173,4 +179,7 @@ export const RepositoryProvider: Provider[] = [
   { provide: PROMO_BALANCE_USAGE_REPOSITORY, useValue: PromoBalanceUsage },
   { provide: PRODUCT_CATEGORY_REPOSITORY, useValue: ProductCategory },
   { provide: PRODUCT_CATEGORY_MAP_REPOSITORY, useValue: ProductCategoryMap },
+  { provide: PRODUCT_BUNDLE_REPOSITORY, useValue: ProductBundle },
+  { provide: PRODUCT_BUNDLE_ITEM_REPOSITORY, useValue: ProductBundleItem },
+  { provide: BUNDLE_ORDER_REPOSITORY, useValue: BundleOrder },
 ];

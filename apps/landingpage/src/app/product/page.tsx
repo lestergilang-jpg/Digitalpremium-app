@@ -1,12 +1,14 @@
 'use client'
 
 import { motion } from 'framer-motion'
-import { Package, Zap, ArrowRight, Search, ShieldCheck, Loader2 } from 'lucide-react'
+import { Package, Zap, ArrowRight, Search, ShieldCheck, Loader2, Layers, Check } from 'lucide-react'
 import { useProducts, useProductCategories } from '@/hooks/use-products'
+import { PublicBundle, useBundles } from '@/hooks/use-bundles'
 import { useTenant } from '@/hooks/use-tenant'
 import { formatCurrency } from '@/lib/format'
 import { Navbar } from '@/components/navbar'
 import { Footer } from '@/components/footer'
+import { BundleCheckoutModal } from '@/components/bundle-checkout-modal'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { Suspense, useState, useMemo, useEffect } from 'react'
@@ -18,9 +20,12 @@ function ProductCatalogContent() {
 
   const { data: products, isLoading } = useProducts(tenantId)
   const { data: categories } = useProductCategories(tenantId)
+  const { data: bundles, isLoading: bundlesLoading } = useBundles(tenantId)
   const [mounted, setMounted] = useState(false)
   const [search, setSearch] = useState('')
   const [selectedCategory, setSelectedCategory] = useState<string>(initialCategory)
+  const [selectedBundle, setSelectedBundle] = useState<PublicBundle | null>(null)
+  const [isBundleModalOpen, setIsBundleModalOpen] = useState(false)
 
   useEffect(() => {
     setMounted(true)
@@ -37,6 +42,7 @@ function ProductCatalogContent() {
   useEffect(() => {
     if (
       selectedCategory !== 'ALL' &&
+      selectedCategory !== 'BUNDLES' &&
       categories &&
       categories.length > 0 &&
       !categories.some(c => c.slug === selectedCategory)
@@ -55,26 +61,43 @@ function ProductCatalogContent() {
   }, [products])
 
   const searchTerms = search.toLowerCase().split(' ').filter(Boolean)
-  const filteredProducts = products?.filter(p => {
-    const matchesCategory =
-      selectedCategory === 'ALL' ||
-      (p.categories || []).some(c => c.slug === selectedCategory)
+  const filteredProducts = selectedCategory === 'BUNDLES'
+    ? []
+    : (products?.filter(p => {
+        const matchesCategory =
+          selectedCategory === 'ALL' ||
+          (p.categories || []).some(c => c.slug === selectedCategory)
 
-    const matchesSearch =
-      searchTerms.length === 0 ||
-      searchTerms.every(term =>
-        p.name.toLowerCase().includes(term) ||
-        (p.categories || []).some(c => c.name.toLowerCase().includes(term)) ||
-        p.variants?.some(v => v.name.toLowerCase().includes(term))
-      )
+        const matchesSearch =
+          searchTerms.length === 0 ||
+          searchTerms.every(term =>
+            p.name.toLowerCase().includes(term) ||
+            (p.categories || []).some(c => c.name.toLowerCase().includes(term)) ||
+            p.variants?.some(v => v.name.toLowerCase().includes(term))
+          )
 
-    return matchesCategory && matchesSearch
-  }) || []
+        return matchesCategory && matchesSearch
+      }) || [])
 
-  const showLoading = !mounted || isLoading
+  const showLoading = !mounted || (isLoading && bundlesLoading)
   const visibleCategories = mounted
     ? (categories || []).filter(c => (c.product_count ?? 1) > 0)
     : []
+  const visibleBundles = useMemo(() => {
+    if (!mounted || !bundles) return []
+    if (selectedCategory !== 'ALL' && selectedCategory !== 'BUNDLES') return []
+    return bundles.filter(b => {
+      if (searchTerms.length === 0) return true
+      return searchTerms.every(term =>
+        b.name.toLowerCase().includes(term) ||
+        (b.description || '').toLowerCase().includes(term) ||
+        b.items.some(item =>
+          item.product_name.toLowerCase().includes(term) ||
+          item.variant_name.toLowerCase().includes(term)
+        )
+      )
+    })
+  }, [mounted, bundles, selectedCategory, searchTerms])
 
   return (
     <main className="min-h-screen flex flex-col pt-40 pb-0 bg-muted/50">
@@ -125,8 +148,8 @@ function ProductCatalogContent() {
           </div>
         </div>
 
-        {/* Category Filter Pills (Only shown if at least 1 non-empty category exists) */}
-        {visibleCategories.length > 0 && (
+        {/* Category Filter Pills (Only shown if at least 1 non-empty category or bundle exists) */}
+        {(visibleCategories.length > 0 || (mounted && (bundles?.length || 0) > 0)) && (
           <div className="flex flex-wrap items-center justify-center gap-2.5 mb-12 relative z-10">
             <button
               type="button"
@@ -139,6 +162,20 @@ function ProductCatalogContent() {
             >
               Semua Layanan
             </button>
+            {mounted && (bundles?.length || 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedCategory('BUNDLES')}
+                className={`px-5 py-2.5 rounded-full text-xs sm:text-sm border transition-all duration-200 cursor-pointer inline-flex items-center gap-1.5 ${
+                  selectedCategory === 'BUNDLES'
+                    ? 'bg-primary/10 text-primary border-primary font-bold shadow-sm'
+                    : 'bg-background text-muted-foreground border-border hover:border-primary/40 hover:text-foreground font-medium'
+                }`}
+              >
+                <Layers className="size-3.5" />
+                Paket Bundling
+              </button>
+            )}
             {visibleCategories.map(cat => {
               const isActive = selectedCategory === cat.slug
               return (
@@ -170,8 +207,126 @@ function ProductCatalogContent() {
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-10">
-            {filteredProducts.map((product, idx) => {
+          <div className="space-y-16">
+            {visibleBundles.length > 0 && (
+              <section className="space-y-6">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-2.5">
+                    <div className="bg-primary/10 p-2 rounded-xl border border-primary/20">
+                      <Layers className="size-4 text-primary" />
+                    </div>
+                    <div>
+                      <h2 className="text-xl md:text-2xl font-black text-foreground tracking-tight">
+                        Paket Bundling Hemat
+                      </h2>
+                      <p className="text-xs text-muted-foreground">
+                        Gabungan layanan populer dengan harga jauh lebih murah
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-10">
+                  {visibleBundles.map((bundle, idx) => {
+                    const outOfStock = bundle.stock <= 0
+                    return (
+                      <motion.div
+                        key={bundle.id}
+                        initial={{ opacity: 0, y: 20 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ delay: idx * 0.05 }}
+                        className="bg-background rounded-[40px] p-8 md:p-10 border-2 border-primary/20 shadow-sm hover:shadow-2xl hover:shadow-primary/10 transition-all duration-500 hover:-translate-y-4 flex flex-col group relative overflow-hidden h-full"
+                      >
+                        <div className="flex items-center justify-between mb-6 relative z-10 gap-2">
+                          <div className="bg-primary/10 p-4 rounded-[24px] border border-primary/20">
+                            <Layers className="size-6 text-primary" />
+                          </div>
+                          {bundle.savings_amount > 0 ? (
+                            <div className="bg-emerald-500/10 px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-widest text-emerald-600 border border-emerald-500/20">
+                              {bundle.badge_text || `Hemat ${formatCurrency(bundle.savings_amount)}`}
+                            </div>
+                          ) : bundle.badge_text ? (
+                            <div className="bg-primary/10 px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-widest text-primary border border-primary/20">
+                              {bundle.badge_text}
+                            </div>
+                          ) : null}
+                        </div>
+
+                        <div className="mb-6 relative z-10">
+                          <h3 className="text-2xl md:text-3xl font-black text-foreground group-hover:text-primary transition-colors tracking-tight">
+                            {bundle.name}
+                          </h3>
+                          {bundle.description && (
+                            <p className="text-xs text-muted-foreground mt-2 line-clamp-2">
+                              {bundle.description}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="space-y-2.5 flex-grow mb-6 relative z-10">
+                          {bundle.items.map(item => (
+                            <div
+                              key={item.id}
+                              className="px-4 py-3 rounded-2xl bg-muted/50 border border-border flex items-center justify-between gap-2 text-xs"
+                            >
+                              <span className="flex items-center gap-2 font-medium text-foreground min-w-0 truncate">
+                                <Check className="size-3.5 text-emerald-600 shrink-0" />
+                                <span className="truncate">
+                                  {item.quantity > 1 ? `${item.quantity}x ` : ''}
+                                  {item.product_name} ({item.variant_name})
+                                </span>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="p-4 rounded-2xl bg-primary/5 border border-primary/15 mb-6 flex items-center justify-between">
+                          <div>
+                            <span className="text-[10px] text-muted-foreground uppercase tracking-widest block">
+                              Harga Bundle
+                            </span>
+                            {bundle.normal_price > bundle.bundle_price && (
+                              <span className="text-xs text-slate-400 line-through">
+                                {formatCurrency(bundle.normal_price)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-right">
+                            <span className="text-xl font-black text-primary block">
+                              {formatCurrency(bundle.bundle_price)}
+                            </span>
+                            {bundle.savings_percent > 0 && (
+                              <span className="text-[10px] font-bold text-emerald-600">
+                                Diskon {bundle.savings_percent}%
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="pt-6 border-t border-border relative z-10 mt-auto">
+                          <button
+                            type="button"
+                            disabled={outOfStock}
+                            onClick={() => {
+                              setSelectedBundle(bundle)
+                              setIsBundleModalOpen(true)
+                            }}
+                            className="w-full py-5 bg-primary text-primary-foreground rounded-2xl text-[11px] font-black uppercase tracking-[0.2em] hover:bg-gradient-to-br hover:from-primary hover:to-primary/80 transition-all flex items-center justify-center gap-3 shadow-lg disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            {outOfStock ? 'Stok Bundle Habis' : 'Beli Bundle'}
+                            {!outOfStock && <ArrowRight className="size-4" />}
+                          </button>
+                        </div>
+                      </motion.div>
+                    )
+                  })}
+                </div>
+              </section>
+            )}
+
+            {filteredProducts.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-10">
+                {filteredProducts.map((product, idx) => {
               const variants = product.variants || []
               const cheapestVariant = variants.length > 0
                 ? variants.reduce((min, v) => (v.price < min.price ? v : min), variants[0])
@@ -258,10 +413,12 @@ function ProductCatalogContent() {
                 </motion.div>
               )
             })}
+              </div>
+            )}
           </div>
         )}
 
-        {!showLoading && filteredProducts.length === 0 && (
+        {!showLoading && filteredProducts.length === 0 && visibleBundles.length === 0 && (
           <div className="text-center py-32 bg-muted/50 rounded-[40px] border border-dashed border-border">
             <Package className="size-16 text-slate-200 mx-auto mb-6" />
             <p className="text-slate-400 font-black uppercase tracking-widest text-sm">
@@ -270,6 +427,13 @@ function ProductCatalogContent() {
           </div>
         )}
       </div>
+
+      <BundleCheckoutModal
+        key={`${selectedBundle?.id}-${isBundleModalOpen}`}
+        isOpen={isBundleModalOpen}
+        onClose={() => setIsBundleModalOpen(false)}
+        bundle={selectedBundle}
+      />
 
       <Footer />
     </main>

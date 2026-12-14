@@ -32,6 +32,9 @@ import {
   PROMO_CODE_REPOSITORY,
   REFUND_RECORD_REPOSITORY,
   PROMO_BALANCE_USAGE_REPOSITORY,
+  PRODUCT_BUNDLE_REPOSITORY,
+  PRODUCT_BUNDLE_ITEM_REPOSITORY,
+  BUNDLE_ORDER_REPOSITORY,
 } from 'src/constants/database.const';
 import { AccountProfile } from 'src/database/models/account-profile.model';
 import { AccountUser } from 'src/database/models/account-user.model';
@@ -55,6 +58,9 @@ import { AccountSession } from 'src/database/models/account-session.model';
 import { PromoCode } from 'src/database/models/promo-code.model';
 import { RefundRecord } from 'src/database/models/refund-record.model';
 import { PromoBalanceUsage } from 'src/database/models/promo-balance-usage.model';
+import { ProductBundle } from 'src/database/models/product-bundle.model';
+import { ProductBundleItem } from 'src/database/models/product-bundle-item.model';
+import { BundleOrder } from 'src/database/models/bundle-order.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
 import { AccountService } from '../account/account.service';
 import { CrmSyncService } from '../crm/crm-sync.service';
@@ -64,6 +70,12 @@ import { TaskQueueService } from '../task-queue/task-queue.service';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { SocketGateway } from '../socket/socket.gateway';
 import { CreatePaymentDto } from './dto/create-payment.dto';
+import { CreateBundlePaymentDto } from './dto/create-bundle-payment.dto';
+import {
+  allocateBundleVoucherPrices,
+  calculateBundlePricing,
+  computeBundleStock,
+} from '../product-bundle/bundle-pricing.util';
 import { ClaimRefundPromoDto, RevealRefundPromoDto } from './dto/claim-refund-promo.dto';
 import { RegisterTenantDto } from './dto/register-tenant.dto';
 import { RedeemVoucherDto } from './dto/redeem-voucher.dto';
@@ -127,6 +139,12 @@ export class PublicService {
     private readonly refundRecordRepository: typeof RefundRecord,
     @Inject(PROMO_BALANCE_USAGE_REPOSITORY)
     private readonly promoBalanceUsageRepository: typeof PromoBalanceUsage,
+    @Inject(PRODUCT_BUNDLE_REPOSITORY)
+    private readonly productBundleRepository: typeof ProductBundle,
+    @Inject(PRODUCT_BUNDLE_ITEM_REPOSITORY)
+    private readonly productBundleItemRepository: typeof ProductBundleItem,
+    @Inject(BUNDLE_ORDER_REPOSITORY)
+    private readonly bundleOrderRepository: typeof BundleOrder,
   ) {}
 
   async getSettings(tenantId: string) {
@@ -437,6 +455,532 @@ export class PublicService {
 
       await transaction.commit();
       return rows;
+    }
+    catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  }
+
+  // ─── PRODUCT BUNDLES ────────────────────────────────────────────────────────
+
+  private generateRandomCode(prefix: string, length = 8): string {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = crypto.randomBytes(length);
+    let suffix = '';
+    for (let i = 0; i < length; i++) {
+      suffix += chars[bytes[i] % chars.length];
+    }
+    return `${prefix}-${suffix}`;
+  }
+
+  private generateBundleCode(): string {
+    return this.generateRandomCode('BND', 8);
+  }
+
+  async getBundles(
+    tenantId: string,
+    filter: { productId?: string; slug?: string } = {},
+  ) {
+    if (!tenantId) return [];
+
+    const [schemaResult] = await this.postgresProvider.rawQuery(
+      `SELECT schema_name FROM information_schema.schemata WHERE schema_name = :tenantId`,
+      { replacements: { tenantId } },
+    );
+    if (!schemaResult || (schemaResult as any[]).length === 0) {
+      return [];
+    }
+
+    const stockList = await this.getStockStatus(tenantId);
+    const stockMap = new Map<string, number>();
+    for (const s of stockList) {
+      stockMap.set(String(s.product_variant_id), Number(s.stock || 0));
+    }
+
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+
+      const now = new Date();
+      const where: any = {
+        is_active: true,
+        [Op.and]: [
+          { [Op.or]: [{ start_date: null }, { start_date: { [Op.lte]: now } }] },
+          { [Op.or]: [{ end_date: null }, { end_date: { [Op.gte]: now } }] },
+        ],
+      };
+      if (filter.slug) {
+        where.slug = filter.slug;
+      }
+
+      const bundles = await this.productBundleRepository.findAll({
+        where,
+        include: [
+          {
+            model: ProductBundleItem,
+            as: 'items',
+            include: [
+              {
+                model: ProductVariant,
+                as: 'product_variant',
+                include: [{ model: Product, as: 'product' }],
+              },
+            ],
+          },
+        ],
+        order: [
+          ['sort_order', 'ASC'],
+          ['name', 'ASC'],
+        ],
+        transaction,
+      });
+
+      const formatted = bundles
+        .map((bundle) => {
+          const plain = bundle.toJSON() as any;
+          const rawItems: any[] = Array.isArray(plain.items) ? plain.items : [];
+          const sortedItems = [...rawItems].sort(
+            (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0),
+          );
+          const items = sortedItems.map((item) => {
+            const variant = item.product_variant;
+            const vId = String(item.product_variant_id);
+            return {
+              id: item.id,
+              product_variant_id: vId,
+              quantity: Number(item.quantity || 1),
+              unit_price: Number(variant?.price || 0),
+              variant_name: variant?.name || 'Varian',
+              duration: Number(variant?.duration || 0),
+              product_id: variant?.product?.id ? String(variant.product.id) : null,
+              product_name: variant?.product?.name || 'Produk',
+              product_slug: variant?.product?.slug || '',
+              stock: stockMap.get(vId) ?? 0,
+            };
+          });
+
+          const pricing = calculateBundlePricing(
+            items.map(i => ({
+              product_variant_id: i.product_variant_id,
+              unit_price: i.unit_price,
+              quantity: i.quantity,
+            })),
+            Number(plain.bundle_price || 0),
+          );
+
+          const stock = computeBundleStock(
+            items.map(i => ({
+              product_variant_id: i.product_variant_id,
+              unit_price: i.unit_price,
+              quantity: i.quantity,
+              available_stock: i.stock,
+            })),
+          );
+
+          return {
+            id: String(plain.id),
+            name: plain.name,
+            slug: plain.slug,
+            description: plain.description,
+            is_active: plain.is_active,
+            allow_promo: Boolean(plain.allow_promo),
+            badge_text: plain.badge_text,
+            sort_order: Number(plain.sort_order || 0),
+            ...pricing,
+            stock,
+            items,
+          };
+        })
+        .filter((b) => {
+          if (!filter.productId) return true;
+          return b.items.some(
+            item => String(item.product_id) === String(filter.productId),
+          );
+        });
+
+      await transaction.commit();
+      return formatted;
+    }
+    catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  }
+
+  async createBundlePayment(tenantId: string, dto: CreateBundlePaymentDto) {
+    const stockStatus = await this.getStockStatus(tenantId);
+    const stockMap = new Map<string, number>();
+    for (const s of stockStatus) {
+      stockMap.set(String(s.product_variant_id), Number(s.stock || 0));
+    }
+
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+
+      const bundle = await this.productBundleRepository.findByPk(dto.bundle_id, {
+        include: [
+          {
+            model: ProductBundleItem,
+            as: 'items',
+            include: [
+              {
+                model: ProductVariant,
+                as: 'product_variant',
+                include: [{ model: Product, as: 'product' }],
+              },
+            ],
+          },
+        ],
+        transaction,
+      });
+
+      if (!bundle || !bundle.is_active) {
+        throw new NotFoundException('Paket bundle tidak ditemukan atau tidak aktif');
+      }
+
+      const now = new Date();
+      if (bundle.start_date && now < new Date(bundle.start_date)) {
+        throw new BadRequestException('Paket bundle belum dimulai');
+      }
+      if (bundle.end_date && now > new Date(bundle.end_date)) {
+        throw new BadRequestException('Paket bundle sudah berakhir');
+      }
+
+      const sortedItems = [...(bundle.items || [])].sort(
+        (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0),
+      );
+      if (sortedItems.length === 0) {
+        throw new BadRequestException('Paket bundle belum memiliki item produk');
+      }
+
+      // 1. Validate stock for every variant in bundle
+      const requiredByVariant = new Map<string, { qty: number; label: string }>();
+      for (const item of sortedItems) {
+        const vId = String(item.product_variant_id);
+        const qty = Math.max(1, Number(item.quantity || 1));
+        const variant = item.product_variant;
+        const label = variant
+          ? `${(variant as any).product?.name ?? 'Produk'} - ${variant.name}`
+          : `Varian #${vId}`;
+        const prev = requiredByVariant.get(vId);
+        if (prev) {
+          prev.qty += qty;
+        }
+        else {
+          requiredByVariant.set(vId, { qty, label });
+        }
+      }
+
+      for (const [vId, req] of requiredByVariant.entries()) {
+        const available = stockMap.get(vId) ?? 0;
+        if (available < req.qty) {
+          throw new ServiceUnavailableException(
+            `Stok untuk ${req.label} di paket bundle ini tidak mencukupi (tersedia ${available}). Silakan hubungi admin.`,
+          );
+        }
+      }
+
+      // 2. Price & Promo validation
+      const orderId = `INV-${tenantId.toUpperCase()}-${Date.now()}`;
+      let grossAmount = Math.max(0, Number(bundle.bundle_price || 0));
+      let discountAmount = 0;
+      let promoCodeId: string | null = null;
+      let isBalancePromo = false;
+      let promoRemainingBalance: number | null = null;
+
+      if (dto.promo_code) {
+        const promoResult = await this.promoService.validate(
+          tenantId,
+          dto.promo_code,
+          grossAmount,
+        );
+        promoCodeId = promoResult.id;
+        isBalancePromo = Boolean(promoResult.is_balance_mode);
+
+        if (!bundle.allow_promo && !isBalancePromo) {
+          throw new BadRequestException(
+            'Paket bundling tidak dapat digabung dengan kode promo diskon. Kode promo saldo refund tetap dapat digunakan.',
+          );
+        }
+
+        if (isBalancePromo) {
+          const lockedPromo = await this.promoCodeRepository.findOne({
+            where: { id: promoCodeId },
+            lock: transaction.LOCK.UPDATE,
+            transaction,
+          });
+          if (!lockedPromo || !lockedPromo.is_active) {
+            throw new BadRequestException('Kode promo tidak aktif atau sudah habis');
+          }
+          if (lockedPromo.end_date && new Date() > new Date(lockedPromo.end_date)) {
+            throw new BadRequestException('Promo sudah berakhir');
+          }
+          const availableBalance = Number(lockedPromo.remaining_balance ?? 0);
+          if (availableBalance <= 0) {
+            throw new BadRequestException('Saldo kode promo sudah habis');
+          }
+
+          discountAmount = Math.min(availableBalance, grossAmount);
+          grossAmount = Math.max(0, grossAmount - discountAmount);
+          promoRemainingBalance = Math.max(0, availableBalance - discountAmount);
+
+          await lockedPromo.update(
+            {
+              remaining_balance: promoRemainingBalance,
+              is_active: promoRemainingBalance > 0,
+            },
+            { transaction },
+          );
+        }
+        else {
+          discountAmount = promoResult.discount_amount;
+          grossAmount = Math.max(0, grossAmount - discountAmount);
+        }
+      }
+
+      // Expand items by quantity -> 1 child voucher per unit
+      const expandedVariants: ProductVariant[] = [];
+      let maxExpiryHours = 24;
+      for (const item of sortedItems) {
+        const variant = item.product_variant;
+        if (!variant) continue;
+        if (variant.voucher_expiry_hours && variant.voucher_expiry_hours > maxExpiryHours) {
+          maxExpiryHours = variant.voucher_expiry_hours;
+        }
+        const qty = Math.max(1, Number(item.quantity || 1));
+        for (let q = 0; q < qty; q++) {
+          expandedVariants.push(variant);
+        }
+      }
+
+      const allocatedPrices = allocateBundleVoucherPrices(
+        expandedVariants.map(v => Number(v.price || 0)),
+        grossAmount,
+      );
+
+      let bundleCode = this.generateBundleCode();
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const collision = await this.bundleOrderRepository.findByPk(bundleCode, { transaction });
+        if (!collision) break;
+        bundleCode = this.generateBundleCode();
+      }
+
+      const isFreeCheckout = grossAmount === 0;
+      let paymentUrl: string | null = null;
+
+      if (!isFreeCheckout) {
+        const tenantBaseUrl = await this.getTenantBaseUrl(tenantId);
+        const callbackUrl = `${tenantBaseUrl}/success?order_id=${orderId}`;
+        const dokuPayload = {
+          order: {
+            invoice_number: orderId,
+            amount: grossAmount,
+            currency: 'IDR',
+            callback_url: callbackUrl,
+            auto_redirect: true,
+          },
+          customer: {
+            name: dto.buyer_name,
+            email: dto.buyer_email,
+          },
+        };
+        const dokuResponse = await this.requestDokuCheckout(dokuPayload);
+        paymentUrl = dokuResponse.payment_url;
+      }
+
+      const txn = await this.transactionRepository.create(
+        {
+          id: orderId,
+          customer: dto.buyer_name,
+          platform: 'landing',
+          total_price: grossAmount,
+          mdr_fee: 0,
+          platform_fee: 0,
+          net_profit: grossAmount,
+        },
+        { transaction },
+      );
+
+      const bundleExpiry = isFreeCheckout
+        ? new Date(Date.now() + maxExpiryHours * 60 * 60 * 1000)
+        : new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+      const bundleOrder = await this.bundleOrderRepository.create(
+        {
+          id: bundleCode,
+          bundle_id: bundle.id,
+          transaction_id: txn.id,
+          payment_id: orderId,
+          buyer_name: dto.buyer_name,
+          buyer_email: dto.buyer_email,
+          buyer_whatsapp: dto.buyer_whatsapp,
+          status: isFreeCheckout ? 'UNUSED' : 'PENDING',
+          payment_status: isFreeCheckout ? 'PAID' : 'PENDING',
+          promo_code_id: promoCodeId,
+          discount_amount: discountAmount,
+          expired_at: bundleExpiry,
+        },
+        { transaction },
+      );
+
+      const usedVoucherCodes = new Set<string>();
+      for (let i = 0; i < expandedVariants.length; i++) {
+        const v = expandedVariants[i];
+        const itemLabel = `${(v as any).product?.name ?? 'Produk'} - ${v.name} (Bundle: ${bundle.name})`;
+        const txnItem = await this.transactionItemRepository.create(
+          {
+            name: itemLabel,
+            transaction_id: txn.id,
+          },
+          { transaction },
+        );
+
+        let childVoucherCode = this.generateRandomCode('VC', 8);
+        while (usedVoucherCodes.has(childVoucherCode)) {
+          childVoucherCode = this.generateRandomCode('VC', 8);
+        }
+        usedVoucherCodes.add(childVoucherCode);
+
+        await this.voucherRepository.create(
+          {
+            id: childVoucherCode,
+            buyer_name: dto.buyer_name,
+            buyer_email: dto.buyer_email,
+            buyer_whatsapp: dto.buyer_whatsapp,
+            product_variant_id: v.id,
+            payment_id: orderId,
+            transaction_id: txn.id,
+            transaction_item_id: txnItem.id,
+            payment_status: isFreeCheckout ? 'PAID' : 'PENDING',
+            status: isFreeCheckout ? 'UNUSED' : 'PENDING',
+            expired_at: bundleExpiry,
+            promo_code_id: i === 0 ? promoCodeId : null,
+            discount_amount: i === 0 ? discountAmount : 0,
+            bundle_order_id: bundleOrder.id,
+            allocated_price: allocatedPrices[i] ?? 0,
+          },
+          { transaction },
+        );
+      }
+
+      if (promoCodeId) {
+        if (isFreeCheckout) {
+          await this.postgresProvider.rawQuery(
+            `UPDATE promo_code SET current_usage = current_usage + 1, updated_at = NOW() WHERE id = :id`,
+            {
+              replacements: { id: promoCodeId },
+              transaction,
+            },
+          );
+        }
+        if (isBalancePromo && discountAmount > 0) {
+          await this.promoBalanceUsageRepository.create(
+            {
+              promo_code_id: promoCodeId,
+              voucher_id: bundleOrder.id,
+              transaction_id: txn.id,
+              amount_used: discountAmount,
+              status: isFreeCheckout ? 'USED' : 'RESERVED',
+            },
+            { transaction },
+          );
+        }
+      }
+
+      let siteName = 'Volve Capital';
+      try {
+        const setting = await this.tenantSettingRepository.findOne({
+          where: { key: 'SITE_NAME' } as any,
+          transaction,
+        });
+        if (setting) siteName = setting.value;
+      }
+      catch {
+        // ignore
+      }
+
+      await transaction.commit();
+
+      if (isFreeCheckout) {
+        if (dto.buyer_whatsapp) {
+          this.crmSyncService
+            .handleOrderEvent(tenantId, {
+              buyerWhatsapp: dto.buyer_whatsapp,
+              transactionId: txn.id,
+              totalPrice: 0,
+              isPaid: true,
+            })
+            .catch(() => {});
+
+          this.whatsappService
+            .sendVoucherCode({
+              buyerPhone: dto.buyer_whatsapp,
+              buyerName: dto.buyer_name,
+              voucherCode: bundleOrder.id,
+              productName: `Paket Bundle: ${bundle.name}`,
+              expiredAt: bundleExpiry,
+              tenantId,
+            })
+            .catch(err =>
+              this.logger.error(`[WA] Gagal kirim bundle gratis ${bundleOrder.id}:`, err),
+            );
+        }
+
+        this.sendPaymentConfirmationEmail(
+          tenantId,
+          dto.buyer_email,
+          dto.buyer_name,
+          bundleOrder.id,
+          `Paket Bundle: ${bundle.name}`,
+          bundleExpiry,
+          siteName,
+        ).catch((err) => {
+          this.logger.error(`[CreateBundlePayment] Failed to send email: ${err.message}`);
+        });
+
+        return {
+          order_id: orderId,
+          voucher_code: bundleOrder.id,
+          is_bundle: true,
+          is_free_checkout: true,
+          payment_url: null,
+          qris_string: '',
+          amount: 0,
+          promo_remaining_balance: promoRemainingBalance,
+        };
+      }
+
+      this.sendInvoiceEmail(
+        dto.buyer_email,
+        dto.buyer_name,
+        paymentUrl!,
+        `Paket Bundle: ${bundle.name}`,
+        grossAmount,
+      ).catch((err) => {
+        this.logger.error(`[CreateBundlePayment] Failed to send invoice email: ${err.message}`);
+      });
+
+      if (dto.buyer_whatsapp) {
+        this.crmSyncService
+          .handleOrderEvent(tenantId, {
+            buyerWhatsapp: dto.buyer_whatsapp,
+            transactionId: txn.id,
+            totalPrice: grossAmount,
+            isPaid: false,
+          })
+          .catch(() => {});
+      }
+
+      return {
+        order_id: orderId,
+        is_bundle: true,
+        is_free_checkout: false,
+        payment_url: paymentUrl,
+        qris_string: '',
+        amount: grossAmount,
+      };
     }
     catch (error) {
       await transaction.rollback();
@@ -928,6 +1472,12 @@ export class PublicService {
     const clientId = this.configService.get<string>('doku.clientId');
     const secretKey = this.configService.get<string>('doku.secretKey') || '';
     const isProd = this.configService.get<boolean>('doku.isProduction');
+
+    if (!clientId || !secretKey) {
+      throw new ServiceUnavailableException(
+        'Konfigurasi pembayaran DOKU belum lengkap (DOKU_CLIENT_ID / DOKU_SECRET_KEY belum diisi di .env)',
+      );
+    }
     
     const baseUrl = isProd ? 'api.doku.com' : 'api-sandbox.doku.com';
     const targetPath = '/checkout/v1/payment';
@@ -1059,6 +1609,144 @@ export class PublicService {
     const dbTransaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, dbTransaction);
+
+      // Check if this payment belongs to a bundle order first
+      const bundleOrder = await this.bundleOrderRepository.findOne({
+        where: { payment_id: orderId },
+        include: [{ model: ProductBundle, as: 'bundle' }],
+        transaction: dbTransaction,
+      });
+
+      if (bundleOrder) {
+        const isPaid = transactionStatus === 'SUCCESS';
+        const isExpiredOrFailed = transactionStatus === 'FAILED' || transactionStatus === 'EXPIRED';
+        let shouldSendBundleNotif = false;
+
+        if (isPaid && bundleOrder.payment_status !== 'PAID') {
+          shouldSendBundleNotif = true;
+          await bundleOrder.update(
+            { payment_status: 'PAID', status: 'UNUSED' },
+            { transaction: dbTransaction },
+          );
+          await this.voucherRepository.update(
+            { payment_status: 'PAID', status: 'UNUSED' },
+            { where: { bundle_order_id: bundleOrder.id }, transaction: dbTransaction },
+          );
+
+          if (bundleOrder.promo_code_id) {
+            await this.postgresProvider.rawQuery(
+              `UPDATE promo_code SET current_usage = current_usage + 1 WHERE id = :id`,
+              {
+                replacements: { id: bundleOrder.promo_code_id },
+                transaction: dbTransaction,
+              },
+            );
+            await this.promoBalanceUsageRepository.update(
+              { status: 'USED' },
+              {
+                where: {
+                  voucher_id: bundleOrder.id,
+                  status: 'RESERVED',
+                },
+                transaction: dbTransaction,
+              },
+            );
+          }
+        }
+        else if (isExpiredOrFailed) {
+          await bundleOrder.update(
+            { payment_status: 'FAILED', status: 'EXPIRED' },
+            { transaction: dbTransaction },
+          );
+          await this.voucherRepository.update(
+            { payment_status: 'FAILED', status: 'EXPIRED' },
+            { where: { bundle_order_id: bundleOrder.id }, transaction: dbTransaction },
+          );
+
+          const reservedUsages = await this.promoBalanceUsageRepository.findAll({
+            where: {
+              voucher_id: bundleOrder.id,
+              status: 'RESERVED',
+            },
+            lock: dbTransaction.LOCK.UPDATE,
+            transaction: dbTransaction,
+          });
+          for (const usage of reservedUsages) {
+            const refundBack = Number(usage.amount_used || 0);
+            if (refundBack > 0) {
+              await this.postgresProvider.rawQuery(
+                `UPDATE promo_code
+                 SET remaining_balance = COALESCE(remaining_balance, 0) + :refundBack,
+                     is_active = CASE WHEN (end_date IS NULL OR end_date > NOW()) THEN true ELSE is_active END,
+                     updated_at = NOW()
+                 WHERE id = :promoCodeId`,
+                {
+                  replacements: { refundBack, promoCodeId: usage.promo_code_id },
+                  transaction: dbTransaction,
+                },
+              );
+            }
+            await usage.update({ status: 'RELEASED' }, { transaction: dbTransaction });
+          }
+        }
+
+        let siteName = 'Volve Capital';
+        if (shouldSendBundleNotif) {
+          try {
+            const setting = await this.tenantSettingRepository.findOne({
+              where: { key: 'SITE_NAME' } as any,
+              transaction: dbTransaction,
+            });
+            if (setting) siteName = setting.value;
+          }
+          catch {
+            // ignore
+          }
+        }
+
+        await dbTransaction.commit();
+
+        if (shouldSendBundleNotif) {
+          const bundleProductName = `Paket Bundle: ${bundleOrder.bundle?.name || 'Bundling'}`;
+          if (bundleOrder.buyer_whatsapp) {
+            this.crmSyncService
+              .handleOrderEvent(tenantId, {
+                buyerWhatsapp: bundleOrder.buyer_whatsapp,
+                transactionId: bundleOrder.transaction_id || orderId,
+                totalPrice: Number(transaction?.amount ?? order?.amount ?? 0),
+                isPaid: true,
+              })
+              .catch(() => {});
+
+            this.whatsappService
+              .sendVoucherCode({
+                buyerPhone: bundleOrder.buyer_whatsapp,
+                buyerName: bundleOrder.buyer_name,
+                voucherCode: bundleOrder.id,
+                productName: bundleProductName,
+                expiredAt: bundleOrder.expired_at,
+                tenantId,
+              })
+              .catch(err =>
+                this.logger.error(`[WA] Gagal kirim bundle ${bundleOrder.id}:`, err),
+              );
+          }
+
+          this.sendPaymentConfirmationEmail(
+            tenantId,
+            bundleOrder.buyer_email,
+            bundleOrder.buyer_name,
+            bundleOrder.id,
+            bundleProductName,
+            bundleOrder.expired_at,
+            siteName,
+          ).catch((err) => {
+            this.logger.error(`[PaymentNotify] Failed to send bundle email: ${err.message}`);
+          });
+        }
+
+        return { ok: true };
+      }
 
       const voucher = await this.voucherRepository.findOne({
         where: { payment_id: orderId },
@@ -1283,6 +1971,21 @@ export class PublicService {
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
 
+      const bundleOrder = await this.bundleOrderRepository.findOne({
+        where: { payment_id: orderId },
+        transaction,
+      });
+
+      if (bundleOrder) {
+        await transaction.commit();
+        return {
+          order_id: orderId,
+          payment_status: bundleOrder.payment_status,
+          voucher_code: bundleOrder.payment_status === 'PAID' ? bundleOrder.id : null,
+          is_bundle: true,
+        };
+      }
+
       const voucher = await this.voucherRepository.findOne({
         where: { payment_id: orderId },
         transaction,
@@ -1307,12 +2010,97 @@ export class PublicService {
 
   // ─── GET VOUCHER BY CODE ─────────────────────────────────────────────────────
 
+  private formatVoucherAccountData(voucher: Voucher) {
+    const user = (voucher.transaction_item as any)?.user;
+    const isExpired = Boolean(user && user.expired_at && new Date() > new Date(user.expired_at));
+
+    const accountData = (user && !isExpired) ? {
+      email: user.account?.email?.email,
+      password: user.account?.account_password,
+      profile_name: user.profile?.name,
+      expired_at: user.expired_at,
+      metadata: (() => {
+        try {
+          return user.profile?.metadata ? JSON.parse(user.profile.metadata) : {};
+        } catch {
+          return {};
+        }
+      })(),
+    } : null;
+
+    return { account: accountData, is_expired: isExpired };
+  }
+
   async getVoucher(tenantId: string, code: string) {
+    const normalizedCode = (code || '').trim();
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
+
+      // 1. Check if code refers to a bundle order (BND-...)
+      const bundleOrder = await this.bundleOrderRepository.findOne({
+        where: { id: { [Op.iLike]: normalizedCode } },
+        include: [{ model: ProductBundle, as: 'bundle' }],
+        transaction,
+      });
+
+      if (bundleOrder) {
+        const childVouchers = await this.voucherRepository.findAll({
+          where: { bundle_order_id: bundleOrder.id },
+          include: [
+            {
+              model: ProductVariant,
+              as: 'product_variant',
+              include: [
+                { model: Product, as: 'product' },
+                { model: Tutorial, as: 'tutorial' },
+              ],
+            },
+            {
+              model: TransactionItem,
+              as: 'transaction_item',
+              include: [
+                {
+                  model: AccountUser,
+                  as: 'user',
+                  include: [
+                    {
+                      model: Account,
+                      as: 'account',
+                      include: [{ model: Email, as: 'email' }],
+                    },
+                    {
+                      model: AccountProfile,
+                      as: 'profile',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          order: [['created_at', 'ASC'], ['id', 'ASC']],
+          transaction,
+        });
+
+        const items = childVouchers.map((cv) => {
+          const { account, is_expired } = this.formatVoucherAccountData(cv);
+          return {
+            voucher: cv,
+            account,
+            is_expired,
+          };
+        });
+
+        await transaction.commit();
+        return {
+          is_bundle: true,
+          bundle_order: bundleOrder,
+          items,
+        };
+      }
+
       const voucher = await this.voucherRepository.findOne({
-        where: { id: code },
+        where: { id: { [Op.iLike]: normalizedCode } },
         include: [
           {
             model: ProductVariant,
@@ -1351,26 +2139,12 @@ export class PublicService {
         throw new NotFoundException('Voucher tidak ditemukan');
       }
 
-      // Ekstrak data akun agar Frontend bisa langsung baca
-      const user = (voucher.transaction_item as any)?.user;
-      const isExpired = user && user.expired_at && new Date() > new Date(user.expired_at);
-      
-      const accountData = (user && !isExpired) ? {
-        email: user.account?.email?.email,
-        password: user.account?.account_password,
-        profile_name: user.profile?.name,
-        expired_at: user.expired_at,
-        metadata: (() => {
-          try {
-            return user.profile?.metadata ? JSON.parse(user.profile.metadata) : {};
-          } catch (e) {
-            return {};
-          }
-        })(),
-      } : null;
+      const { account: accountData, is_expired: isExpired } =
+        this.formatVoucherAccountData(voucher);
 
       await transaction.commit();
       return { 
+        is_bundle: false,
         voucher, 
         account: accountData,
         is_expired: isExpired
@@ -1441,6 +2215,11 @@ export class PublicService {
       const effectiveStatus =
         existingRefund?.status === 'COMPLETED' ? 'REFUNDED' : voucher.status;
 
+      const effectivePurchasePrice =
+        voucher.allocated_price && Number(voucher.allocated_price) > 0
+          ? Number(voucher.allocated_price)
+          : (voucher.transaction?.total_price ?? null);
+
       const result = calculateRefund({
         voucherCode: voucher.id,
         status: effectiveStatus,
@@ -1449,7 +2228,7 @@ export class PublicService {
         variantName: variant?.name || 'Varian',
         originalPrice: Number(variant?.price ?? 0),
         discountAmount: Number(voucher.discount_amount ?? 0),
-        transactionTotalPrice: voucher.transaction?.total_price ?? null,
+        transactionTotalPrice: effectivePurchasePrice,
         variantDurationMs: Number(variant?.duration ?? 0),
         startedAt: accountUser?.created_at ?? voucher.used_at ?? null,
         expiredAt:
@@ -1564,6 +2343,11 @@ export class PublicService {
           : Promise.resolve(null),
       ]);
 
+      const effectivePurchasePrice =
+        lockedVoucher.allocated_price && Number(lockedVoucher.allocated_price) > 0
+          ? Number(lockedVoucher.allocated_price)
+          : (txnRecord?.total_price ?? null);
+
       const accountUser = (txnItem as any)?.user as AccountUser | undefined;
       const calc = calculateRefund({
         voucherCode: lockedVoucher.id,
@@ -1573,7 +2357,7 @@ export class PublicService {
         variantName: variant?.name || 'Varian',
         originalPrice: Number(variant?.price ?? 0),
         discountAmount: Number(lockedVoucher.discount_amount ?? 0),
-        transactionTotalPrice: txnRecord?.total_price ?? null,
+        transactionTotalPrice: effectivePurchasePrice,
         variantDurationMs: Number(variant?.duration ?? 0),
         startedAt: accountUser?.created_at ?? lockedVoucher.used_at ?? null,
         expiredAt:
@@ -1698,123 +2482,246 @@ export class PublicService {
 
   // ─── REDEEM VOUCHER ──────────────────────────────────────────────────────────
 
+  private async redeemSingleVoucherInTransaction(
+    voucher: Voucher,
+    transaction: any,
+  ) {
+    const variant = voucher.product_variant;
+    if (!variant) {
+      throw new NotFoundException('Varian produk tidak ditemukan');
+    }
+
+    const accounts = await this.accountRepository.findAll({
+      where: {
+        product_variant_id: voucher.product_variant_id,
+        status: { [Op.notIn]: ['disable', 'banned'] },
+        subscription_expiry: { [Op.gt]: new Date() },
+        freeze_until: null,
+      },
+      include: [
+        { model: Email, as: 'email' },
+        {
+          model: AccountProfile,
+          as: 'profile',
+          where: { allow_generate: true },
+        },
+      ],
+      order: [
+        ['subscription_expiry', 'ASC'],
+        ['updated_at', 'ASC'],
+      ],
+      transaction,
+    });
+
+    let chosenAccount: Account | null = null;
+    let chosenProfile: AccountProfile | null = null;
+
+    for (const account of accounts) {
+      const profiles: AccountProfile[] = (account as any).profile ?? [];
+      for (const profile of profiles) {
+        const activeUsers = await this.accountUserRepository.count({
+          where: {
+            account_profile_id: profile.id,
+            status: 'active',
+          },
+          transaction,
+        });
+        if (activeUsers < profile.max_user) {
+          chosenAccount = account;
+          chosenProfile = profile;
+          break;
+        }
+      }
+      if (chosenProfile) break;
+    }
+
+    if (!chosenAccount || !chosenProfile) {
+      const fullLabel = (variant as any).product?.name
+        ? `${(variant as any).product.name} - ${variant.name}`
+        : variant.name;
+      throw new ServiceUnavailableException(
+        `Maaf, stok akun untuk ${fullLabel} sedang habis atau semua slot penuh. Hubungi admin.`,
+      );
+    }
+
+    const expiredAt = new Date(Date.now() + Number(variant.duration));
+
+    const newUser = await this.accountUserRepository.create(
+      {
+        name: voucher.buyer_name,
+        account_id: chosenAccount.id,
+        account_profile_id: chosenProfile.id,
+        status: 'active',
+        expired_at: expiredAt,
+      },
+      { transaction },
+    );
+
+    await this.postgresProvider.rawQuery(
+      `
+        WITH max_expiry AS (
+          SELECT MAX(au.expired_at) AS max_expired_at
+          FROM account_user au
+          JOIN account_profile ap ON ap.id = au.account_profile_id
+          WHERE ap.account_id = :accountId AND au.status = 'active'
+        )
+        UPDATE account
+        SET
+          status = 'active',
+          batch_start_date = COALESCE(batch_start_date, NOW()),
+          batch_end_date = (SELECT max_expired_at FROM max_expiry),
+          updated_at = NOW()
+        WHERE id = :accountId;
+      `,
+      {
+        type: QueryTypes.UPDATE,
+        replacements: { accountId: chosenAccount.id },
+        transaction,
+      },
+    );
+
+    const updatedAccountForTasks = await this.accountRepository.findOne({
+      where: { id: chosenAccount.id },
+      include: [
+        { model: Email, as: 'email' },
+        {
+          model: ProductVariant,
+          as: 'product_variant',
+          include: [{ model: Product, as: 'product' }],
+        },
+      ],
+      transaction,
+    });
+
+    const accessToken = crypto.randomBytes(32).toString('hex');
+    await voucher.update(
+      {
+        status: 'USED',
+        access_token: accessToken,
+        used_at: new Date(),
+        expired_at: expiredAt,
+      },
+      { transaction },
+    );
+
+    if (voucher.transaction_item_id) {
+      await this.transactionItemRepository.update(
+        { account_user_id: newUser.id },
+        { where: { id: voucher.transaction_item_id }, transaction },
+      );
+    }
+    else if (voucher.payment_id) {
+      const txnItem = await this.transactionItemRepository.findOne({
+        where: { transaction_id: voucher.payment_id },
+        transaction,
+      });
+      if (txnItem) {
+        await txnItem.update({ account_user_id: newUser.id }, { transaction });
+        await voucher.update({ transaction_item_id: txnItem.id }, { transaction });
+      }
+    }
+
+    return {
+      voucher_code: voucher.id,
+      access_token: accessToken,
+      expired_at: expiredAt,
+      email: (chosenAccount as any).email?.email,
+      password: chosenAccount.account_password,
+      profile_name: chosenProfile.name,
+      updatedAccountForTasks,
+    };
+  }
+
   async redeemVoucher(tenantId: string, dto: RedeemVoucherDto) {
+    const normalizedCode = (dto.voucher_code || '').trim();
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
 
-      // 1. Validate voucher
-      const voucher = await this.voucherRepository.findOne({
-        where: { id: dto.voucher_code, status: 'UNUSED', payment_status: 'PAID' },
-        include: [{ model: ProductVariant, as: 'product_variant' }],
+      // 1. Check if voucher_code is a bundle code (BND-...)
+      const bundleOrder = await this.bundleOrderRepository.findOne({
+        where: { id: { [Op.iLike]: normalizedCode } },
+        lock: transaction.LOCK.UPDATE,
         transaction,
       });
 
-      if (!voucher) {
-        throw new BadRequestException(
-          'Voucher tidak valid, sudah digunakan, atau belum dibayar.',
-        );
-      }
+      if (bundleOrder) {
+        if (bundleOrder.payment_status !== 'PAID') {
+          throw new BadRequestException('Pembayaran paket bundle belum selesai.');
+        }
 
-      const variant = voucher.product_variant;
-      if (!variant) throw new NotFoundException('Varian produk tidak ditemukan');
-
-      // 2. Find available account & profile slot
-      const accounts = await this.accountRepository.findAll({
-        where: {
-          product_variant_id: voucher.product_variant_id,
-          status: { [Op.notIn]: ['disable', 'banned'] },
-          subscription_expiry: { [Op.gt]: new Date() },
-          freeze_until: null,
-        },
-        include: [
-          { model: Email, as: 'email' },
-          {
-            model: AccountProfile,
-            as: 'profile',
-            where: { allow_generate: true },
-          },
-        ],
-        order: [
-          ['subscription_expiry', 'ASC'],
-          ['updated_at', 'ASC'],
-        ],
-        transaction,
-      });
-
-      let chosenAccount: Account | null = null;
-      let chosenProfile: AccountProfile | null = null;
-
-      for (const account of accounts) {
-        const profiles: AccountProfile[] = (account as any).profile ?? [];
-        for (const profile of profiles) {
-          const activeUsers = await this.accountUserRepository.count({
-            where: {
-              account_profile_id: profile.id,
-              status: 'active',
+        const childVouchers = await this.voucherRepository.findAll({
+          where: { bundle_order_id: bundleOrder.id },
+          include: [
+            {
+              model: ProductVariant,
+              as: 'product_variant',
+              include: [{ model: Product, as: 'product' }],
             },
-            transaction,
-          });
-          if (activeUsers < profile.max_user) {
-            chosenAccount = account;
-            chosenProfile = profile;
-            break;
+          ],
+          order: [['created_at', 'ASC'], ['id', 'ASC']],
+          transaction,
+        });
+
+        const unredeemed = childVouchers.filter(
+          v => v.status === 'UNUSED' && v.payment_status === 'PAID',
+        );
+
+        if (unredeemed.length === 0) {
+          throw new BadRequestException(
+            'Semua layanan di paket bundle ini sudah diredeem atau sudah kadaluarsa.',
+          );
+        }
+
+        const redeemedResults: any[] = [];
+        const accountsForTasks: Account[] = [];
+
+        for (const cv of unredeemed) {
+          const res = await this.redeemSingleVoucherInTransaction(cv, transaction);
+          redeemedResults.push(res);
+          if (res.updatedAccountForTasks) {
+            accountsForTasks.push(res.updatedAccountForTasks);
           }
         }
-        if (chosenProfile) break;
+
+        await bundleOrder.update({ status: 'USED' }, { transaction });
+        await transaction.commit();
+
+        for (const acc of accountsForTasks) {
+          this.accountService
+            .registerAutomaticTasks(tenantId, acc)
+            .catch(err =>
+              this.logger.error(
+                `Failed to register automatic tasks after bundle redeem for account ${acc.id}: ${err.message}`,
+              ),
+            );
+        }
+
+        if (bundleOrder.buyer_whatsapp) {
+          this.crmSyncService
+            .syncCustomerDirectory(tenantId, { filterWaE164: bundleOrder.buyer_whatsapp })
+            .catch(() => {});
+        }
+
+        return {
+          is_bundle: true,
+          bundle_code: bundleOrder.id,
+          message: `${redeemedResults.length} layanan paket bundle berhasil diredeem!`,
+          items: redeemedResults.map(r => ({
+            voucher_code: r.voucher_code,
+            access_token: r.access_token,
+            expired_at: r.expired_at,
+            email: r.email,
+            password: r.password,
+            profile_name: r.profile_name,
+          })),
+        };
       }
 
-      if (!chosenAccount || !chosenProfile) {
-        throw new ServiceUnavailableException(
-          'Maaf, stok akun sedang habis atau semua slot penuh. Hubungi admin.',
-        );
-      }
-
-      // 4. Insert account_user
-      const expiredAt = new Date(
-        Date.now() + Number(variant.duration),
-      );
-
-      const newUser = await this.accountUserRepository.create(
-        {
-          name: voucher.buyer_name,
-          account_id: chosenAccount.id,
-          account_profile_id: chosenProfile.id,
-          status: 'active',
-          expired_at: expiredAt,
-        },
-        { transaction },
-      );
-
-      // 4b. Sinkronkan status, batch_start_date, dan batch_end_date akun
-      //     (sama seperti AccountUserService.create agar jadwal auto-reset selalu akurat)
-      await this.postgresProvider.rawQuery(
-        `
-          WITH max_expiry AS (
-            SELECT MAX(au.expired_at) AS max_expired_at
-            FROM account_user au
-            JOIN account_profile ap ON ap.id = au.account_profile_id
-            WHERE ap.account_id = :accountId AND au.status = 'active'
-          )
-          UPDATE account
-          SET
-            status = 'active',
-            batch_start_date = COALESCE(batch_start_date, NOW()),
-            batch_end_date = (SELECT max_expired_at FROM max_expiry),
-            updated_at = NOW()
-          WHERE id = :accountId;
-        `,
-        {
-          type: QueryTypes.UPDATE,
-          replacements: { accountId: chosenAccount.id },
-          transaction,
-        },
-      );
-
-      const updatedAccountForTasks = await this.accountRepository.findOne({
-        where: { id: chosenAccount.id },
+      // 2. Single voucher redeem
+      const voucher = await this.voucherRepository.findOne({
+        where: { id: { [Op.iLike]: normalizedCode }, status: 'UNUSED', payment_status: 'PAID' },
         include: [
-          { model: Email, as: 'email' },
           {
             model: ProductVariant,
             as: 'product_variant',
@@ -1824,38 +2731,35 @@ export class PublicService {
         transaction,
       });
 
-      // 5. Update voucher
-      const accessToken = crypto.randomBytes(32).toString('hex');
-      await voucher.update(
-        {
-          status: 'USED',
-          access_token: accessToken,
-          used_at: new Date(),
-          expired_at: expiredAt,
-        },
-        { transaction },
-      );
+      if (!voucher) {
+        throw new BadRequestException(
+          'Voucher tidak valid, sudah digunakan, atau belum dibayar.',
+        );
+      }
 
-      // 6. Link to transaction_item if possible
-      if (voucher.payment_id) {
-        const txnItem = await this.transactionItemRepository.findOne({
-          where: { transaction_id: voucher.payment_id },
+      const redeemed = await this.redeemSingleVoucherInTransaction(voucher, transaction);
+
+      // If this voucher is part of a bundle, update bundleOrder status accordingly
+      if (voucher.bundle_order_id) {
+        const remainingUnused = await this.voucherRepository.count({
+          where: { bundle_order_id: voucher.bundle_order_id, status: 'UNUSED' },
           transaction,
         });
-        if (txnItem) {
-          await txnItem.update({ account_user_id: newUser.id }, { transaction });
-          await voucher.update({ transaction_item_id: txnItem.id }, { transaction });
-        }
+        await this.bundleOrderRepository.update(
+          { status: remainingUnused === 0 ? 'USED' : 'PARTIAL' },
+          { where: { id: voucher.bundle_order_id }, transaction },
+        );
       }
 
       await transaction.commit();
 
-      if (updatedAccountForTasks) {
+      if (redeemed.updatedAccountForTasks) {
+        const accountIdForLog = redeemed.updatedAccountForTasks.id;
         this.accountService
-          .registerAutomaticTasks(tenantId, updatedAccountForTasks)
+          .registerAutomaticTasks(tenantId, redeemed.updatedAccountForTasks)
           .catch(err =>
             this.logger.error(
-              `Failed to register automatic tasks after voucher redeem for account ${chosenAccount.id}: ${err.message}`,
+              `Failed to register automatic tasks after voucher redeem for account ${accountIdForLog}: ${err.message}`,
             ),
           );
       }
@@ -1867,12 +2771,13 @@ export class PublicService {
       }
 
       return {
+        is_bundle: false,
         message: 'Voucher berhasil diredeem!',
-        access_token: accessToken,
-        expired_at: expiredAt,
-        email: (chosenAccount as any).email?.email,
-        password: chosenAccount.account_password,
-        profile_name: chosenProfile.name,
+        access_token: redeemed.access_token,
+        expired_at: redeemed.expired_at,
+        email: redeemed.email,
+        password: redeemed.password,
+        profile_name: redeemed.profile_name,
       };
     }
     catch (error) {
@@ -2923,6 +3828,7 @@ export class PublicService {
           created_at: v.getDataValue('created_at'),
           expired_at: v.expired_at,
           access_token: v.access_token,
+          bundle_order_id: v.bundle_order_id ?? null,
           product_variant: v.product_variant,
           account: accountData,
           is_expired: isExpired

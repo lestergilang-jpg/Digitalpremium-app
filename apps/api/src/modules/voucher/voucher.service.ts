@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Op, QueryTypes } from 'sequelize';
 import {
   ACCOUNT_USER_REPOSITORY,
+  BUNDLE_ORDER_REPOSITORY,
   PRODUCT_VARIANT_REPOSITORY,
   PROMO_CODE_REPOSITORY,
   REFUND_RECORD_REPOSITORY,
@@ -18,6 +19,7 @@ import { TenantSetting } from 'src/database/models/tenant-setting.model';
 import { AccountProfile } from 'src/database/models/account-profile.model';
 import { AccountUser } from 'src/database/models/account-user.model';
 import { Account } from 'src/database/models/account.model';
+import { BundleOrder } from 'src/database/models/bundle-order.model';
 import { Email } from 'src/database/models/email.model';
 import { ProductVariant } from 'src/database/models/product-variant.model';
 import { Product } from 'src/database/models/product.model';
@@ -63,6 +65,8 @@ export class VoucherService {
     private readonly promoCodeRepository: typeof PromoCode,
     @Inject(ACCOUNT_USER_REPOSITORY)
     private readonly accountUserRepository: typeof AccountUser,
+    @Inject(BUNDLE_ORDER_REPOSITORY)
+    private readonly bundleOrderRepository: typeof BundleOrder,
     private readonly whatsappService: WhatsappService,
     private readonly crmSyncService: CrmSyncService,
   ) {}
@@ -375,7 +379,32 @@ export class VoucherService {
             transaction,
           });
 
+          const expiringBundles = await this.bundleOrderRepository.findAll({
+            attributes: ['id'],
+            where: {
+              status: { [Op.in]: ['UNUSED', 'PENDING'] },
+              expired_at: { [Op.lte]: new Date() },
+            },
+            raw: true,
+            transaction,
+          });
+
           const expiringIds = expiringVouchers.map(v => v.id);
+          const expiringBundleIds = expiringBundles.map(b => b.id);
+          const allExpiringIds = [...expiringIds, ...expiringBundleIds];
+
+          if (expiringBundleIds.length > 0) {
+            await this.bundleOrderRepository.update(
+              { status: 'EXPIRED' },
+              {
+                where: {
+                  id: { [Op.in]: expiringBundleIds },
+                  status: { [Op.in]: ['UNUSED', 'PENDING'] },
+                },
+                transaction,
+              },
+            );
+          }
 
           if (expiringIds.length > 0) {
             const [updatedCount] = await this.voucherRepository.update(
@@ -389,7 +418,13 @@ export class VoucherService {
               },
             );
 
-            // Release reserved promo balances for expired pending orders
+            if (updatedCount > 0) {
+              console.log(`[VoucherCron] Expired ${updatedCount} vouchers for tenant ${tenant.id}`);
+            }
+          }
+
+          if (allExpiringIds.length > 0) {
+            // Release reserved promo balances for expired pending orders (single or bundle)
             const reservedUsages: Array<{ id: string; promo_code_id: string; amount_used: string | number }> =
               await this.postgresProvider.rawQuery(
                 `SELECT id, promo_code_id, amount_used
@@ -398,7 +433,7 @@ export class VoucherService {
                  FOR UPDATE`,
                 {
                   type: QueryTypes.SELECT,
-                  replacements: { voucherIds: expiringIds },
+                  replacements: { voucherIds: allExpiringIds },
                   transaction,
                 },
               ) as any;
@@ -430,10 +465,6 @@ export class VoucherService {
                   transaction,
                 },
               );
-            }
-
-            if (updatedCount > 0) {
-              console.log(`[VoucherCron] Expired ${updatedCount} vouchers for tenant ${tenant.id}`);
             }
           }
 

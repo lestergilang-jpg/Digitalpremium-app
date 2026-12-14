@@ -423,40 +423,55 @@ function RouteComponent() {
                         <TableCell>
                           {transaction.items.length
                             ? (
-                                <div className="flex gap-2 items-center">
+                                <div className="flex gap-2 items-start">
                                   <Button
                                     variant="outline"
                                     size="icon"
+                                    disabled={!transaction.items[0].user}
                                     onClick={() => {
+                                      if (!transaction.items[0].user) return
                                       handleCopyTemplate(
-                                        transaction.items[0].user!.profile,
-                                        transaction.items[0].user!.account,
+                                        transaction.items[0].user.profile,
+                                        transaction.items[0].user.account,
                                       )
                                     }}
-                                    className="cursor-pointer"
+                                    className="cursor-pointer shrink-0"
                                   >
                                     <Copy className="size-4" />
                                   </Button>
-                                  <div className="max-w-[150px] lg:max-w-none">
-                                    <p className="font-bold truncate">
-                                      {transaction.items[0].user?.account.email.email}
-                                    </p>
-                                    <p className="text-muted-foreground text-xs">
-                                      {
-                                        transaction.items[0].user?.account.product_variant
-                                          .product
-                                          ?.name
-                                      }
-                                      {' '}
-                                      {
-                                        transaction.items[0].user?.account.product_variant
-                                          .name
-                                      }
-                                      {' '}
-                                      (
-                                      {transaction.items[0].user?.profile.name}
+                                  <div className="max-w-[220px] lg:max-w-[320px] space-y-0.5">
+                                    {transaction.items[0].user
+                                      ? (
+                                          <>
+                                            <p className="font-bold truncate">
+                                              {transaction.items[0].user.account.email.email}
+                                            </p>
+                                            <p className="text-muted-foreground text-xs truncate">
+                                              {transaction.items[0].user.account.product_variant.product?.name}
+                                              {' '}
+                                              {transaction.items[0].user.account.product_variant.name}
+                                              {' '}
+                                              (
+                                              {transaction.items[0].user.profile.name}
+                                              )
+                                            </p>
+                                          </>
+                                        )
+                                      : (
+                                          <p className="font-medium text-xs lg:text-sm truncate">
+                                            {transaction.items[0].name}
+                                          </p>
+                                        )}
+                                    {transaction.items.slice(1).map((extraItem) => {
+                                      const extraLabel = extraItem.user?.account
+                                        ? `${extraItem.user.account.product_variant.product?.name ?? ''} ${extraItem.user.account.product_variant.name} (${extraItem.user.profile.name})`.trim()
+                                        : extraItem.name
+                                      return (
+                                        <p key={extraItem.id} className="text-muted-foreground text-xs truncate">
+                                          + {extraLabel}
+                                        </p>
                                       )
-                                    </p>
+                                    })}
                                   </div>
                                 </div>
                               )

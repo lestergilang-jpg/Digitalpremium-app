@@ -58,6 +58,9 @@ import { RefundRecord } from './models/refund-record.model';
 import { PromoBalanceUsage } from './models/promo-balance-usage.model';
 import { ProductCategory } from './models/product-category.model';
 import { ProductCategoryMap } from './models/product-category-map.model';
+import { ProductBundle } from './models/product-bundle.model';
+import { ProductBundleItem } from './models/product-bundle-item.model';
+import { BundleOrder } from './models/bundle-order.model';
 
 @Injectable()
 export class PostgresProvider {
@@ -148,6 +151,9 @@ export class PostgresProvider {
         PromoBalanceUsage,
         ProductCategory,
         ProductCategoryMap,
+        ProductBundle,
+        ProductBundleItem,
+        BundleOrder,
       ]);
     }
     else {

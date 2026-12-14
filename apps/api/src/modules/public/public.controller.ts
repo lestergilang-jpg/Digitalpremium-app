@@ -18,6 +18,7 @@ import { PublicRoute } from 'src/guards/public-route.decorator';
 import { AccountService } from '../account/account.service';
 import { SocketGateway } from '../socket/socket.gateway';
 import { CreatePaymentDto } from './dto/create-payment.dto';
+import { CreateBundlePaymentDto } from './dto/create-bundle-payment.dto';
 import { ClaimRefundPromoDto, RevealRefundPromoDto } from './dto/claim-refund-promo.dto';
 import { RedeemVoucherDto } from './dto/redeem-voucher.dto';
 import { RegisterTenantDto } from './dto/register-tenant.dto';
@@ -106,6 +107,31 @@ export class PublicController {
     const xForwardedHost = headers['x-forwarded-host'];
     const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
     return this.publicService.getProductCategories(tenantId);
+  }
+
+  @Get('bundle')
+  async getBundles(
+    @Headers() headers: any,
+    @Query('product_id') productId?: string,
+    @Query('slug') slug?: string,
+  ) {
+    const host = headers.host || '';
+    const xTenantId = headers['x-tenant-id'];
+    const xForwardedHost = headers['x-forwarded-host'];
+    const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
+    return this.publicService.getBundles(tenantId, { productId, slug });
+  }
+
+  @Post('bundle/payment/create')
+  async createBundlePayment(
+    @Headers() headers: any,
+    @Body() dto: CreateBundlePaymentDto,
+  ) {
+    const host = headers.host || '';
+    const xTenantId = headers['x-tenant-id'];
+    const xForwardedHost = headers['x-forwarded-host'];
+    const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
+    return this.publicService.createBundlePayment(tenantId, dto);
   }
 
   @Get('settings')

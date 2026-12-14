@@ -23,6 +23,7 @@ import { Route as DashboardTransactionIndexRouteImport } from './routes/dashboar
 import { Route as DashboardSettingIndexRouteImport } from './routes/dashboard/setting/index'
 import { Route as DashboardProductIndexRouteImport } from './routes/dashboard/product/index'
 import { Route as DashboardProductCategoryIndexRouteImport } from './routes/dashboard/product-category/index'
+import { Route as DashboardProductBundleIndexRouteImport } from './routes/dashboard/product-bundle/index'
 import { Route as DashboardPlatformProductIndexRouteImport } from './routes/dashboard/platform-product/index'
 import { Route as DashboardManualBookIndexRouteImport } from './routes/dashboard/manual-book/index'
 import { Route as DashboardEmailIndexRouteImport } from './routes/dashboard/email/index'
@@ -128,6 +129,12 @@ const DashboardProductCategoryIndexRoute =
   DashboardProductCategoryIndexRouteImport.update({
     id: '/product-category/',
     path: '/product-category/',
+    getParentRoute: () => DashboardRouteRoute,
+  } as any)
+const DashboardProductBundleIndexRoute =
+  DashboardProductBundleIndexRouteImport.update({
+    id: '/product-bundle/',
+    path: '/product-bundle/',
     getParentRoute: () => DashboardRouteRoute,
   } as any)
 const DashboardPlatformProductIndexRoute =
@@ -349,6 +356,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/email': typeof DashboardEmailIndexRoute
   '/dashboard/manual-book': typeof DashboardManualBookIndexRoute
   '/dashboard/platform-product': typeof DashboardPlatformProductIndexRoute
+  '/dashboard/product-bundle': typeof DashboardProductBundleIndexRoute
   '/dashboard/product-category': typeof DashboardProductCategoryIndexRoute
   '/dashboard/product': typeof DashboardProductIndexRoute
   '/dashboard/setting': typeof DashboardSettingIndexRoute
@@ -397,6 +405,7 @@ export interface FileRoutesByTo {
   '/dashboard/email': typeof DashboardEmailIndexRoute
   '/dashboard/manual-book': typeof DashboardManualBookIndexRoute
   '/dashboard/platform-product': typeof DashboardPlatformProductIndexRoute
+  '/dashboard/product-bundle': typeof DashboardProductBundleIndexRoute
   '/dashboard/product-category': typeof DashboardProductCategoryIndexRoute
   '/dashboard/product': typeof DashboardProductIndexRoute
   '/dashboard/setting': typeof DashboardSettingIndexRoute
@@ -447,6 +456,7 @@ export interface FileRoutesById {
   '/dashboard/email/': typeof DashboardEmailIndexRoute
   '/dashboard/manual-book/': typeof DashboardManualBookIndexRoute
   '/dashboard/platform-product/': typeof DashboardPlatformProductIndexRoute
+  '/dashboard/product-bundle/': typeof DashboardProductBundleIndexRoute
   '/dashboard/product-category/': typeof DashboardProductCategoryIndexRoute
   '/dashboard/product/': typeof DashboardProductIndexRoute
   '/dashboard/setting/': typeof DashboardSettingIndexRoute
@@ -498,6 +508,7 @@ export interface FileRouteTypes {
     | '/dashboard/email'
     | '/dashboard/manual-book'
     | '/dashboard/platform-product'
+    | '/dashboard/product-bundle'
     | '/dashboard/product-category'
     | '/dashboard/product'
     | '/dashboard/setting'
@@ -546,6 +557,7 @@ export interface FileRouteTypes {
     | '/dashboard/email'
     | '/dashboard/manual-book'
     | '/dashboard/platform-product'
+    | '/dashboard/product-bundle'
     | '/dashboard/product-category'
     | '/dashboard/product'
     | '/dashboard/setting'
@@ -595,6 +607,7 @@ export interface FileRouteTypes {
     | '/dashboard/email/'
     | '/dashboard/manual-book/'
     | '/dashboard/platform-product/'
+    | '/dashboard/product-bundle/'
     | '/dashboard/product-category/'
     | '/dashboard/product/'
     | '/dashboard/setting/'
@@ -724,6 +737,13 @@ declare module '@tanstack/react-router' {
       path: '/product-category'
       fullPath: '/dashboard/product-category'
       preLoaderRoute: typeof DashboardProductCategoryIndexRouteImport
+      parentRoute: typeof DashboardRouteRoute
+    }
+    '/dashboard/product-bundle/': {
+      id: '/dashboard/product-bundle/'
+      path: '/product-bundle'
+      fullPath: '/dashboard/product-bundle'
+      preLoaderRoute: typeof DashboardProductBundleIndexRouteImport
       parentRoute: typeof DashboardRouteRoute
     }
     '/dashboard/platform-product/': {
@@ -982,6 +1002,7 @@ interface DashboardRouteRouteChildren {
   DashboardEmailIndexRoute: typeof DashboardEmailIndexRoute
   DashboardManualBookIndexRoute: typeof DashboardManualBookIndexRoute
   DashboardPlatformProductIndexRoute: typeof DashboardPlatformProductIndexRoute
+  DashboardProductBundleIndexRoute: typeof DashboardProductBundleIndexRoute
   DashboardProductCategoryIndexRoute: typeof DashboardProductCategoryIndexRoute
   DashboardProductIndexRoute: typeof DashboardProductIndexRoute
   DashboardSettingIndexRoute: typeof DashboardSettingIndexRoute
@@ -1026,6 +1047,7 @@ const DashboardRouteRouteChildren: DashboardRouteRouteChildren = {
   DashboardEmailIndexRoute: DashboardEmailIndexRoute,
   DashboardManualBookIndexRoute: DashboardManualBookIndexRoute,
   DashboardPlatformProductIndexRoute: DashboardPlatformProductIndexRoute,
+  DashboardProductBundleIndexRoute: DashboardProductBundleIndexRoute,
   DashboardProductCategoryIndexRoute: DashboardProductCategoryIndexRoute,
   DashboardProductIndexRoute: DashboardProductIndexRoute,
   DashboardSettingIndexRoute: DashboardSettingIndexRoute,

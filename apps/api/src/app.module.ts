@@ -37,6 +37,7 @@ import { PlatformProductModule } from './modules/platform-product/platform-produ
 import { ProductVariantModule } from './modules/product-variant/product-variant.module';
 import { ProductModule } from './modules/product/product.module';
 import { ProductCategoryModule } from './modules/product-category/product-category.module';
+import { ProductBundleModule } from './modules/product-bundle/product-bundle.module';
 import { PromoModule } from './modules/promo/promo.module';
 import { PublicModule } from './modules/public/public.module';
 import { RedisModule } from './modules/redis/redis.module';
@@ -89,6 +90,7 @@ import { WithdrawalModule } from './modules/withdrawal/withdrawal.module';
     EmailModule,
     ProductModule,
     ProductCategoryModule,
+    ProductBundleModule,
     ProductVariantModule,
     PlatformProductModule,
     AccountModule,

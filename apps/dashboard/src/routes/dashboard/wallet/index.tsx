@@ -384,7 +384,11 @@ function WalletPage() {
                             <TableRow key={item.id}>
                               <TableCell className="font-mono text-xs">{item.id}</TableCell>
                               <TableCell>{formatDateIdStandard(new Date(item.created_at))}</TableCell>
-                              <TableCell>{item.items?.[0]?.name || '-'}</TableCell>
+                              <TableCell>
+                                {item.items?.length > 1
+                                  ? item.items.map((sub: any) => sub.name).join(' + ')
+                                  : (item.items?.[0]?.name || '-')}
+                              </TableCell>
                               <TableCell>{item.customer}</TableCell>
                               <TableCell>{item.platform}</TableCell>
                               <TableCell className="text-right font-semibold">
