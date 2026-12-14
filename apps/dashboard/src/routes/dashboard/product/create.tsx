@@ -1,10 +1,11 @@
 import type { CreateProductPayload } from '@/dashboard/services/product.service'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { ProductForm } from '@/dashboard/components/forms/product.form'
 import { API_URL } from '@/dashboard/constants/api-url.cont'
 import { useAuth } from '@/dashboard/context-providers/auth.provider'
+import { ProductCategoryServiceGenerator } from '@/dashboard/services/product-category.service'
 import { ProductServiceGenerator } from '@/dashboard/services/product.service'
 
 export const Route = createFileRoute('/dashboard/product/create')({
@@ -20,12 +21,23 @@ function RouteComponent() {
     auth.tenant!.accessToken,
     auth.tenant!.id,
   )
+  const categoryService = ProductCategoryServiceGenerator(
+    API_URL,
+    auth.tenant!.accessToken,
+    auth.tenant!.id,
+  )
+
+  const { data: categoriesData } = useQuery({
+    queryKey: ['product-categories'],
+    queryFn: () => categoryService.getAll(),
+  })
 
   const mutation = useMutation({
     mutationFn: (payload: CreateProductPayload) =>
       productService.createNewProduct(payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['product'] })
+      queryClient.invalidateQueries({ queryKey: ['product-categories'] })
       navigate({ to: '/dashboard/product' })
       toast.success('Produk baru berhasil dibuat.')
     },
@@ -47,6 +59,7 @@ function RouteComponent() {
         <ProductForm
           onSubmit={handleSubmit}
           isPending={mutation.isPending}
+          categories={categoriesData?.items || []}
           submitButtonText="Buat Produk"
         />
       </div>

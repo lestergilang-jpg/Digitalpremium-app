@@ -56,6 +56,8 @@ import { CrmCampaign } from './models/crm-campaign.model';
 import { CrmTouchpoint } from './models/crm-touchpoint.model';
 import { RefundRecord } from './models/refund-record.model';
 import { PromoBalanceUsage } from './models/promo-balance-usage.model';
+import { ProductCategory } from './models/product-category.model';
+import { ProductCategoryMap } from './models/product-category-map.model';
 
 @Injectable()
 export class PostgresProvider {
@@ -144,6 +146,8 @@ export class PostgresProvider {
         CrmTouchpoint,
         RefundRecord,
         PromoBalanceUsage,
+        ProductCategory,
+        ProductCategoryMap,
       ]);
     }
     else {

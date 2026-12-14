@@ -1,10 +1,13 @@
 // @ts-nocheck
 import type { TimeUnit } from '@/dashboard/lib/time-converter.util'
+import type { ProductCategory } from '@/dashboard/services/product-category.service'
 import type { Product } from '@/dashboard/services/product.service'
-import { Plus, Trash2 } from 'lucide-react'
+import { Check, Plus, Trash2 } from 'lucide-react'
+import { useState } from 'react'
 import { z } from 'zod'
 import { useAppForm } from '@/dashboard/hooks/form.hook'
 import { convertTimeUnit } from '@/dashboard/lib/time-converter.util'
+import { cn } from '@/dashboard/lib/utils'
 import { Button } from '../ui/button'
 import { DurationFieldGroup } from './common/fields/duration-field-group'
 import { ProductVariantFormSchema } from './common/schemas/product-variant-form.schema'
@@ -91,13 +94,24 @@ export function ProductForm({
   onSubmit,
   isPending,
   initialData,
+  categories = [],
   submitButtonText,
 }: {
   onSubmit: (values: any) => void
   isPending: boolean
   initialData?: Product
+  categories?: ProductCategory[]
   submitButtonText?: string
 }) {
+  const [selectedCategoryIds, setSelectedCategoryIds] = useState<string[]>(
+    () => (initialData?.categories || []).map(c => String(c.id)),
+  )
+
+  const toggleCategory = (catId: string) => {
+    setSelectedCategoryIds(prev =>
+      prev.includes(catId) ? prev.filter(id => id !== catId) : [...prev, catId],
+    )
+  }
   const form = useAppForm({
     validators: { onSubmit: ProductFormSchema as any },
     defaultValues: getInitialData(initialData),
@@ -139,7 +153,7 @@ export function ProductForm({
           custom_fields: v.custom_fields,
         }
       })
-      onSubmit({ name: value.name, variants } as any)
+      onSubmit({ name: value.name, category_ids: selectedCategoryIds, variants } as any)
     },
   })
 
@@ -162,6 +176,32 @@ export function ProductForm({
               />
             )}
           />
+          {categories.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-sm font-medium">Kategori Produk (Opsional)</p>
+              <div className="flex flex-wrap gap-2">
+                {categories.map((cat) => {
+                  const isSelected = selectedCategoryIds.includes(String(cat.id))
+                  return (
+                    <button
+                      type="button"
+                      key={cat.id}
+                      onClick={() => toggleCategory(String(cat.id))}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer',
+                        isSelected
+                          ? 'bg-primary text-primary-foreground border-primary'
+                          : 'bg-background text-muted-foreground border-border hover:border-primary/50',
+                      )}
+                    >
+                      {isSelected && <Check className="size-3" />}
+                      {cat.name}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
           <form.AppField name="variants" mode="array">
             {field => (
               <div className="flex flex-col gap-4">

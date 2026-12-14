@@ -19,6 +19,7 @@ import {
   Package,
   Plus,
   SquarePen,
+  Tags,
   Timer,
   Trash2,
 } from 'lucide-react'
@@ -69,6 +70,7 @@ import {
   GetProductsParamsSchema,
   ProductServiceGenerator,
 } from '@/dashboard/services/product.service'
+import { ProductCategoryServiceGenerator } from '@/dashboard/services/product-category.service'
 import { TutorialServiceGenerator } from '@/dashboard/services/tutorial.service'
 
 export const Route = createFileRoute('/dashboard/product/')({
@@ -89,6 +91,11 @@ function RouteComponent() {
   )
 
   const tutorialService = TutorialServiceGenerator(
+    API_URL,
+    auth.tenant!.accessToken,
+    auth.tenant!.id,
+  )
+  const productCategoryService = ProductCategoryServiceGenerator(
     API_URL,
     auth.tenant!.accessToken,
     auth.tenant!.id,
@@ -123,6 +130,11 @@ function RouteComponent() {
     queryFn: ({ signal }) => tutorialService.getAllTutorials({ signal }),
   })
 
+  const { data: categoriesData } = useQuery({
+    queryKey: ['product-categories'],
+    queryFn: () => productCategoryService.getAll(),
+  })
+
   const productVariantCreateMutation = useMutation({
     mutationFn: (payload: CreateProductVariantPayload) =>
       productService.createNewProductVariant(payload),
@@ -155,6 +167,7 @@ function RouteComponent() {
     }) => productService.updateProduct(id, payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['product'] })
+      queryClient.invalidateQueries({ queryKey: ['product-categories'] })
       toast.success('Produk berhasil diperbarui.')
     },
     onError: (error) => {
@@ -391,6 +404,19 @@ function RouteComponent() {
                             {' '}
                             {product.name}
                           </p>
+                          {product.categories && product.categories.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 mt-2">
+                              {product.categories.map(cat => (
+                                <span
+                                  key={cat.id}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[10px] font-bold"
+                                >
+                                  <Tags className="size-2.5" />
+                                  {cat.name}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </CardTitle>
                         <CardAction>
                           <DropdownMenu>
@@ -584,7 +610,9 @@ function RouteComponent() {
             <DialogTitle>Ubah Produk</DialogTitle>
           </DialogHeader>
           <ProductEditForm
+            key={selectedProduct?.id}
             initialData={selectedProduct!}
+            categories={categoriesData?.items || []}
             isPending={productEditMutation.isPending}
             onSubmit={handleProductEditSubmit}
           />

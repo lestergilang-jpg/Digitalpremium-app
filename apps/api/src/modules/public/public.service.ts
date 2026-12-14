@@ -38,6 +38,7 @@ import { AccountUser } from 'src/database/models/account-user.model';
 import { Account } from 'src/database/models/account.model';
 import { Email } from 'src/database/models/email.model';
 import { ProductVariant } from 'src/database/models/product-variant.model';
+import { ProductCategory } from 'src/database/models/product-category.model';
 import { Product } from 'src/database/models/product.model';
 import { TransactionItem } from 'src/database/models/transaction-item.model';
 import { Transaction } from 'src/database/models/transaction.model';
@@ -352,8 +353,19 @@ export class PublicService {
       await this.postgresProvider.setSchema(tenantId, transaction);
 
       const products = await this.productRepository.findAll({
-        include: [{ model: ProductVariant, as: 'variants' }],
-        order: [['created_at', 'ASC']],
+        include: [
+          { model: ProductVariant, as: 'variants' },
+          {
+            model: ProductCategory,
+            as: 'categories',
+            attributes: ['id', 'name', 'slug', 'sort_order'],
+            through: { attributes: [] },
+          },
+        ],
+        order: [
+          ['created_at', 'ASC'],
+          [{ model: ProductCategory, as: 'categories' }, 'sort_order', 'ASC'],
+        ],
         transaction,
       });
 
@@ -381,6 +393,50 @@ export class PublicService {
 
       await transaction.commit();
       return result;
+    }
+    catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  }
+
+  async getProductCategories(tenantId: string) {
+    if (!tenantId) return [];
+
+    const [schemaResult] = await this.postgresProvider.rawQuery(
+      `SELECT schema_name FROM information_schema.schemata WHERE schema_name = :tenantId`,
+      { replacements: { tenantId } },
+    );
+    if (!schemaResult || (schemaResult as any[]).length === 0) {
+      return [];
+    }
+
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+
+      // Only return categories that have at least 1 assigned product (hide empty categories)
+      const rows = await this.postgresProvider.rawQuery(
+        `SELECT
+           pc.id,
+           pc.name,
+           pc.slug,
+           pc.sort_order,
+           CAST(COUNT(pcm.product_id) AS INTEGER) AS product_count
+         FROM product_category pc
+         INNER JOIN product_category_map pcm ON pcm.category_id = pc.id
+         INNER JOIN product p ON p.id = pcm.product_id
+         GROUP BY pc.id, pc.name, pc.slug, pc.sort_order
+         HAVING COUNT(pcm.product_id) > 0
+         ORDER BY pc.sort_order ASC, pc.name ASC`,
+        {
+          type: QueryTypes.SELECT,
+          transaction,
+        },
+      );
+
+      await transaction.commit();
+      return rows;
     }
     catch (error) {
       await transaction.rollback();

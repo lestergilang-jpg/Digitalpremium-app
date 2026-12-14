@@ -1,3 +1,4 @@
+import type { ProductCategory } from '@/dashboard/services/product-category.service'
 import type { GetAllServiceFn } from '@/dashboard/types/get-all-service.type'
 import { z } from 'zod'
 import { generateApiFetch, parseApiResponse } from '@/dashboard/lib/api-fetch.util'
@@ -62,6 +63,7 @@ export interface Product {
   name: string
   slug: string
   variants: Array<ProductVariant>
+  categories?: Array<ProductCategory>
 }
 
 export interface ProductPoolingStats {
@@ -95,6 +97,7 @@ export interface CreateProductVariantPayload {
 export interface CreateProductPayload {
   name: string
   slug?: string
+  category_ids?: string[]
   variants: Array<CreateProductVariantPayload>
 }
 
@@ -118,6 +121,7 @@ export interface UpdateProductVariantPayload {
 
 export interface UpdateProductPayload {
   name: string
+  category_ids?: string[]
 }
 
 export function ProductServiceGenerator(apiUrl: string, accessToken: string, tenantId: string) {

@@ -47,6 +47,11 @@ export class CreateProductWithVariantDto {
   @IsString()
   slug?: string;
 
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  category_ids?: string[];
+
   @IsNotEmpty()
   @IsArray()
   @ValidateNested({ each: true })

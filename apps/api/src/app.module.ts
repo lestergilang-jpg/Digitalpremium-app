@@ -36,6 +36,7 @@ import { PermissionModule } from './modules/permission/permission.module';
 import { PlatformProductModule } from './modules/platform-product/platform-product.module';
 import { ProductVariantModule } from './modules/product-variant/product-variant.module';
 import { ProductModule } from './modules/product/product.module';
+import { ProductCategoryModule } from './modules/product-category/product-category.module';
 import { PromoModule } from './modules/promo/promo.module';
 import { PublicModule } from './modules/public/public.module';
 import { RedisModule } from './modules/redis/redis.module';
@@ -87,6 +88,7 @@ import { WithdrawalModule } from './modules/withdrawal/withdrawal.module';
     SocketModule,
     EmailModule,
     ProductModule,
+    ProductCategoryModule,
     ProductVariantModule,
     PlatformProductModule,
     AccountModule,

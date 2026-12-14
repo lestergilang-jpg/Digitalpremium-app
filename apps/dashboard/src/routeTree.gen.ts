@@ -13,7 +13,6 @@ import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as RegisterRouteImport } from './routes/register'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
-import { Route as BillingRouteImport } from './routes/billing'
 import { Route as DashboardRouteRouteImport } from './routes/dashboard/route'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as DashboardIndexRouteImport } from './routes/dashboard/index'
@@ -23,6 +22,7 @@ import { Route as DashboardVoucherGeneratorIndexRouteImport } from './routes/das
 import { Route as DashboardTransactionIndexRouteImport } from './routes/dashboard/transaction/index'
 import { Route as DashboardSettingIndexRouteImport } from './routes/dashboard/setting/index'
 import { Route as DashboardProductIndexRouteImport } from './routes/dashboard/product/index'
+import { Route as DashboardProductCategoryIndexRouteImport } from './routes/dashboard/product-category/index'
 import { Route as DashboardPlatformProductIndexRouteImport } from './routes/dashboard/platform-product/index'
 import { Route as DashboardManualBookIndexRouteImport } from './routes/dashboard/manual-book/index'
 import { Route as DashboardEmailIndexRouteImport } from './routes/dashboard/email/index'
@@ -77,11 +77,6 @@ const ForgotPasswordRoute = ForgotPasswordRouteImport.update({
   path: '/forgot-password',
   getParentRoute: () => rootRouteImport,
 } as any)
-const BillingRoute = BillingRouteImport.update({
-  id: '/billing',
-  path: '/billing',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const DashboardRouteRoute = DashboardRouteRouteImport.update({
   id: '/dashboard',
   path: '/dashboard',
@@ -129,6 +124,12 @@ const DashboardProductIndexRoute = DashboardProductIndexRouteImport.update({
   path: '/product/',
   getParentRoute: () => DashboardRouteRoute,
 } as any)
+const DashboardProductCategoryIndexRoute =
+  DashboardProductCategoryIndexRouteImport.update({
+    id: '/product-category/',
+    path: '/product-category/',
+    getParentRoute: () => DashboardRouteRoute,
+  } as any)
 const DashboardPlatformProductIndexRoute =
   DashboardPlatformProductIndexRouteImport.update({
     id: '/platform-product/',
@@ -322,7 +323,6 @@ const DashboardAccountsettingAttendanceReportRouteRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRouteRouteWithChildren
-  '/billing': typeof BillingRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
@@ -349,6 +349,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/email': typeof DashboardEmailIndexRoute
   '/dashboard/manual-book': typeof DashboardManualBookIndexRoute
   '/dashboard/platform-product': typeof DashboardPlatformProductIndexRoute
+  '/dashboard/product-category': typeof DashboardProductCategoryIndexRoute
   '/dashboard/product': typeof DashboardProductIndexRoute
   '/dashboard/setting': typeof DashboardSettingIndexRoute
   '/dashboard/transaction': typeof DashboardTransactionIndexRoute
@@ -370,7 +371,6 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/billing': typeof BillingRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
@@ -397,6 +397,7 @@ export interface FileRoutesByTo {
   '/dashboard/email': typeof DashboardEmailIndexRoute
   '/dashboard/manual-book': typeof DashboardManualBookIndexRoute
   '/dashboard/platform-product': typeof DashboardPlatformProductIndexRoute
+  '/dashboard/product-category': typeof DashboardProductCategoryIndexRoute
   '/dashboard/product': typeof DashboardProductIndexRoute
   '/dashboard/setting': typeof DashboardSettingIndexRoute
   '/dashboard/transaction': typeof DashboardTransactionIndexRoute
@@ -420,7 +421,6 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRouteRouteWithChildren
-  '/billing': typeof BillingRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
@@ -447,6 +447,7 @@ export interface FileRoutesById {
   '/dashboard/email/': typeof DashboardEmailIndexRoute
   '/dashboard/manual-book/': typeof DashboardManualBookIndexRoute
   '/dashboard/platform-product/': typeof DashboardPlatformProductIndexRoute
+  '/dashboard/product-category/': typeof DashboardProductCategoryIndexRoute
   '/dashboard/product/': typeof DashboardProductIndexRoute
   '/dashboard/setting/': typeof DashboardSettingIndexRoute
   '/dashboard/transaction/': typeof DashboardTransactionIndexRoute
@@ -471,7 +472,6 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/dashboard'
-    | '/billing'
     | '/forgot-password'
     | '/login'
     | '/register'
@@ -498,6 +498,7 @@ export interface FileRouteTypes {
     | '/dashboard/email'
     | '/dashboard/manual-book'
     | '/dashboard/platform-product'
+    | '/dashboard/product-category'
     | '/dashboard/product'
     | '/dashboard/setting'
     | '/dashboard/transaction'
@@ -519,7 +520,6 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
-    | '/billing'
     | '/forgot-password'
     | '/login'
     | '/register'
@@ -546,6 +546,7 @@ export interface FileRouteTypes {
     | '/dashboard/email'
     | '/dashboard/manual-book'
     | '/dashboard/platform-product'
+    | '/dashboard/product-category'
     | '/dashboard/product'
     | '/dashboard/setting'
     | '/dashboard/transaction'
@@ -568,7 +569,6 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/dashboard'
-    | '/billing'
     | '/forgot-password'
     | '/login'
     | '/register'
@@ -595,6 +595,7 @@ export interface FileRouteTypes {
     | '/dashboard/email/'
     | '/dashboard/manual-book/'
     | '/dashboard/platform-product/'
+    | '/dashboard/product-category/'
     | '/dashboard/product/'
     | '/dashboard/setting/'
     | '/dashboard/transaction/'
@@ -618,7 +619,6 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   DashboardRouteRoute: typeof DashboardRouteRouteWithChildren
-  BillingRoute: typeof BillingRoute
   ForgotPasswordRoute: typeof ForgotPasswordRoute
   LoginRoute: typeof LoginRoute
   RegisterRoute: typeof RegisterRoute
@@ -654,13 +654,6 @@ declare module '@tanstack/react-router' {
       path: '/forgot-password'
       fullPath: '/forgot-password'
       preLoaderRoute: typeof ForgotPasswordRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/billing': {
-      id: '/billing'
-      path: '/billing'
-      fullPath: '/billing'
-      preLoaderRoute: typeof BillingRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/dashboard': {
@@ -724,6 +717,13 @@ declare module '@tanstack/react-router' {
       path: '/product'
       fullPath: '/dashboard/product'
       preLoaderRoute: typeof DashboardProductIndexRouteImport
+      parentRoute: typeof DashboardRouteRoute
+    }
+    '/dashboard/product-category/': {
+      id: '/dashboard/product-category/'
+      path: '/product-category'
+      fullPath: '/dashboard/product-category'
+      preLoaderRoute: typeof DashboardProductCategoryIndexRouteImport
       parentRoute: typeof DashboardRouteRoute
     }
     '/dashboard/platform-product/': {
@@ -982,6 +982,7 @@ interface DashboardRouteRouteChildren {
   DashboardEmailIndexRoute: typeof DashboardEmailIndexRoute
   DashboardManualBookIndexRoute: typeof DashboardManualBookIndexRoute
   DashboardPlatformProductIndexRoute: typeof DashboardPlatformProductIndexRoute
+  DashboardProductCategoryIndexRoute: typeof DashboardProductCategoryIndexRoute
   DashboardProductIndexRoute: typeof DashboardProductIndexRoute
   DashboardSettingIndexRoute: typeof DashboardSettingIndexRoute
   DashboardTransactionIndexRoute: typeof DashboardTransactionIndexRoute
@@ -1025,6 +1026,7 @@ const DashboardRouteRouteChildren: DashboardRouteRouteChildren = {
   DashboardEmailIndexRoute: DashboardEmailIndexRoute,
   DashboardManualBookIndexRoute: DashboardManualBookIndexRoute,
   DashboardPlatformProductIndexRoute: DashboardPlatformProductIndexRoute,
+  DashboardProductCategoryIndexRoute: DashboardProductCategoryIndexRoute,
   DashboardProductIndexRoute: DashboardProductIndexRoute,
   DashboardSettingIndexRoute: DashboardSettingIndexRoute,
   DashboardTransactionIndexRoute: DashboardTransactionIndexRoute,
@@ -1059,7 +1061,6 @@ const DashboardRouteRouteWithChildren = DashboardRouteRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   DashboardRouteRoute: DashboardRouteRouteWithChildren,
-  BillingRoute: BillingRoute,
   ForgotPasswordRoute: ForgotPasswordRoute,
   LoginRoute: LoginRoute,
   RegisterRoute: RegisterRoute,

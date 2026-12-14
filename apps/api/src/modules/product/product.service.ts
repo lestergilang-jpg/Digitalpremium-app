@@ -6,10 +6,13 @@ import {
 } from '@nestjs/common';
 import { Op, QueryTypes, WhereOptions } from 'sequelize';
 import {
+  PRODUCT_CATEGORY_MAP_REPOSITORY,
   PRODUCT_REPOSITORY,
   PRODUCT_VARIANT_REPOSITORY,
   VOUCHER_REPOSITORY,
 } from 'src/constants/database.const';
+import { ProductCategoryMap } from 'src/database/models/product-category-map.model';
+import { ProductCategory } from 'src/database/models/product-category.model';
 import { ProductVariant } from 'src/database/models/product-variant.model';
 import { Product } from 'src/database/models/product.model';
 import { Voucher } from 'src/database/models/voucher.model';
@@ -30,9 +33,35 @@ export class ProductService {
     private readonly productRepository: typeof Product,
     @Inject(PRODUCT_VARIANT_REPOSITORY)
     private readonly productVariantRepository: typeof ProductVariant,
+    @Inject(PRODUCT_CATEGORY_MAP_REPOSITORY)
+    private readonly productCategoryMapRepository: typeof ProductCategoryMap,
     @Inject(VOUCHER_REPOSITORY)
     private readonly voucherRepository: typeof Voucher,
   ) {}
+
+  private async syncProductCategories(
+    productId: string,
+    categoryIds: string[] | undefined,
+    transaction: any,
+  ) {
+    if (!Array.isArray(categoryIds)) return;
+    const uniqueIds = Array.from(
+      new Set(categoryIds.map(id => String(id).trim()).filter(Boolean)),
+    );
+    await this.productCategoryMapRepository.destroy({
+      where: { product_id: productId },
+      transaction,
+    });
+    if (uniqueIds.length > 0) {
+      await this.productCategoryMapRepository.bulkCreate(
+        uniqueIds.map(categoryId => ({
+          product_id: productId,
+          category_id: categoryId,
+        })),
+        { ignoreDuplicates: true, transaction },
+      );
+    }
+  }
 
   async findAll(
     tenantId: string,
@@ -59,10 +88,20 @@ export class ProductService {
         order: [
           ...order,
           [{ model: ProductVariant, as: 'variants' }, 'name', 'ASC'],
+          [{ model: ProductCategory, as: 'categories' }, 'sort_order', 'ASC'],
         ],
         limit,
         offset,
-        include: [{ model: ProductVariant, as: 'variants' }],
+        distinct: true,
+        include: [
+          { model: ProductVariant, as: 'variants' },
+          {
+            model: ProductCategory,
+            as: 'categories',
+            attributes: ['id', 'name', 'slug', 'sort_order'],
+            through: { attributes: [] },
+          },
+        ],
         transaction,
       });
 
@@ -90,7 +129,15 @@ export class ProductService {
 
       const product = await this.productRepository.findOne({
         where,
-        include: [{ model: ProductVariant, as: 'variants' }],
+        include: [
+          { model: ProductVariant, as: 'variants' },
+          {
+            model: ProductCategory,
+            as: 'categories',
+            attributes: ['id', 'name', 'slug', 'sort_order'],
+            through: { attributes: [] },
+          },
+        ],
         transaction,
       });
 
@@ -138,13 +185,15 @@ export class ProductService {
         throw new BadRequestException('Produk atau slug sudah ada');
       }
 
+      const { category_ids, ...productData } = createProductDto;
       const newProduct = await this.productRepository.create(
         {
-          ...createProductDto,
+          ...productData,
           slug: createProductDto.slug || this.slugify(createProductDto.name),
         },
         { transaction },
       );
+      await this.syncProductCategories(newProduct.id, category_ids, transaction);
       await transaction.commit();
       return newProduct;
     }
@@ -199,9 +248,22 @@ export class ProductService {
       await this.productVariantRepository.bulkCreate(variantData as any, {
         transaction,
       });
+      await this.syncProductCategories(
+        product.id,
+        createProductWithVariantDto.category_ids,
+        transaction,
+      );
       const newProduct = await this.productRepository.findOne({
         where: { id: product.id },
-        include: [{ model: ProductVariant, as: 'variants' }],
+        include: [
+          { model: ProductVariant, as: 'variants' },
+          {
+            model: ProductCategory,
+            as: 'categories',
+            attributes: ['id', 'name', 'slug', 'sort_order'],
+            through: { attributes: [] },
+          },
+        ],
         transaction,
       });
       await transaction.commit();
@@ -268,9 +330,26 @@ export class ProductService {
         );
       }
 
-      await product.update({ ...updateProductDto }, { transaction });
+      const { category_ids, ...productUpdateData } = updateProductDto;
+      if (Object.keys(productUpdateData).length > 0) {
+        await product.update(productUpdateData, { transaction });
+      }
+      await this.syncProductCategories(product.id, category_ids, transaction);
+
+      const updatedProduct = await this.productRepository.findByPk(product.id, {
+        include: [
+          { model: ProductVariant, as: 'variants' },
+          {
+            model: ProductCategory,
+            as: 'categories',
+            attributes: ['id', 'name', 'slug', 'sort_order'],
+            through: { attributes: [] },
+          },
+        ],
+        transaction,
+      });
       await transaction.commit();
-      return product;
+      return updatedProduct;
     }
     catch (error) {
       await transaction.rollback();

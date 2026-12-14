@@ -99,6 +99,15 @@ export class PublicController {
     return this.publicService.getProducts(tenantId);
   }
 
+  @Get('product-categories')
+  async getProductCategories(@Headers() headers: any) {
+    const host = headers.host || '';
+    const xTenantId = headers['x-tenant-id'];
+    const xForwardedHost = headers['x-forwarded-host'];
+    const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
+    return this.publicService.getProductCategories(tenantId);
+  }
+
   @Get('settings')
   async getSettings(@Headers() headers: any) {
     const host = headers.host || '';

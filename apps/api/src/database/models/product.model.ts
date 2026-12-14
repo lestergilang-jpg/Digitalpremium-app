@@ -2,6 +2,7 @@ import { Optional } from 'sequelize';
 import {
   AllowNull,
   AutoIncrement,
+  BelongsToMany,
   Column,
   DataType,
   HasMany,
@@ -9,6 +10,8 @@ import {
   PrimaryKey,
   Table,
 } from 'sequelize-typescript';
+import { ProductCategoryMap } from './product-category-map.model';
+import { ProductCategory, ProductCategoryAttributes } from './product-category.model';
 import {
   ProductVariant,
   ProductVariantAttributes,
@@ -19,6 +22,7 @@ export interface ProductAttributes {
   name: string;
   slug: string;
   variants?: ProductVariantAttributes[];
+  categories?: ProductCategoryAttributes[];
   created_at: Date;
   updated_at: Date;
 }
@@ -26,7 +30,7 @@ export interface ProductAttributes {
 interface ProductCreationAttributes
   extends Optional<
     ProductAttributes,
-    'id' | 'created_at' | 'updated_at' | 'variants'
+    'id' | 'created_at' | 'updated_at' | 'variants' | 'categories'
   > {}
 
 @Table({ tableName: 'product' })
@@ -52,4 +56,7 @@ export class Product extends Model<
 
   @HasMany(() => ProductVariant)
   declare variants?: ProductVariant[];
+
+  @BelongsToMany(() => ProductCategory, () => ProductCategoryMap)
+  declare categories?: ProductCategory[];
 }
