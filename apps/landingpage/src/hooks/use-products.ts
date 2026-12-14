@@ -38,6 +38,8 @@ export function useProducts(tenantId: string | null) {
       return data
     },
     enabled: !!tenantId,
+    staleTime: 0,
+    refetchOnMount: 'always',
   })
 }
 
@@ -50,5 +52,7 @@ export function useProductCategories(tenantId: string | null) {
       return data
     },
     enabled: !!tenantId,
+    staleTime: 0,
+    refetchOnMount: 'always',
   })
 }

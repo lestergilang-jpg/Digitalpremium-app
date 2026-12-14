@@ -41,5 +41,7 @@ export function useBundles(tenantId: string | null, productId?: string | null) {
       return data
     },
     enabled: !!tenantId,
+    staleTime: 0,
+    refetchOnMount: 'always',
   })
 }
