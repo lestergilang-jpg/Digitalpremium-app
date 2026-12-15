@@ -30,6 +30,7 @@ export interface BundleOrderAttributes {
   payment_status: BundlePaymentStatus;
   promo_code_id?: string | null;
   discount_amount?: number | null;
+  flash_sale_item_id?: string | null;
   expired_at: Date;
   created_at: Date;
   updated_at: Date;
@@ -37,7 +38,7 @@ export interface BundleOrderAttributes {
 
 export type BundleOrderCreationAttributes = Optional<
   BundleOrderAttributes,
-  'status' | 'payment_status' | 'promo_code_id' | 'discount_amount' | 'created_at' | 'updated_at'
+  'status' | 'payment_status' | 'promo_code_id' | 'discount_amount' | 'flash_sale_item_id' | 'created_at' | 'updated_at'
 >;
 
 @Table({ tableName: 'bundle_order' })
@@ -102,6 +103,9 @@ export class BundleOrder extends Model<
     },
   })
   declare discount_amount?: number | null;
+
+  @Column(DataType.BIGINT)
+  declare flash_sale_item_id?: string | null;
 
   @AllowNull(false)
   @Column(DataType.DATE)

@@ -122,6 +122,15 @@ export class PublicController {
     return this.publicService.getBundles(tenantId, { productId, slug });
   }
 
+  @Get('flash-sale/active')
+  async getActiveFlashSale(@Headers() headers: any) {
+    const host = headers.host || '';
+    const xTenantId = headers['x-tenant-id'];
+    const xForwardedHost = headers['x-forwarded-host'];
+    const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
+    return this.publicService.getActiveFlashSale(tenantId);
+  }
+
   @Post('bundle/payment/create')
   async createBundlePayment(
     @Headers() headers: any,

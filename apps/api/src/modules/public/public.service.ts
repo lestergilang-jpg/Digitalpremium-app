@@ -64,6 +64,7 @@ import { BundleOrder } from 'src/database/models/bundle-order.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
 import { AccountService } from '../account/account.service';
 import { CrmSyncService } from '../crm/crm-sync.service';
+import { FlashSaleService } from '../flash-sale/flash-sale.service';
 import { TenantProvisioningService } from '../tenant/tenant-provisioning.service';
 import { PromoService } from '../promo/promo.service';
 import { TaskQueueService } from '../task-queue/task-queue.service';
@@ -129,6 +130,7 @@ export class PublicService {
     private readonly whatsappService: WhatsappService,
     private readonly socketGateway: SocketGateway,
     private readonly taskQueueService: TaskQueueService,
+    private readonly flashSaleService: FlashSaleService,
     @Inject(SHORT_URL_REPOSITORY)
     private readonly shortUrlRepository: typeof ShortUrl,
     @Inject(ACCOUNT_SESSION_REPOSITORY)
@@ -403,11 +405,26 @@ export class PublicService {
         salesMap.set(String(row.product_id), Number(row.total_sales));
       });
 
-      // Merge total_sales into each product plain object
-      const result = products.map((p) => ({
-        ...(p.toJSON() as any),
-        total_sales: salesMap.get(String(p.id)) ?? 0,
-      }));
+      // Merge total_sales & active flash sale metadata into each product
+      const { itemMap: flashSaleMap } = await this.flashSaleService.getActiveFlashSaleMap(
+        tenantId,
+        transaction,
+      );
+
+      const result = products.map((p) => {
+        const plain = p.toJSON() as any;
+        const variants = Array.isArray(plain.variants)
+          ? plain.variants.map((v: any) => ({
+              ...v,
+              flash_sale: flashSaleMap.get(`VARIANT:${v.id}`) || null,
+            }))
+          : [];
+        return {
+          ...plain,
+          variants,
+          total_sales: salesMap.get(String(p.id)) ?? 0,
+        };
+      });
 
       await transaction.commit();
       return result;
@@ -536,6 +553,12 @@ export class PublicService {
         transaction,
       });
 
+      const { itemMap: flashSaleMap } = await this.flashSaleService.getActiveFlashSaleMap(
+        tenantId,
+        transaction,
+        stockMap,
+      );
+
       const formatted = bundles
         .map((bundle) => {
           const plain = bundle.toJSON() as any;
@@ -589,6 +612,7 @@ export class PublicService {
             sort_order: Number(plain.sort_order || 0),
             ...pricing,
             stock,
+            flash_sale: flashSaleMap.get(`BUNDLE:${plain.id}`) || null,
             items,
           };
         })
@@ -601,6 +625,79 @@ export class PublicService {
 
       await transaction.commit();
       return formatted;
+    }
+    catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  }
+
+  async getActiveFlashSale(tenantId: string) {
+    if (!tenantId) return { active: false, campaign: null, items: [] };
+
+    const [schemaResult] = await this.postgresProvider.rawQuery(
+      `SELECT schema_name FROM information_schema.schemata WHERE schema_name = :tenantId`,
+      { replacements: { tenantId } },
+    );
+    if (!schemaResult || (schemaResult as any[]).length === 0) {
+      return { active: false, campaign: null, items: [] };
+    }
+
+    const stockList = await this.getStockStatus(tenantId);
+    const stockMap = new Map<string, number>();
+    for (const s of stockList) {
+      stockMap.set(String(s.product_variant_id), Number(s.stock || 0));
+    }
+
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+
+      const { campaigns } = await this.flashSaleService.getActiveFlashSaleMap(
+        tenantId,
+        transaction,
+        stockMap,
+      );
+
+      const availableItems: any[] = [];
+      const seenItemKeys = new Set<string>();
+      for (const c of campaigns) {
+        for (const item of c.items) {
+          if (!item.is_available) continue;
+          const key =
+            item.item_type === 'VARIANT'
+              ? `VARIANT:${item.product_variant_id}`
+              : `BUNDLE:${item.product_bundle_id}`;
+          if (seenItemKeys.has(key)) continue;
+          seenItemKeys.add(key);
+          availableItems.push({
+            ...item,
+            campaign_title: c.title,
+            campaign_description: c.description,
+            end_at: c.end_at,
+            allow_promo: c.allow_promo,
+          });
+        }
+      }
+
+      const primaryCampaign = campaigns[0]
+        ? {
+            id: campaigns[0].id,
+            title: campaigns[0].title,
+            description: campaigns[0].description,
+            start_at: campaigns[0].start_at,
+            end_at: campaigns[0].end_at,
+            allow_promo: campaigns[0].allow_promo,
+            updated_at: campaigns[0].updated_at,
+          }
+        : null;
+
+      await transaction.commit();
+      return {
+        active: availableItems.length > 0 && Boolean(primaryCampaign),
+        campaign: primaryCampaign,
+        items: availableItems,
+      };
     }
     catch (error) {
       await transaction.rollback();
@@ -682,9 +779,19 @@ export class PublicService {
         }
       }
 
-      // 2. Price & Promo validation
+      // 2. Price, Flash Sale & Promo validation
       const orderId = `INV-${tenantId.toUpperCase()}-${Date.now()}`;
-      let grossAmount = Math.max(0, Number(bundle.bundle_price || 0));
+      const baseBundlePrice = Math.max(0, Number(bundle.bundle_price || 0));
+      const activeBundleFlashSale = await this.flashSaleService.resolveCheckoutFlashSaleItem(
+        'BUNDLE',
+        bundle.id,
+        baseBundlePrice,
+        transaction,
+      );
+      let grossAmount = activeBundleFlashSale
+        ? activeBundleFlashSale.flashPrice
+        : baseBundlePrice;
+      const flashSaleItemId = activeBundleFlashSale?.flashSaleItemId || null;
       let discountAmount = 0;
       let promoCodeId: string | null = null;
       let isBalancePromo = false;
@@ -698,6 +805,12 @@ export class PublicService {
         );
         promoCodeId = promoResult.id;
         isBalancePromo = Boolean(promoResult.is_balance_mode);
+
+        if (activeBundleFlashSale && !activeBundleFlashSale.allowPromo && !isBalancePromo) {
+          throw new BadRequestException(
+            'Paket flash sale ini tidak dapat digabung dengan kode promo diskon. Kode promo saldo refund tetap dapat digunakan.',
+          );
+        }
 
         if (!bundle.allow_promo && !isBalancePromo) {
           throw new BadRequestException(
@@ -820,6 +933,7 @@ export class PublicService {
           payment_status: isFreeCheckout ? 'PAID' : 'PENDING',
           promo_code_id: promoCodeId,
           discount_amount: discountAmount,
+          flash_sale_item_id: flashSaleItemId,
           expired_at: bundleExpiry,
         },
         { transaction },
@@ -860,6 +974,7 @@ export class PublicService {
             discount_amount: i === 0 ? discountAmount : 0,
             bundle_order_id: bundleOrder.id,
             allocated_price: allocatedPrices[i] ?? 0,
+            flash_sale_item_id: flashSaleItemId,
           },
           { transaction },
         );
@@ -899,6 +1014,10 @@ export class PublicService {
       }
       catch {
         // ignore
+      }
+
+      if (isFreeCheckout && flashSaleItemId) {
+        await this.flashSaleService.incrementSoldCount(flashSaleItemId, transaction);
       }
 
       await transaction.commit();
@@ -1015,7 +1134,17 @@ export class PublicService {
 
       // 3. Create order record (Payment Status: PENDING)
       const orderId = `INV-${tenantId.toUpperCase()}-${Date.now()}`;
-      let grossAmount = variant.price;
+      const baseVariantPrice = Math.max(0, Number(variant.price || 0));
+      const activeVariantFlashSale = await this.flashSaleService.resolveCheckoutFlashSaleItem(
+        'VARIANT',
+        variant.id,
+        baseVariantPrice,
+        transaction,
+      );
+      let grossAmount = activeVariantFlashSale
+        ? activeVariantFlashSale.flashPrice
+        : baseVariantPrice;
+      const flashSaleItemId = activeVariantFlashSale?.flashSaleItemId || null;
       let discountAmount = 0;
       let promoCodeId: string | null = null;
       let isBalancePromo = false;
@@ -1032,6 +1161,12 @@ export class PublicService {
           );
           promoCodeId = promoResult.id;
           isBalancePromo = Boolean(promoResult.is_balance_mode);
+
+          if (activeVariantFlashSale && !activeVariantFlashSale.allowPromo && !isBalancePromo) {
+            throw new BadRequestException(
+              'Produk flash sale ini tidak dapat digabung dengan kode promo diskon. Kode promo saldo refund tetap dapat digunakan.',
+            );
+          }
 
           if (isBalancePromo) {
             const lockedPromo = await this.promoCodeRepository.findOne({
@@ -1114,9 +1249,15 @@ export class PublicService {
             expired_at: voucherExpiry,
             promo_code_id: promoCodeId,
             discount_amount: discountAmount,
+            allocated_price: flashSaleItemId ? 0 : null,
+            flash_sale_item_id: flashSaleItemId,
           },
           { transaction },
         );
+
+        if (flashSaleItemId) {
+          await this.flashSaleService.incrementSoldCount(flashSaleItemId, transaction);
+        }
 
         if (promoCodeId) {
           await this.postgresProvider.rawQuery(
@@ -1269,6 +1410,8 @@ export class PublicService {
           expired_at: voucherExpiry,
           promo_code_id: promoCodeId,
           discount_amount: discountAmount,
+          allocated_price: flashSaleItemId ? grossAmount : null,
+          flash_sale_item_id: flashSaleItemId,
         },
         { transaction },
       );
@@ -1632,6 +1775,10 @@ export class PublicService {
             { payment_status: 'PAID', status: 'UNUSED' },
             { where: { bundle_order_id: bundleOrder.id }, transaction: dbTransaction },
           );
+          await this.flashSaleService.incrementSoldCount(
+            bundleOrder.flash_sale_item_id,
+            dbTransaction,
+          );
 
           if (bundleOrder.promo_code_id) {
             await this.postgresProvider.rawQuery(
@@ -1772,6 +1919,10 @@ export class PublicService {
         this.logger.log(`[PaymentNotify DEBUG] Updating voucher ${voucher.id} to PAID and UNUSED`);
         shouldSendEmail = true;
         await voucher.update({ payment_status: 'PAID', status: 'UNUSED' }, { transaction: dbTransaction });
+        await this.flashSaleService.incrementSoldCount(
+          voucher.flash_sale_item_id,
+          dbTransaction,
+        );
 
         // Update promo code usage if applicable
         if (voucher.promo_code_id) {

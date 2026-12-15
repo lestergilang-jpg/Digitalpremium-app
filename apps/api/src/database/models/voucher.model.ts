@@ -34,6 +34,7 @@ export interface VoucherAttributes {
   discount_amount?: number | null;
   bundle_order_id?: string | null;
   allocated_price?: number | null;
+  flash_sale_item_id?: string | null;
   product_variant?: ProductVariantAttributes;
   transaction?: TransactionAttributes;
   used_at?: Date | null;
@@ -59,6 +60,7 @@ interface VoucherCreationAttributes
     | 'transaction'
     | 'bundle_order_id'
     | 'allocated_price'
+    | 'flash_sale_item_id'
     | 'used_at'
     | 'created_at'
     | 'updated_at'
@@ -155,4 +157,7 @@ export class Voucher extends Model<VoucherAttributes, VoucherCreationAttributes>
 
   @Column(DataType.INTEGER)
   declare allocated_price?: number | null;
+
+  @Column(DataType.BIGINT)
+  declare flash_sale_item_id?: string | null;
 }

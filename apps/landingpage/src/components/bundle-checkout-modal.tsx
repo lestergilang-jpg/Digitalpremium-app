@@ -79,7 +79,10 @@ export function BundleCheckoutModal({ isOpen, onClose, bundle }: BundleCheckoutM
     transition: { duration: 0.4 },
   }
 
-  const finalTotal = Math.max(0, (bundle?.bundle_price || 0) - (promoData?.discount_amount || 0))
+  const flashSale = bundle?.flash_sale ?? null
+  const effectiveBundlePrice = flashSale ? flashSale.flash_price : (bundle?.bundle_price || 0)
+  const finalTotal = Math.max(0, effectiveBundlePrice - (promoData?.discount_amount || 0))
+  const canUseRegularPromo = Boolean(bundle?.allow_promo) && (flashSale ? flashSale.allow_promo : true)
 
   const handleStep1Submit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -137,11 +140,13 @@ export function BundleCheckoutModal({ isOpen, onClose, bundle }: BundleCheckoutM
     try {
       const { data } = await api.post('/public/promo/validate', {
         code: promoCode,
-        total_purchase: bundle.bundle_price,
+        total_purchase: effectiveBundlePrice,
       })
 
-      if (!bundle.allow_promo && !data.is_balance_mode) {
-        const message = 'Bundle ini tidak mendukung promo diskon reguler (hanya saldo refund)'
+      if (!canUseRegularPromo && !data.is_balance_mode) {
+        const message = flashSale && !flashSale.allow_promo
+          ? 'Flash Sale bundle tidak mendukung promo diskon reguler (hanya saldo refund)'
+          : 'Bundle ini tidak mendukung promo diskon reguler (hanya saldo refund)'
         setPromoError(message)
         toast.error(message, {
           position: 'top-center',
@@ -414,12 +419,31 @@ export function BundleCheckoutModal({ isOpen, onClose, bundle }: BundleCheckoutM
                                   {formatCurrency(bundle.normal_price)}
                                 </span>
                               </div>
-                              <div className="flex justify-between text-base font-medium text-muted-foreground">
-                                <span>Harga Paket Bundle</span>
-                                <span className="text-foreground font-semibold">
-                                  {formatCurrency(bundle.bundle_price)}
-                                </span>
-                              </div>
+                              {flashSale ? (
+                                <>
+                                  <div className="flex justify-between text-sm font-medium text-muted-foreground">
+                                    <span>Harga Bundle Normal</span>
+                                    <span className="line-through">
+                                      {formatCurrency(bundle.bundle_price)}
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between text-base font-medium text-muted-foreground">
+                                    <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-bold">
+                                      ⚡ Harga Flash Sale
+                                    </span>
+                                    <span className="text-amber-600 dark:text-amber-400 font-bold">
+                                      {formatCurrency(effectiveBundlePrice)}
+                                    </span>
+                                  </div>
+                                </>
+                              ) : (
+                                <div className="flex justify-between text-base font-medium text-muted-foreground">
+                                  <span>Harga Paket Bundle</span>
+                                  <span className="text-foreground font-semibold">
+                                    {formatCurrency(effectiveBundlePrice)}
+                                  </span>
+                                </div>
+                              )}
                               <div className="flex justify-between text-base font-medium text-muted-foreground">
                                 <span>Biaya Admin</span>
                                 <span className="text-accent-foreground font-medium">GRATIS</span>
@@ -427,11 +451,13 @@ export function BundleCheckoutModal({ isOpen, onClose, bundle }: BundleCheckoutM
 
                               <div className="pt-6 border-t border-border">
                                 <p className="text-xs font-medium text-slate-400 uppercase tracking-widest mb-2">
-                                  {bundle.allow_promo ? 'Punya Kode Promo?' : 'Kode Promo Saldo Refund?'}
+                                  {canUseRegularPromo ? 'Punya Kode Promo?' : 'Kode Promo Saldo Refund?'}
                                 </p>
-                                {!bundle.allow_promo && (
+                                {!canUseRegularPromo && (
                                   <p className="text-[11px] text-muted-foreground mb-3">
-                                    Paket bundle hanya menerima kode promo saldo refund.
+                                    {flashSale && !flashSale.allow_promo
+                                      ? 'Promo Flash Sale hanya menerima kode promo saldo refund.'
+                                      : 'Paket bundle hanya menerima kode promo saldo refund.'}
                                   </p>
                                 )}
                                 <div className="flex items-stretch border-2 border-border rounded-2xl overflow-hidden focus-within:border-primary transition-all bg-background">

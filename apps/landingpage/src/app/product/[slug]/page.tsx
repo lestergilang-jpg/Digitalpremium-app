@@ -147,39 +147,56 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
             >
               <h3 className="text-foreground font-black uppercase tracking-widest text-xs">Pilih Varian Paket</h3>
               <div className="grid grid-cols-1 gap-4">
-                {product.variants.map((variant, idx) => (
-                  <motion.button
-                    key={variant.id}
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: 0.2 + idx * 0.1 }}
-                    onClick={() => setSelectedVariant(variant)}
-                    className={`p-6 md:p-8 rounded-2xl border transition-all duration-500 text-left flex justify-between items-center group relative overflow-hidden ${
-                      selectedVariant?.id === variant.id 
-                      ? 'bg-background border-primary shadow-xl shadow-primary/20 ring-1 ring-primary' 
-                      : 'bg-muted/50 border-border hover:border-border'
-                    }`}
-                  >
-                    <div className="relative z-10">
-                      <span className={`font-black text-2xl block transition-colors mb-1 ${selectedVariant?.id === variant.id ? 'text-primary' : 'text-foreground'}`}>
-                        {variant.name}
-                      </span>
-                      <span className="text-xs text-slate-400 font-bold uppercase tracking-widest">
-                        Durasi: {formatDuration(variant.duration)}
-                      </span>
-                    </div>
-                    <div className="text-right relative z-10 flex flex-col items-end">
-                      {variant.strike_price && (
-                        <span className="text-[10px] text-slate-400 line-through font-bold mb-0.5">
-                          {formatCurrency(variant.strike_price)}
+                {product.variants.map((variant, idx) => {
+                  const variantFlash = variant.flash_sale
+                  const effectiveVariantPrice = variantFlash ? variantFlash.flash_price : variant.price
+                  const strikeVariantPrice = variantFlash
+                    ? variant.price
+                    : variant.strike_price && variant.strike_price > variant.price
+                      ? variant.strike_price
+                      : null
+                  return (
+                    <motion.button
+                      key={variant.id}
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ delay: 0.2 + idx * 0.1 }}
+                      onClick={() => setSelectedVariant(variant)}
+                      className={`p-6 md:p-8 rounded-2xl border transition-all duration-500 text-left flex justify-between items-center group relative overflow-hidden ${
+                        selectedVariant?.id === variant.id 
+                        ? 'bg-background border-primary shadow-xl shadow-primary/20 ring-1 ring-primary' 
+                        : 'bg-muted/50 border-border hover:border-border'
+                      }`}
+                    >
+                      <div className="relative z-10">
+                        <div className="flex flex-wrap items-center gap-2 mb-1">
+                          <span className={`font-black text-2xl block transition-colors ${selectedVariant?.id === variant.id ? 'text-primary' : 'text-foreground'}`}>
+                            {variant.name}
+                          </span>
+                          {variantFlash && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                              <Zap className="size-3 fill-current" />
+                              Flash Sale {variantFlash.savings_percent > 0 ? `-${variantFlash.savings_percent}%` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-xs text-slate-400 font-bold uppercase tracking-widest">
+                          Durasi: {formatDuration(variant.duration)}
                         </span>
-                      )}
-                      <span className={`font-black text-2xl md:text-3xl block transition-colors ${selectedVariant?.id === variant.id ? 'text-foreground' : 'text-foreground'}`}>
-                        {formatCurrency(variant.price)}
-                      </span>
-                    </div>
-                  </motion.button>
-                ))}
+                      </div>
+                      <div className="text-right relative z-10 flex flex-col items-end">
+                        {strikeVariantPrice && (
+                          <span className="text-[10px] text-slate-400 line-through font-bold mb-0.5">
+                            {formatCurrency(strikeVariantPrice)}
+                          </span>
+                        )}
+                        <span className={`font-black text-2xl md:text-3xl block transition-colors ${variantFlash ? 'text-amber-600 dark:text-amber-400' : 'text-foreground'}`}>
+                          {formatCurrency(effectiveVariantPrice)}
+                        </span>
+                      </div>
+                    </motion.button>
+                  )
+                })}
               </div>
             </motion.div>
 
@@ -194,6 +211,8 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
                 <div className="space-y-4">
                   {relatedBundles.map(bundle => {
                     const outOfStock = bundle.stock <= 0
+                    const bundleFlash = bundle.flash_sale
+                    const effectiveBundlePrice = bundleFlash ? bundleFlash.flash_price : bundle.bundle_price
                     return (
                       <div
                         key={bundle.id}
@@ -203,24 +222,29 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
                           <div>
                             <div className="flex flex-wrap items-center gap-2 mb-1">
                               <span className="font-black text-lg text-foreground">{bundle.name}</span>
-                              {bundle.savings_amount > 0 && (
+                              {bundleFlash ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                                  <Zap className="size-3 fill-current" />
+                                  Flash Sale {bundleFlash.savings_percent > 0 ? `-${bundleFlash.savings_percent}%` : ''}
+                                </span>
+                              ) : bundle.savings_amount > 0 ? (
                                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/15 text-emerald-600 border border-emerald-500/20">
                                   Hemat {formatCurrency(bundle.savings_amount)}
                                 </span>
-                              )}
+                              ) : null}
                             </div>
                             {bundle.description && (
                               <p className="text-xs text-muted-foreground">{bundle.description}</p>
                             )}
                           </div>
                           <div className="text-right shrink-0">
-                            {bundle.normal_price > bundle.bundle_price && (
+                            {(bundleFlash ? bundle.bundle_price > effectiveBundlePrice : bundle.normal_price > bundle.bundle_price) && (
                               <span className="text-[11px] text-slate-400 line-through block">
-                                {formatCurrency(bundle.normal_price)}
+                                {formatCurrency(bundleFlash ? bundle.bundle_price : bundle.normal_price)}
                               </span>
                             )}
-                            <span className="font-black text-xl text-primary">
-                              {formatCurrency(bundle.bundle_price)}
+                            <span className={`font-black text-xl ${bundleFlash ? 'text-amber-600 dark:text-amber-400' : 'text-primary'}`}>
+                              {formatCurrency(effectiveBundlePrice)}
                             </span>
                           </div>
                         </div>

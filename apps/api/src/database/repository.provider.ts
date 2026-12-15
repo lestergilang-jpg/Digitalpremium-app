@@ -64,6 +64,8 @@ import {
   PRODUCT_BUNDLE_REPOSITORY,
   PRODUCT_BUNDLE_ITEM_REPOSITORY,
   BUNDLE_ORDER_REPOSITORY,
+  FLASH_SALE_REPOSITORY,
+  FLASH_SALE_ITEM_REPOSITORY,
 } from 'src/constants/database.const';
 import { AccountSession } from './models/account-session.model';
 import { Customer } from './models/customer.model';
@@ -76,6 +78,8 @@ import { ProductCategoryMap } from './models/product-category-map.model';
 import { ProductBundle } from './models/product-bundle.model';
 import { ProductBundleItem } from './models/product-bundle-item.model';
 import { BundleOrder } from './models/bundle-order.model';
+import { FlashSale } from './models/flash-sale.model';
+import { FlashSaleItem } from './models/flash-sale-item.model';
 import { AccountCapital } from './models/account-capital.model';
 import { AccountLabel } from './models/account-label.model';
 import { AccountProfile } from './models/account-profile.model';
@@ -182,4 +186,6 @@ export const RepositoryProvider: Provider[] = [
   { provide: PRODUCT_BUNDLE_REPOSITORY, useValue: ProductBundle },
   { provide: PRODUCT_BUNDLE_ITEM_REPOSITORY, useValue: ProductBundleItem },
   { provide: BUNDLE_ORDER_REPOSITORY, useValue: BundleOrder },
+  { provide: FLASH_SALE_REPOSITORY, useValue: FlashSale },
+  { provide: FLASH_SALE_ITEM_REPOSITORY, useValue: FlashSaleItem },
 ];

@@ -22,7 +22,8 @@ import {
   Tags,
   Ticket,
   User,
-  } from 'lucide-react'
+  Zap,
+} from 'lucide-react'
 import { PermissionGate } from '@/dashboard/components/permission-gate'
 import { StockNotification } from '@/dashboard/components/stock-notification'
 import { AttendanceCheck } from './components/attendance-check'
@@ -60,6 +61,7 @@ const navGroups = [
       { title: 'Produk', url: '/dashboard/product', icon: Package, permission: 'product.view' },
       { title: 'Kategori Produk', url: '/dashboard/product-category', icon: Tags, permission: 'product.view' },
       { title: 'Paket Bundling', url: '/dashboard/product-bundle', icon: Layers, permission: 'product.view' },
+      { title: 'Flash Sale', url: '/dashboard/flash-sale', icon: Zap, permission: 'product.view' },
       {
         title: 'Produk di Platform',
         url: '/dashboard/platform-product',

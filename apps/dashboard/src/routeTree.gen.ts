@@ -26,6 +26,7 @@ import { Route as DashboardProductCategoryIndexRouteImport } from './routes/dash
 import { Route as DashboardProductBundleIndexRouteImport } from './routes/dashboard/product-bundle/index'
 import { Route as DashboardPlatformProductIndexRouteImport } from './routes/dashboard/platform-product/index'
 import { Route as DashboardManualBookIndexRouteImport } from './routes/dashboard/manual-book/index'
+import { Route as DashboardFlashSaleIndexRouteImport } from './routes/dashboard/flash-sale/index'
 import { Route as DashboardEmailIndexRouteImport } from './routes/dashboard/email/index'
 import { Route as DashboardEmailMessageIndexRouteImport } from './routes/dashboard/email-message/index'
 import { Route as DashboardCrmIndexRouteImport } from './routes/dashboard/crm/index'
@@ -149,6 +150,11 @@ const DashboardManualBookIndexRoute =
     path: '/manual-book/',
     getParentRoute: () => DashboardRouteRoute,
   } as any)
+const DashboardFlashSaleIndexRoute = DashboardFlashSaleIndexRouteImport.update({
+  id: '/flash-sale/',
+  path: '/flash-sale/',
+  getParentRoute: () => DashboardRouteRoute,
+} as any)
 const DashboardEmailIndexRoute = DashboardEmailIndexRouteImport.update({
   id: '/email/',
   path: '/email/',
@@ -354,6 +360,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/crm': typeof DashboardCrmIndexRoute
   '/dashboard/email-message': typeof DashboardEmailMessageIndexRoute
   '/dashboard/email': typeof DashboardEmailIndexRoute
+  '/dashboard/flash-sale': typeof DashboardFlashSaleIndexRoute
   '/dashboard/manual-book': typeof DashboardManualBookIndexRoute
   '/dashboard/platform-product': typeof DashboardPlatformProductIndexRoute
   '/dashboard/product-bundle': typeof DashboardProductBundleIndexRoute
@@ -403,6 +410,7 @@ export interface FileRoutesByTo {
   '/dashboard/crm': typeof DashboardCrmIndexRoute
   '/dashboard/email-message': typeof DashboardEmailMessageIndexRoute
   '/dashboard/email': typeof DashboardEmailIndexRoute
+  '/dashboard/flash-sale': typeof DashboardFlashSaleIndexRoute
   '/dashboard/manual-book': typeof DashboardManualBookIndexRoute
   '/dashboard/platform-product': typeof DashboardPlatformProductIndexRoute
   '/dashboard/product-bundle': typeof DashboardProductBundleIndexRoute
@@ -454,6 +462,7 @@ export interface FileRoutesById {
   '/dashboard/crm/': typeof DashboardCrmIndexRoute
   '/dashboard/email-message/': typeof DashboardEmailMessageIndexRoute
   '/dashboard/email/': typeof DashboardEmailIndexRoute
+  '/dashboard/flash-sale/': typeof DashboardFlashSaleIndexRoute
   '/dashboard/manual-book/': typeof DashboardManualBookIndexRoute
   '/dashboard/platform-product/': typeof DashboardPlatformProductIndexRoute
   '/dashboard/product-bundle/': typeof DashboardProductBundleIndexRoute
@@ -506,6 +515,7 @@ export interface FileRouteTypes {
     | '/dashboard/crm'
     | '/dashboard/email-message'
     | '/dashboard/email'
+    | '/dashboard/flash-sale'
     | '/dashboard/manual-book'
     | '/dashboard/platform-product'
     | '/dashboard/product-bundle'
@@ -555,6 +565,7 @@ export interface FileRouteTypes {
     | '/dashboard/crm'
     | '/dashboard/email-message'
     | '/dashboard/email'
+    | '/dashboard/flash-sale'
     | '/dashboard/manual-book'
     | '/dashboard/platform-product'
     | '/dashboard/product-bundle'
@@ -605,6 +616,7 @@ export interface FileRouteTypes {
     | '/dashboard/crm/'
     | '/dashboard/email-message/'
     | '/dashboard/email/'
+    | '/dashboard/flash-sale/'
     | '/dashboard/manual-book/'
     | '/dashboard/platform-product/'
     | '/dashboard/product-bundle/'
@@ -758,6 +770,13 @@ declare module '@tanstack/react-router' {
       path: '/manual-book'
       fullPath: '/dashboard/manual-book'
       preLoaderRoute: typeof DashboardManualBookIndexRouteImport
+      parentRoute: typeof DashboardRouteRoute
+    }
+    '/dashboard/flash-sale/': {
+      id: '/dashboard/flash-sale/'
+      path: '/flash-sale'
+      fullPath: '/dashboard/flash-sale'
+      preLoaderRoute: typeof DashboardFlashSaleIndexRouteImport
       parentRoute: typeof DashboardRouteRoute
     }
     '/dashboard/email/': {
@@ -1000,6 +1019,7 @@ interface DashboardRouteRouteChildren {
   DashboardCrmIndexRoute: typeof DashboardCrmIndexRoute
   DashboardEmailMessageIndexRoute: typeof DashboardEmailMessageIndexRoute
   DashboardEmailIndexRoute: typeof DashboardEmailIndexRoute
+  DashboardFlashSaleIndexRoute: typeof DashboardFlashSaleIndexRoute
   DashboardManualBookIndexRoute: typeof DashboardManualBookIndexRoute
   DashboardPlatformProductIndexRoute: typeof DashboardPlatformProductIndexRoute
   DashboardProductBundleIndexRoute: typeof DashboardProductBundleIndexRoute
@@ -1045,6 +1065,7 @@ const DashboardRouteRouteChildren: DashboardRouteRouteChildren = {
   DashboardCrmIndexRoute: DashboardCrmIndexRoute,
   DashboardEmailMessageIndexRoute: DashboardEmailMessageIndexRoute,
   DashboardEmailIndexRoute: DashboardEmailIndexRoute,
+  DashboardFlashSaleIndexRoute: DashboardFlashSaleIndexRoute,
   DashboardManualBookIndexRoute: DashboardManualBookIndexRoute,
   DashboardPlatformProductIndexRoute: DashboardPlatformProductIndexRoute,
   DashboardProductBundleIndexRoute: DashboardProductBundleIndexRoute,

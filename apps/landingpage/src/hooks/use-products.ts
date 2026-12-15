@@ -9,6 +9,8 @@ export interface ProductCategory {
   product_count?: number
 }
 
+import type { PublicFlashSaleMeta } from '@/hooks/use-flash-sale'
+
 export interface ProductVariant {
   id: string
   name: string
@@ -18,6 +20,7 @@ export interface ProductVariant {
   copy_template?: string
   description?: string
   strike_price?: number
+  flash_sale?: PublicFlashSaleMeta | null
 }
 
 export interface Product {

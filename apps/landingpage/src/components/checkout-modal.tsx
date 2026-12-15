@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { X, ShieldCheck, Loader2, AlertCircle, Shield, ReceiptText } from 'lucide-react'
+import { X, ShieldCheck, Loader2, AlertCircle, Shield, ReceiptText, Zap } from 'lucide-react'
 import { Product, ProductVariant } from '@/hooks/use-products'
 import { api } from '@/lib/api'
 import { QrisModal } from './qris-modal'
@@ -85,6 +85,11 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
   }, [variant?.id, isOpen, initialData])
 
 
+  const flashSale = variant?.flash_sale ?? null
+  const effectivePrice = flashSale ? flashSale.flash_price : (variant?.price || 0)
+  const finalTotal = Math.max(0, effectivePrice - (promoData?.discount_amount || 0))
+  const canUseRegularPromo = flashSale ? flashSale.allow_promo : true
+
   const shakeAnimation = {
     x: [0, -10, 10, -10, 10, 0],
     transition: { duration: 0.4 }
@@ -143,9 +148,20 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
     try {
       const { data } = await api.post('/public/promo/validate', {
         code: promoCode,
-        total_purchase: variant.price,
+        total_purchase: effectivePrice,
         product_variant_id: variant.id
       })
+
+      if (flashSale && !flashSale.allow_promo && !data.is_balance_mode) {
+        const message = 'Produk Flash Sale tidak mendukung promo diskon reguler (hanya saldo refund)'
+        setPromoError(message)
+        toast.error(message, {
+          position: 'top-center',
+          className: 'font-bold uppercase text-[10px] tracking-widest'
+        })
+        return
+      }
+
       setPromoData(data)
       toast.success('Kode promo berhasil dipasang!', {
         position: 'top-center',
@@ -200,7 +216,7 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
           isOpen: true,
           qrString: data.qris_string,
           orderId: data.order_id,
-          amount: (variant.price || 0) - (promoData?.discount_amount || 0),
+          amount: finalTotal,
           productName: `${product.name} - ${variant.name}`
         });
         setIsLoading(false);
@@ -215,7 +231,7 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
             variantId: variant.id,
             productName: product.name,
             variantName: variant.name,
-            price: (variant.price || 0) - (promoData?.discount_amount || 0),
+            price: finalTotal,
             paymentUrl: data.payment_url,
             formData: formData,
             promoCode: finalPromoCode
@@ -243,7 +259,7 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
       return
     }
 
-    window.location.reload()
+    onClose()
   }
 
   return (
@@ -370,9 +386,22 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                           </div>
 
                           <div className="space-y-4 flex-grow">
+                            {flashSale && (
+                              <div className="flex items-center justify-between text-sm font-medium text-muted-foreground">
+                                <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400 font-bold">
+                                  <Zap className="size-3.5 fill-current" />
+                                  Harga Normal
+                                </span>
+                                <span className="line-through">
+                                  {formatCurrency(flashSale.normal_price || variant?.price || 0)}
+                                </span>
+                              </div>
+                            )}
                             <div className="flex justify-between text-base font-medium text-muted-foreground">
-                              <span>Harga Paket</span>
-                              <span className="text-foreground">{formatCurrency(variant?.price || 0)}</span>
+                              <span>{flashSale ? 'Harga Flash Sale' : 'Harga Paket'}</span>
+                              <span className={flashSale ? 'text-amber-600 dark:text-amber-400 font-bold' : 'text-foreground'}>
+                                {formatCurrency(effectivePrice)}
+                              </span>
                             </div>
                             <div className="flex justify-between text-base font-medium text-muted-foreground">
                               <span>Biaya Admin</span>
@@ -380,7 +409,14 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                             </div>
 
                             <div className="pt-6 border-t border-border">
-                              <p className="text-xs font-medium text-slate-400 uppercase tracking-widest mb-3">Punya Kode Promo?</p>
+                              <p className="text-xs font-medium text-slate-400 uppercase tracking-widest mb-2">
+                                {canUseRegularPromo ? 'Punya Kode Promo?' : 'Kode Promo Saldo Refund?'}
+                              </p>
+                              {!canUseRegularPromo && (
+                                <p className="text-[11px] text-muted-foreground mb-3">
+                                  Promo Flash Sale hanya menerima kode promo saldo refund.
+                                </p>
+                              )}
                               <div className="flex items-stretch border-2 border-border rounded-2xl overflow-hidden focus-within:border-primary transition-all bg-background">
                                 <input 
                                   type="text" 
@@ -427,7 +463,7 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                               <div className="flex justify-between items-center py-2">
                                 <span className="text-lg font-medium text-slate-400">Total Bayar</span>
                                 <span className="text-3xl font-bold text-primary tracking-tight">
-                                  {formatCurrency(Math.max(0, (variant?.price || 0) - (promoData?.discount_amount || 0)))}
+                                  {formatCurrency(finalTotal)}
                                 </span>
                               </div>
                             </div>
@@ -438,7 +474,7 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                             className="w-full mt-6 py-5 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-black rounded-2xl transition-all flex items-center justify-center gap-3 text-base shadow-xl shadow-primary/20 active:scale-95"
                           >
                             <ShieldCheck className="size-5" />
-                            {Math.max(0, (variant?.price || 0) - (promoData?.discount_amount || 0)) === 0
+                            {finalTotal === 0
                               ? 'Klaim Gratis dengan Saldo Promo'
                               : 'Bayar Sekarang'}
                           </button>
@@ -463,12 +499,12 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
 
                     <div className="max-w-md space-y-4">
                       <h3 className="text-2xl font-black text-foreground tracking-tight">
-                        {Math.max(0, (variant?.price || 0) - (promoData?.discount_amount || 0)) === 0
+                        {finalTotal === 0
                           ? 'Klaim Voucher Gratis'
                           : 'Pembayaran Aman'}
                       </h3>
                       <p className="text-muted-foreground text-sm font-medium leading-relaxed">
-                        {Math.max(0, (variant?.price || 0) - (promoData?.discount_amount || 0)) === 0
+                        {finalTotal === 0
                           ? 'Pesanan ini 100% ditanggung saldo kode promo Anda. Voucher akan langsung diterbitkan tanpa pembayaran DOKU.'
                           : 'Anda akan dialihkan ke DOKU Gateway untuk menyelesaikan pembayaran secara aman.'}
                       </p>
@@ -477,7 +513,7 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                     <div className="w-full max-w-sm bg-muted/30 border border-border rounded-2xl p-6 space-y-2">
                       <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Total Tagihan</p>
                       <p className="text-3xl font-black text-foreground tracking-tighter">
-                        {formatCurrency(Math.max(0, (variant?.price || 0) - (promoData?.discount_amount || 0)))}
+                        {formatCurrency(finalTotal)}
                       </p>
                     </div>
 
@@ -488,7 +524,7 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                         className="w-full py-4 bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-sm rounded-xl flex items-center justify-center gap-2 shadow-lg transition-all active:scale-95 disabled:opacity-50"
                       >
                         {isLoading ? <Loader2 className="size-5 animate-spin" /> : (
-                          Math.max(0, (variant?.price || 0) - (promoData?.discount_amount || 0)) === 0
+                          finalTotal === 0
                             ? 'Terbitkan Voucher Sekarang'
                             : 'Lanjutkan'
                         )}

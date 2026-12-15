@@ -14,6 +14,8 @@ export interface PublicBundleItem {
   stock: number
 }
 
+import type { PublicFlashSaleMeta } from '@/hooks/use-flash-sale'
+
 export interface PublicBundle {
   id: string
   name: string
@@ -29,6 +31,7 @@ export interface PublicBundle {
   savings_percent: number
   stock: number
   items: PublicBundleItem[]
+  flash_sale?: PublicFlashSaleMeta | null
 }
 
 export function useBundles(tenantId: string | null, productId?: string | null) {

@@ -61,6 +61,8 @@ import { ProductCategoryMap } from './models/product-category-map.model';
 import { ProductBundle } from './models/product-bundle.model';
 import { ProductBundleItem } from './models/product-bundle-item.model';
 import { BundleOrder } from './models/bundle-order.model';
+import { FlashSale } from './models/flash-sale.model';
+import { FlashSaleItem } from './models/flash-sale-item.model';
 
 @Injectable()
 export class PostgresProvider {
@@ -154,6 +156,8 @@ export class PostgresProvider {
         ProductBundle,
         ProductBundleItem,
         BundleOrder,
+        FlashSale,
+        FlashSaleItem,
       ]);
     }
     else {

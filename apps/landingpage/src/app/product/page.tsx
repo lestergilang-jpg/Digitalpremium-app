@@ -229,6 +229,8 @@ function ProductCatalogContent() {
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-10">
                   {visibleBundles.map((bundle, idx) => {
                     const outOfStock = bundle.stock <= 0
+                    const bundleFlash = bundle.flash_sale
+                    const effectiveBundlePrice = bundleFlash ? bundleFlash.flash_price : bundle.bundle_price
                     return (
                       <motion.div
                         key={bundle.id}
@@ -241,7 +243,12 @@ function ProductCatalogContent() {
                           <div className="bg-primary/10 p-4 rounded-[24px] border border-primary/20">
                             <Layers className="size-6 text-primary" />
                           </div>
-                          {bundle.savings_amount > 0 ? (
+                          {bundleFlash ? (
+                            <div className="bg-amber-500/15 px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-widest text-amber-600 dark:text-amber-400 border border-amber-500/30 inline-flex items-center gap-1">
+                              <Zap className="size-3 fill-current" />
+                              Flash Sale {bundleFlash.savings_percent > 0 ? `${bundleFlash.savings_percent}%` : ''}
+                            </div>
+                          ) : bundle.savings_amount > 0 ? (
                             <div className="bg-emerald-500/10 px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-widest text-emerald-600 border border-emerald-500/20">
                               {bundle.badge_text || `Hemat ${formatCurrency(bundle.savings_amount)}`}
                             </div>
@@ -283,23 +290,27 @@ function ProductCatalogContent() {
                         <div className="p-4 rounded-2xl bg-primary/5 border border-primary/15 mb-6 flex items-center justify-between">
                           <div>
                             <span className="text-[10px] text-muted-foreground uppercase tracking-widest block">
-                              Harga Bundle
+                              {bundleFlash ? 'Harga Flash Sale' : 'Harga Bundle'}
                             </span>
-                            {bundle.normal_price > bundle.bundle_price && (
+                            {(bundleFlash ? bundle.bundle_price > effectiveBundlePrice : bundle.normal_price > bundle.bundle_price) && (
                               <span className="text-xs text-slate-400 line-through">
-                                {formatCurrency(bundle.normal_price)}
+                                {formatCurrency(bundleFlash ? bundle.bundle_price : bundle.normal_price)}
                               </span>
                             )}
                           </div>
                           <div className="text-right">
-                            <span className="text-xl font-black text-primary block">
-                              {formatCurrency(bundle.bundle_price)}
+                            <span className={`text-xl font-black block ${bundleFlash ? 'text-amber-600 dark:text-amber-400' : 'text-primary'}`}>
+                              {formatCurrency(effectiveBundlePrice)}
                             </span>
-                            {bundle.savings_percent > 0 && (
+                            {bundleFlash && bundleFlash.savings_percent > 0 ? (
+                              <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                                Diskon Flash Sale {bundleFlash.savings_percent}%
+                              </span>
+                            ) : bundle.savings_percent > 0 ? (
                               <span className="text-[10px] font-bold text-emerald-600">
                                 Diskon {bundle.savings_percent}%
                               </span>
-                            )}
+                            ) : null}
                           </div>
                         </div>
 
@@ -328,13 +339,23 @@ function ProductCatalogContent() {
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-10">
                 {filteredProducts.map((product, idx) => {
               const variants = product.variants || []
+              const getEffectivePrice = (v: (typeof variants)[number]) =>
+                v.flash_sale ? v.flash_sale.flash_price : v.price
               const cheapestVariant = variants.length > 0
-                ? variants.reduce((min, v) => (v.price < min.price ? v : min), variants[0])
+                ? variants.reduce(
+                    (min, v) => (getEffectivePrice(v) < getEffectivePrice(min) ? v : min),
+                    variants[0],
+                  )
                 : null
+              const cheapestFlash = cheapestVariant?.flash_sale ?? null
+              const hasAnyFlashSale = variants.some((v) => Boolean(v.flash_sale))
+              const effectivePrice = cheapestVariant ? getEffectivePrice(cheapestVariant) : 0
               const isBestSeller = bestSellerIds.has(product.id)
-              const hasStrike =
-                cheapestVariant?.strike_price &&
-                cheapestVariant.strike_price > cheapestVariant.price
+              const strikeAmount = cheapestFlash
+                ? cheapestVariant?.price
+                : cheapestVariant?.strike_price && cheapestVariant.strike_price > effectivePrice
+                  ? cheapestVariant.strike_price
+                  : null
 
               return (
                 <motion.div
@@ -347,15 +368,20 @@ function ProductCatalogContent() {
                   {/* Subtle Hover Pattern */}
                   <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] opacity-0 group-hover:opacity-[0.02] transition-opacity pointer-events-none" />
 
-                  <div className="flex items-center justify-between mb-8 relative z-10">
+                  <div className="flex items-center justify-between mb-8 relative z-10 gap-2">
                     <div className="bg-primary/10 p-4 rounded-[24px] border border-primary/20 group-hover:scale-110 group-hover:rotate-6 transition-all duration-500">
                       <Package className="size-6 text-primary" />
                     </div>
-                    {isBestSeller && (
+                    {hasAnyFlashSale ? (
+                      <div className="bg-amber-500/15 px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-widest text-amber-600 dark:text-amber-400 border border-amber-500/30 shadow-sm inline-flex items-center gap-1">
+                        <Zap className="size-3 fill-current" />
+                        Flash Sale
+                      </div>
+                    ) : isBestSeller ? (
                       <div className="bg-accent/20 px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-widest text-accent-foreground border border-accent/20 shadow-sm">
                         Best Seller
                       </div>
-                    )}
+                    ) : null}
                   </div>
 
                   <div className="mb-8 relative z-10">
@@ -388,13 +414,13 @@ function ProductCatalogContent() {
                           </span>
                         </div>
                         <div className="text-right shrink-0">
-                          {hasStrike && cheapestVariant.strike_price && (
+                          {strikeAmount && (
                             <span className="text-[10px] text-slate-400 line-through block -mb-1">
-                              {formatCurrency(cheapestVariant.strike_price)}
+                              {formatCurrency(strikeAmount)}
                             </span>
                           )}
-                          <span className="text-primary font-black text-base">
-                            {formatCurrency(cheapestVariant.price)}
+                          <span className={`font-black text-base ${cheapestFlash ? 'text-amber-600 dark:text-amber-400' : 'text-primary'}`}>
+                            {formatCurrency(effectivePrice)}
                           </span>
                         </div>
                       </Link>
