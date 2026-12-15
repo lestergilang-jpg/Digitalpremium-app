@@ -284,11 +284,11 @@ function RouteComponent() {
     },
   })
 
-  const handleAddItem = () => {
+  const buildValidatedDraftItem = (): DraftFlashSaleItem | null => {
     const targetId = itemTypePicker === 'VARIANT' ? selectedVariantId : selectedBundleId
     if (!targetId) {
       toast.error(itemTypePicker === 'VARIANT' ? 'Pilih varian produk dulu' : 'Pilih paket bundle dulu')
-      return
+      return null
     }
 
     const exists = draftItems.some(i =>
@@ -299,34 +299,38 @@ function RouteComponent() {
     )
     if (exists) {
       toast.error('Item ini sudah ada di daftar flash sale')
-      return
+      return null
     }
 
     const val = Number(discountValuePicker)
     if (Number.isNaN(val) || val < 0 || !discountValuePicker) {
       toast.error('Masukkan nilai harga/diskon yang valid')
-      return
+      return null
     }
     if (discountTypePicker === 'PERCENT' && val > 100) {
       toast.error('Diskon persen maksimal 100%')
-      return
+      return null
     }
     if (pickerPreview.flash >= pickerPreview.normal) {
       toast.error('Harga flash sale harus lebih murah dari harga normal')
-      return
+      return null
     }
 
-    setDraftItems(prev => [
-      ...prev,
-      {
-        item_type: itemTypePicker,
-        product_variant_id: itemTypePicker === 'VARIANT' ? targetId : null,
-        product_bundle_id: itemTypePicker === 'BUNDLE' ? targetId : null,
-        discount_type: discountTypePicker,
-        discount_value: Math.round(val),
-        quota: Math.max(0, Math.round(Number(quotaPicker || 0))),
-      },
-    ])
+    return {
+      item_type: itemTypePicker,
+      product_variant_id: itemTypePicker === 'VARIANT' ? targetId : null,
+      product_bundle_id: itemTypePicker === 'BUNDLE' ? targetId : null,
+      discount_type: discountTypePicker,
+      discount_value: Math.round(val),
+      quota: Math.max(0, Math.round(Number(quotaPicker || 0))),
+    }
+  }
+
+  const handleAddItem = () => {
+    const nextItem = buildValidatedDraftItem()
+    if (!nextItem) return
+
+    setDraftItems(prev => [...prev, nextItem])
     setSelectedVariantId('')
     setSelectedBundleId('')
     setDiscountValuePicker('')
@@ -377,9 +381,13 @@ function RouteComponent() {
       toast.error('Durasi jam flash sale harus lebih dari 0')
       return
     }
-    if (draftItems.length === 0) {
-      toast.error('Tambahkan minimal 1 varian produk atau bundle ke dalam flash sale')
-      return
+    let itemsToSubmit = draftItems
+    if (itemsToSubmit.length === 0) {
+      const autoItem = buildValidatedDraftItem()
+      if (!autoItem) {
+        return
+      }
+      itemsToSubmit = [autoItem]
     }
 
     const startDate = startNow ? new Date() : new Date(startAtInput)
@@ -397,7 +405,7 @@ function RouteComponent() {
       duration_hours: hours,
       is_active: isActive,
       allow_promo: allowPromo,
-      items: draftItems.map((item, idx) => ({
+      items: itemsToSubmit.map((item, idx) => ({
         ...item,
         sort_order: idx,
       })),
@@ -688,6 +696,9 @@ function RouteComponent() {
                   <Plus className="size-4 mr-1.5" />
                   Tambah ke Daftar Popup
                 </Button>
+                <p className="text-[11px] text-muted-foreground text-center">
+                  Jika hanya 1 item, boleh langsung klik tombol simpan di bawah tanpa klik tombol ini. Gunakan tombol di atas jika ingin menambah lebih dari 1 item.
+                </p>
 
                 {draftItems.length > 0 && (
                   <div className="space-y-2 pt-2 border-t">
