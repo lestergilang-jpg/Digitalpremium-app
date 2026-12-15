@@ -60,6 +60,10 @@ export class CreateFlashSaleDto {
   description?: string | null;
 
   @IsOptional()
+  @IsBoolean()
+  start_now?: boolean;
+
+  @IsOptional()
   @IsDateString()
   start_at?: string;
 
@@ -97,6 +101,10 @@ export class UpdateFlashSaleDto {
   @IsOptional()
   @IsString()
   description?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  start_now?: boolean;
 
   @IsOptional()
   @IsDateString()

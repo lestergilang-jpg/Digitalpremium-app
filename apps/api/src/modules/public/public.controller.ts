@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Headers,
   Inject,
   Param,
@@ -92,6 +93,8 @@ export class PublicController {
   }
 
   @Get('product')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
+  @Header('Pragma', 'no-cache')
   async getProducts(@Headers() headers: any) {
     const host = headers.host || '';
     const xTenantId = headers['x-tenant-id'];
@@ -101,6 +104,8 @@ export class PublicController {
   }
 
   @Get('product-categories')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
+  @Header('Pragma', 'no-cache')
   async getProductCategories(@Headers() headers: any) {
     const host = headers.host || '';
     const xTenantId = headers['x-tenant-id'];
@@ -110,6 +115,8 @@ export class PublicController {
   }
 
   @Get('bundle')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
+  @Header('Pragma', 'no-cache')
   async getBundles(
     @Headers() headers: any,
     @Query('product_id') productId?: string,
@@ -123,6 +130,8 @@ export class PublicController {
   }
 
   @Get('flash-sale/active')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
+  @Header('Pragma', 'no-cache')
   async getActiveFlashSale(@Headers() headers: any) {
     const host = headers.host || '';
     const xTenantId = headers['x-tenant-id'];

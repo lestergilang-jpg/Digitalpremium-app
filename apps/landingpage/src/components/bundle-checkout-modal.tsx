@@ -145,8 +145,8 @@ export function BundleCheckoutModal({ isOpen, onClose, bundle }: BundleCheckoutM
 
       if (!canUseRegularPromo && !data.is_balance_mode) {
         const message = flashSale && !flashSale.allow_promo
-          ? 'Flash Sale bundle tidak mendukung promo diskon reguler (hanya saldo refund)'
-          : 'Bundle ini tidak mendukung promo diskon reguler (hanya saldo refund)'
+          ? 'Flash Sale bundle tidak dapat digabung dengan kode promo diskon'
+          : 'Paket bundle ini tidak dapat digabung dengan kode promo diskon'
         setPromoError(message)
         toast.error(message, {
           position: 'top-center',
@@ -451,16 +451,9 @@ export function BundleCheckoutModal({ isOpen, onClose, bundle }: BundleCheckoutM
                               </div>
 
                               <div className="pt-6 border-t border-border">
-                                <p className="text-xs font-medium text-slate-400 uppercase tracking-widest mb-2">
-                                  {canUseRegularPromo ? 'Punya Kode Promo?' : 'Kode Promo Saldo Refund?'}
+                                <p className="text-xs font-medium text-slate-400 uppercase tracking-widest mb-3">
+                                  Punya Kode Promo?
                                 </p>
-                                {!canUseRegularPromo && (
-                                  <p className="text-[11px] text-muted-foreground mb-3">
-                                    {flashSale && !flashSale.allow_promo
-                                      ? 'Promo Flash Sale hanya menerima kode promo saldo refund.'
-                                      : 'Paket bundle hanya menerima kode promo saldo refund.'}
-                                  </p>
-                                )}
                                 <div className="flex items-stretch border-2 border-border rounded-2xl overflow-hidden focus-within:border-primary transition-all bg-background">
                                   <input
                                     type="text"

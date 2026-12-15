@@ -37,12 +37,16 @@ export function useProducts(tenantId: string | null) {
     queryKey: ['products', tenantId],
     queryFn: async () => {
       if (!tenantId) return []
-      const { data } = await api.get<Product[]>('/public/product')
+      const { data } = await api.get<Product[]>('/public/product', {
+        params: { _t: Date.now() },
+      })
       return data
     },
     enabled: !!tenantId,
     staleTime: 0,
+    gcTime: 0,
     refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
   })
 }
 
@@ -51,11 +55,15 @@ export function useProductCategories(tenantId: string | null) {
     queryKey: ['product-categories', tenantId],
     queryFn: async () => {
       if (!tenantId) return []
-      const { data } = await api.get<ProductCategory[]>('/public/product-categories')
+      const { data } = await api.get<ProductCategory[]>('/public/product-categories', {
+        params: { _t: Date.now() },
+      })
       return data
     },
     enabled: !!tenantId,
     staleTime: 0,
+    gcTime: 0,
     refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
   })
 }

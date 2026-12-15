@@ -174,6 +174,7 @@ export class FlashSaleService {
     campaign: FlashSale,
     stockMap: Map<string, number>,
     now: Date = new Date(),
+    pendingMap?: Map<string, number>,
   ) {
     const plain = campaign.toJSON() as any;
     const rawItems: any[] = Array.isArray(plain.items) ? plain.items : [];
@@ -187,6 +188,7 @@ export class FlashSaleService {
           const variant = item.product_variant;
           const vId = String(variant.id);
           const stock = stockMap.get(vId) ?? 0;
+          const pendingCount = pendingMap?.get(String(item.id)) ?? 0;
           const pricing = computeFlashSalePricing(
             Number(variant.price || 0),
             item.discount_type,
@@ -196,6 +198,7 @@ export class FlashSaleService {
             Number(item.quota || 0),
             Number(item.sold_count || 0),
             stock,
+            pendingCount,
           );
 
           return {
@@ -208,6 +211,7 @@ export class FlashSaleService {
             discount_value: Number(item.discount_value || 0),
             quota: Number(item.quota || 0),
             sold_count: Number(item.sold_count || 0),
+            pending_count: pendingCount,
             sort_order: Number(item.sort_order || 0),
             ...pricing,
             stock,
@@ -267,10 +271,12 @@ export class FlashSaleService {
             item.discount_type,
             Number(item.discount_value || 0),
           );
+          const pendingCount = pendingMap?.get(String(item.id)) ?? 0;
           const quotaInfo = computeFlashSaleRemainingQuota(
             Number(item.quota || 0),
             Number(item.sold_count || 0),
             bundleStock,
+            pendingCount,
           );
 
           return {
@@ -283,6 +289,7 @@ export class FlashSaleService {
             discount_value: Number(item.discount_value || 0),
             quota: Number(item.quota || 0),
             sold_count: Number(item.sold_count || 0),
+            pending_count: pendingCount,
             sort_order: Number(item.sort_order || 0),
             ...pricing,
             bundle_normal_price: bundlePricing.normal_price,
@@ -326,22 +333,28 @@ export class FlashSaleService {
   }
 
   private resolveTimeWindow(dto: {
+    start_now?: boolean;
     start_at?: string;
     end_at?: string;
     duration_hours?: number;
   }, existingStart?: Date): { startAt: Date; endAt: Date } {
-    const startAt = dto.start_at
-      ? new Date(dto.start_at)
-      : existingStart
-        ? new Date(existingStart)
-        : new Date();
+    const startAt = dto.start_now
+      ? new Date()
+      : dto.start_at
+        ? new Date(dto.start_at)
+        : existingStart
+          ? new Date(existingStart)
+          : new Date();
 
     if (Number.isNaN(startAt.getTime())) {
       throw new BadRequestException('Format waktu mulai flash sale tidak valid.');
     }
 
     let endAt: Date;
-    if (dto.end_at) {
+    if (dto.start_now && dto.duration_hours && Number(dto.duration_hours) > 0) {
+      endAt = new Date(startAt.getTime() + Number(dto.duration_hours) * 60 * 60 * 1000);
+    }
+    else if (dto.end_at) {
       endAt = new Date(dto.end_at);
     }
     else if (dto.duration_hours && Number(dto.duration_hours) > 0) {
@@ -529,9 +542,10 @@ export class FlashSaleService {
 
       let startAt = existing.start_at;
       let endAt = existing.end_at;
-      if (dto.start_at || dto.end_at || dto.duration_hours) {
+      if (dto.start_now || dto.start_at || dto.end_at || dto.duration_hours) {
         const resolved = this.resolveTimeWindow(
           {
+            start_now: dto.start_now,
             start_at: dto.start_at,
             end_at: dto.end_at,
             duration_hours: dto.duration_hours,
@@ -732,6 +746,64 @@ export class FlashSaleService {
     return { campaigns: formattedCampaigns, itemMap };
   }
 
+  private async getPendingReservationMap(
+    campaigns: FlashSale[],
+    transaction: Transaction,
+  ): Promise<Map<string, number>> {
+    const variantItemIds: string[] = [];
+    const bundleItemIds: string[] = [];
+    for (const c of campaigns) {
+      const rawItems = ((c.toJSON() as any).items || []) as any[];
+      for (const it of rawItems) {
+        if (it.item_type === 'VARIANT') variantItemIds.push(String(it.id));
+        else if (it.item_type === 'BUNDLE') bundleItemIds.push(String(it.id));
+      }
+    }
+
+    const pendingMap = new Map<string, number>();
+
+    if (variantItemIds.length > 0) {
+      const rows = (await this.postgresProvider.rawQuery(
+        `SELECT flash_sale_item_id, COUNT(*)::int AS pending_count
+         FROM voucher
+         WHERE flash_sale_item_id IN (:ids)
+           AND bundle_order_id IS NULL
+           AND payment_status = 'PENDING'
+           AND created_at >= NOW() - INTERVAL '10 minutes'
+         GROUP BY flash_sale_item_id`,
+        {
+          replacements: { ids: variantItemIds },
+          type: QueryTypes.SELECT,
+          transaction,
+        },
+      )) as Array<{ flash_sale_item_id: string; pending_count: number }>;
+      for (const r of rows) {
+        pendingMap.set(String(r.flash_sale_item_id), Number(r.pending_count || 0));
+      }
+    }
+
+    if (bundleItemIds.length > 0) {
+      const rows = (await this.postgresProvider.rawQuery(
+        `SELECT flash_sale_item_id, COUNT(*)::int AS pending_count
+         FROM bundle_order
+         WHERE flash_sale_item_id IN (:ids)
+           AND payment_status = 'PENDING'
+           AND created_at >= NOW() - INTERVAL '10 minutes'
+         GROUP BY flash_sale_item_id`,
+        {
+          replacements: { ids: bundleItemIds },
+          type: QueryTypes.SELECT,
+          transaction,
+        },
+      )) as Array<{ flash_sale_item_id: string; pending_count: number }>;
+      for (const r of rows) {
+        pendingMap.set(String(r.flash_sale_item_id), Number(r.pending_count || 0));
+      }
+    }
+
+    return pendingMap;
+  }
+
   async getPopupCampaigns(
     tenantId: string,
     transaction: Transaction,
@@ -758,8 +830,11 @@ export class FlashSaleService {
         this.collectVariantIdsFromCampaigns(campaigns),
         transaction,
       ));
+    const pendingMap = await this.getPendingReservationMap(campaigns, transaction);
 
-    const formatted = campaigns.map(c => this.formatCampaign(c, stockMap, now));
+    const formatted = campaigns.map(c =>
+      this.formatCampaign(c, stockMap, now, pendingMap),
+    );
     // Active campaigns come first, followed by upcoming scheduled campaigns.
     return formatted.sort((a, b) => {
       if (a.status === b.status) return 0;

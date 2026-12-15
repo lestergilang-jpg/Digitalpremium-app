@@ -39,12 +39,17 @@ export function useBundles(tenantId: string | null, productId?: string | null) {
     queryKey: ['public-bundles', tenantId, productId || 'all'],
     queryFn: async () => {
       const { data } = await api.get<PublicBundle[]>('/public/bundle', {
-        params: productId ? { product_id: productId } : undefined,
+        params: {
+          ...(productId ? { product_id: productId } : {}),
+          _t: Date.now(),
+        },
       })
       return data
     },
     enabled: !!tenantId,
     staleTime: 0,
+    gcTime: 0,
     refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
   })
 }

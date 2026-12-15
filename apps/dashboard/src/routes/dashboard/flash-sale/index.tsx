@@ -421,18 +421,37 @@ function RouteComponent() {
       }
     }
 
-    const startDate = startNow ? new Date() : new Date(startAtInput)
-    if (Number.isNaN(startDate.getTime())) {
-      toast.error('Waktu mulai tidak valid')
+    if (!startNow) {
+      const startDate = new Date(startAtInput)
+      if (Number.isNaN(startDate.getTime())) {
+        toast.error('Waktu mulai tidak valid')
+        return
+      }
+      const endDate = new Date(startDate.getTime() + hours * 3600 * 1000)
+
+      saveMutation.mutate({
+        title: title.trim(),
+        description: description.trim() || null,
+        start_now: false,
+        start_at: startDate.toISOString(),
+        end_at: endDate.toISOString(),
+        duration_hours: hours,
+        is_active: isActive,
+        allow_promo: allowPromo,
+        items: itemsToSubmit.map((item, idx) => ({
+          ...item,
+          discount_value: Math.max(0, Math.round(Number(item.discount_value || 0))),
+          quota: Math.max(0, Math.round(Number(item.quota || 0))),
+          sort_order: idx,
+        })),
+      })
       return
     }
-    const endDate = new Date(startDate.getTime() + hours * 3600 * 1000)
 
     saveMutation.mutate({
       title: title.trim(),
       description: description.trim() || null,
-      start_at: startDate.toISOString(),
-      end_at: endDate.toISOString(),
+      start_now: true,
       duration_hours: hours,
       is_active: isActive,
       allow_promo: allowPromo,

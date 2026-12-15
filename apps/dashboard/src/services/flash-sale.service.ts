@@ -70,6 +70,7 @@ export interface SaveFlashSaleItemPayload {
 export interface SaveFlashSalePayload {
   title: string
   description?: string | null
+  start_now?: boolean
   start_at?: string
   end_at?: string
   duration_hours?: number

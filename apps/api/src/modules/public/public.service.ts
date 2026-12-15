@@ -664,7 +664,6 @@ export class PublicService {
       for (const c of campaigns) {
         if (c.status !== 'ACTIVE' && c.status !== 'SCHEDULED') continue;
         for (const item of c.items) {
-          if (!item.is_available) continue;
           const key =
             item.item_type === 'VARIANT'
               ? `VARIANT:${item.product_variant_id}`
@@ -682,6 +681,14 @@ export class PublicService {
           });
         }
       }
+
+      // Show active buyable items first, then scheduled items, then sold-out items (FOMO).
+      const rankItem = (it: any) => {
+        if (it.campaign_status === 'ACTIVE' && it.is_available) return 0;
+        if (it.campaign_status === 'SCHEDULED' && it.is_available) return 1;
+        return 2;
+      };
+      availableItems.sort((a, b) => rankItem(a) - rankItem(b));
 
       const primaryCampaign = campaigns[0]
         ? {
@@ -824,13 +831,13 @@ export class PublicService {
 
         if (activeBundleFlashSale && !activeBundleFlashSale.allowPromo && !isBalancePromo) {
           throw new BadRequestException(
-            'Paket flash sale ini tidak dapat digabung dengan kode promo diskon. Kode promo saldo refund tetap dapat digunakan.',
+            'Paket flash sale ini tidak dapat digabung dengan kode promo diskon.',
           );
         }
 
         if (!bundle.allow_promo && !isBalancePromo) {
           throw new BadRequestException(
-            'Paket bundling tidak dapat digabung dengan kode promo diskon. Kode promo saldo refund tetap dapat digunakan.',
+            'Paket bundling tidak dapat digabung dengan kode promo diskon.',
           );
         }
 
@@ -1194,7 +1201,7 @@ export class PublicService {
 
           if (activeVariantFlashSale && !activeVariantFlashSale.allowPromo && !isBalancePromo) {
             throw new BadRequestException(
-              'Produk flash sale ini tidak dapat digabung dengan kode promo diskon. Kode promo saldo refund tetap dapat digunakan.',
+              'Produk flash sale ini tidak dapat digabung dengan kode promo diskon.',
             );
           }
 

@@ -42,6 +42,7 @@ export interface ActiveFlashSaleItem {
   savings_percent: number
   quota: number
   sold_count: number
+  pending_count?: number
   stock: number
   remaining_quota: number | null
   available_units: number
@@ -83,12 +84,18 @@ export function useActiveFlashSale(tenantId: string | null) {
       if (!tenantId) {
         return { active: false, campaign: null, items: [] } as ActiveFlashSaleResponse
       }
-      const { data } = await api.get<ActiveFlashSaleResponse>('/public/flash-sale/active')
+      const { data } = await api.get<ActiveFlashSaleResponse>('/public/flash-sale/active', {
+        params: { _t: Date.now() },
+      })
       return data
     },
     enabled: !!tenantId,
     staleTime: 0,
+    gcTime: 0,
     refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
+    refetchInterval: 15000,
   })
 }
 
