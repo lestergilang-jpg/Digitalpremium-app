@@ -563,33 +563,48 @@ export class FlashSaleService {
           where: { flash_sale_id: id },
           transaction,
         });
-        const soldByKey = new Map<string, number>();
+        const existingByKey = new Map<string, FlashSaleItem>();
         for (const ei of existingItems) {
           const k =
             ei.item_type === 'VARIANT'
               ? `VARIANT:${ei.product_variant_id}`
               : `BUNDLE:${ei.product_bundle_id}`;
-          soldByKey.set(k, Number(ei.sold_count || 0));
+          existingByKey.set(k, ei);
         }
 
-        await this.flashSaleItemRepository.destroy({
-          where: { flash_sale_id: id },
-          transaction,
-        });
-
+        const retainedKeys = new Set<string>();
         for (const item of preparedItems) {
           const k =
             item.item_type === 'VARIANT'
               ? `VARIANT:${item.product_variant_id}`
               : `BUNDLE:${item.product_bundle_id}`;
-          await this.flashSaleItemRepository.create(
-            {
-              flash_sale_id: id,
-              ...item,
-              sold_count: soldByKey.get(k) ?? 0,
-            },
-            { transaction },
-          );
+          retainedKeys.add(k);
+
+          const matched = existingByKey.get(k);
+          if (matched) {
+            await matched.update(
+              {
+                ...item,
+              },
+              { transaction },
+            );
+          }
+          else {
+            await this.flashSaleItemRepository.create(
+              {
+                flash_sale_id: id,
+                ...item,
+                sold_count: 0,
+              },
+              { transaction },
+            );
+          }
+        }
+
+        for (const [k, ei] of existingByKey.entries()) {
+          if (!retainedKeys.has(k)) {
+            await ei.destroy({ transaction });
+          }
         }
       }
 

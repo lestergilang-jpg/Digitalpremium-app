@@ -337,6 +337,12 @@ function RouteComponent() {
     setQuotaPicker('0')
   }
 
+  const handleUpdateDraftItem = (index: number, patch: Partial<DraftFlashSaleItem>) => {
+    setDraftItems(prev =>
+      prev.map((item, idx) => (idx === index ? { ...item, ...patch } : item)),
+    )
+  }
+
   const handleMoveDraftItem = (index: number, delta: -1 | 1) => {
     const nextIdx = index + delta
     if (nextIdx < 0 || nextIdx >= draftItems.length) return
@@ -358,6 +364,10 @@ function RouteComponent() {
     setDurationHours(String(diffHours))
     setIsActive(campaign.is_active)
     setAllowPromo(campaign.allow_promo)
+    setSelectedVariantId('')
+    setSelectedBundleId('')
+    setDiscountValuePicker('')
+    setQuotaPicker('0')
     setDraftItems(
       campaign.items.map(item => ({
         item_type: item.item_type,
@@ -368,6 +378,7 @@ function RouteComponent() {
         quota: item.quota,
       })),
     )
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -389,6 +400,26 @@ function RouteComponent() {
       }
       itemsToSubmit = [autoItem]
     }
+    else {
+      for (const item of itemsToSubmit) {
+        const info =
+          item.item_type === 'VARIANT'
+            ? variantById.get(item.product_variant_id || '')
+            : bundleById.get(item.product_bundle_id || '')
+        const base = info?.price || 0
+        if (item.discount_type === 'PERCENT' && item.discount_value > 100) {
+          toast.error('Diskon persen maksimal 100%')
+          return
+        }
+        if (base > 0) {
+          const preview = computePreviewPrice(base, item.discount_type, item.discount_value)
+          if (preview.flash >= preview.normal) {
+            toast.error(`Harga flash sale "${info?.label || 'item'}" harus lebih murah dari harga normal`)
+            return
+          }
+        }
+      }
+    }
 
     const startDate = startNow ? new Date() : new Date(startAtInput)
     if (Number.isNaN(startDate.getTime())) {
@@ -407,6 +438,8 @@ function RouteComponent() {
       allow_promo: allowPromo,
       items: itemsToSubmit.map((item, idx) => ({
         ...item,
+        discount_value: Math.max(0, Math.round(Number(item.discount_value || 0))),
+        quota: Math.max(0, Math.round(Number(item.quota || 0))),
         sort_order: idx,
       })),
     })
@@ -717,54 +750,114 @@ function RouteComponent() {
                       return (
                         <div
                           key={`${di.item_type}-${di.product_variant_id || di.product_bundle_id}`}
-                          className="flex items-center justify-between gap-2 p-2.5 rounded-lg border bg-background text-xs"
+                          className="p-3 rounded-lg border bg-background text-xs space-y-2.5"
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-semibold">
-                                {di.item_type === 'BUNDLE' ? 'BUNDLE' : 'VARIAN'}
-                              </span>
-                              <span className="font-semibold truncate">{label}</span>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-semibold">
+                                  {di.item_type === 'BUNDLE' ? 'BUNDLE' : 'VARIAN'}
+                                </span>
+                                <span className="font-semibold truncate">{label}</span>
+                              </div>
+                              <p className="text-muted-foreground mt-0.5">
+                                Flash Sale: <strong className="text-amber-500">{formatRupiah(preview.flash)}</strong>
+                                {' • '}
+                                Hemat {formatRupiah(preview.savings)} ({preview.pct}%)
+                                {di.quota > 0 ? ` • Kuota ${di.quota}` : ' • Ikuti stok'}
+                              </p>
                             </div>
-                            <p className="text-muted-foreground mt-0.5">
-                              Flash Sale: <strong className="text-amber-500">{formatRupiah(preview.flash)}</strong>
-                              {' • '}
-                              Hemat {formatRupiah(preview.savings)} ({preview.pct}%)
-                              {di.quota > 0 ? ` • Kuota ${di.quota}` : ' • Ikuti stok'}
-                            </p>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="size-7"
+                                disabled={idx === 0}
+                                onClick={() => handleMoveDraftItem(idx, -1)}
+                              >
+                                <ArrowUp className="size-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="size-7"
+                                disabled={idx === draftItems.length - 1}
+                                onClick={() => handleMoveDraftItem(idx, 1)}
+                              >
+                                <ArrowDown className="size-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="size-7 text-destructive"
+                                onClick={() =>
+                                  setDraftItems(prev => prev.filter((_, i) => i !== idx))
+                                }
+                              >
+                                <X className="size-3.5" />
+                              </Button>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              className="size-7"
-                              disabled={idx === 0}
-                              onClick={() => handleMoveDraftItem(idx, -1)}
-                            >
-                              <ArrowUp className="size-3.5" />
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              className="size-7"
-                              disabled={idx === draftItems.length - 1}
-                              onClick={() => handleMoveDraftItem(idx, 1)}
-                            >
-                              <ArrowDown className="size-3.5" />
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              className="size-7 text-destructive"
-                              onClick={() =>
-                                setDraftItems(prev => prev.filter((_, i) => i !== idx))
-                              }
-                            >
-                              <X className="size-3.5" />
-                            </Button>
+
+                          <div className="grid grid-cols-3 gap-2 pt-2 border-t border-border/60">
+                            <div className="space-y-1">
+                              <Label className="text-[10px] text-muted-foreground">Mode Harga</Label>
+                              <Select
+                                value={di.discount_type}
+                                onValueChange={v =>
+                                  handleUpdateDraftItem(idx, {
+                                    discount_type: v as FlashSaleDiscountType,
+                                  })
+                                }
+                              >
+                                <SelectTrigger className="h-8 text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="FIXED_PRICE">Harga Jadi</SelectItem>
+                                  <SelectItem value="PERCENT">Diskon %</SelectItem>
+                                  <SelectItem value="FIXED_AMOUNT">Potongan Rp</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-1">
+                              <Label className="text-[10px] text-muted-foreground">
+                                {di.discount_type === 'FIXED_PRICE'
+                                  ? 'Harga Jadi (Rp)'
+                                  : di.discount_type === 'PERCENT'
+                                    ? 'Diskon (%)'
+                                    : 'Potongan (Rp)'}
+                              </Label>
+                              <Input
+                                type="number"
+                                min={0}
+                                max={di.discount_type === 'PERCENT' ? 100 : undefined}
+                                className="h-8 text-xs"
+                                value={String(di.discount_value)}
+                                onChange={e =>
+                                  handleUpdateDraftItem(idx, {
+                                    discount_value: Math.max(0, Number(e.target.value || 0)),
+                                  })
+                                }
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label className="text-[10px] text-muted-foreground">Kuota (0=Stok)</Label>
+                              <Input
+                                type="number"
+                                min={0}
+                                className="h-8 text-xs"
+                                value={String(di.quota)}
+                                onChange={e =>
+                                  handleUpdateDraftItem(idx, {
+                                    quota: Math.max(0, Math.round(Number(e.target.value || 0))),
+                                  })
+                                }
+                              />
+                            </div>
                           </div>
                         </div>
                       )
