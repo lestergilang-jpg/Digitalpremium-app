@@ -202,7 +202,8 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
         buyer_name: formData.name,
         buyer_email: formData.email,
         buyer_whatsapp: formData.whatsapp,
-        promo_code: finalPromoCode
+        promo_code: finalPromoCode,
+        flash_sale_item_id: variant.flash_sale?.flash_sale_item_id,
       })
 
       if (data.is_free_checkout && data.voucher_code) {

@@ -1,10 +1,11 @@
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Op, Transaction } from 'sequelize';
+import { Op, QueryTypes, Transaction } from 'sequelize';
 import {
   ACCOUNT_REPOSITORY,
   ACCOUNT_USER_REPOSITORY,
@@ -731,11 +732,50 @@ export class FlashSaleService {
     return { campaigns: formattedCampaigns, itemMap };
   }
 
+  async getPopupCampaigns(
+    tenantId: string,
+    transaction: Transaction,
+    providedStockMap?: Map<string, number>,
+  ) {
+    const now = new Date();
+    const campaigns = await this.flashSaleRepository.findAll({
+      where: {
+        is_active: true,
+        end_at: { [Op.gte]: now },
+      },
+      include: this.getStandardIncludes(),
+      order: [['start_at', 'ASC'], ['end_at', 'ASC'], ['id', 'DESC']],
+      transaction,
+    });
+
+    if (campaigns.length === 0) {
+      return [];
+    }
+
+    const stockMap =
+      providedStockMap ??
+      (await this.getVariantStockMap(
+        this.collectVariantIdsFromCampaigns(campaigns),
+        transaction,
+      ));
+
+    const formatted = campaigns.map(c => this.formatCampaign(c, stockMap, now));
+    // Active campaigns come first, followed by upcoming scheduled campaigns.
+    return formatted.sort((a, b) => {
+      if (a.status === b.status) return 0;
+      return a.status === 'ACTIVE' ? -1 : 1;
+    });
+  }
+
   async resolveCheckoutFlashSaleItem(
     itemType: FlashSaleItemType,
     targetId: string,
     basePrice: number,
     transaction: Transaction,
+    options?: {
+      expectedFlashSaleItemId?: string;
+      availableStock?: number;
+    },
   ): Promise<{
     flashSaleItemId: string;
     flashPrice: number;
@@ -767,12 +807,51 @@ export class FlashSaleService {
     });
 
     if (!matchingItem || !matchingItem.flash_sale) {
+      if (options?.expectedFlashSaleItemId) {
+        throw new ConflictException(
+          'Promo Flash Sale sudah berakhir atau belum dimulai.',
+        );
+      }
       return null;
     }
 
+    const reservationTable = itemType === 'VARIANT' ? 'voucher' : 'bundle_order';
+    const extraFilter = itemType === 'VARIANT' ? 'AND bundle_order_id IS NULL' : '';
+    const pendingRows = (await this.postgresProvider.rawQuery(
+      `SELECT COUNT(*)::int AS pending_count
+       FROM ${reservationTable}
+       WHERE flash_sale_item_id = :itemId
+         ${extraFilter}
+         AND payment_status = 'PENDING'
+         AND created_at >= NOW() - INTERVAL '10 minutes'`,
+      {
+        replacements: { itemId: String(matchingItem.id) },
+        type: QueryTypes.SELECT,
+        transaction,
+      },
+    )) as Array<{ pending_count: number }>;
+    const activePendingCount = Number(pendingRows?.[0]?.pending_count || 0);
+
     const quota = Number(matchingItem.quota || 0);
     const soldCount = Number(matchingItem.sold_count || 0);
-    if (quota > 0 && soldCount >= quota) {
+    const effectiveStock =
+      typeof options?.availableStock === 'number'
+        ? options.availableStock
+        : Number.MAX_SAFE_INTEGER;
+
+    const availability = computeFlashSaleRemainingQuota(
+      quota,
+      soldCount,
+      effectiveStock,
+      activePendingCount,
+    );
+
+    if (!availability.is_available) {
+      if (options?.expectedFlashSaleItemId) {
+        throw new ConflictException(
+          'Yah, kalah cepat! Kuota Flash Sale sedang diamankan pembeli lain atau baru saja habis.',
+        );
+      }
       return null;
     }
 

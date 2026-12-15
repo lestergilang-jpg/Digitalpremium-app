@@ -20,4 +20,8 @@ export class CreateBundlePaymentDto {
   @IsString()
   @IsOptional()
   promo_code?: string;
+
+  @IsString()
+  @IsOptional()
+  flash_sale_item_id?: string;
 }

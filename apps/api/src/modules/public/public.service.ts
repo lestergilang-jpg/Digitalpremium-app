@@ -653,7 +653,7 @@ export class PublicService {
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
 
-      const { campaigns } = await this.flashSaleService.getActiveFlashSaleMap(
+      const campaigns = await this.flashSaleService.getPopupCampaigns(
         tenantId,
         transaction,
         stockMap,
@@ -662,6 +662,7 @@ export class PublicService {
       const availableItems: any[] = [];
       const seenItemKeys = new Set<string>();
       for (const c of campaigns) {
+        if (c.status !== 'ACTIVE' && c.status !== 'SCHEDULED') continue;
         for (const item of c.items) {
           if (!item.is_available) continue;
           const key =
@@ -674,6 +675,8 @@ export class PublicService {
             ...item,
             campaign_title: c.title,
             campaign_description: c.description,
+            campaign_status: c.status,
+            start_at: c.start_at,
             end_at: c.end_at,
             allow_promo: c.allow_promo,
           });
@@ -685,6 +688,7 @@ export class PublicService {
             id: campaigns[0].id,
             title: campaigns[0].title,
             description: campaigns[0].description,
+            status: campaigns[0].status,
             start_at: campaigns[0].start_at,
             end_at: campaigns[0].end_at,
             allow_promo: campaigns[0].allow_promo,
@@ -770,6 +774,7 @@ export class PublicService {
         }
       }
 
+      let minBundleStock = Number.MAX_SAFE_INTEGER;
       for (const [vId, req] of requiredByVariant.entries()) {
         const available = stockMap.get(vId) ?? 0;
         if (available < req.qty) {
@@ -777,16 +782,27 @@ export class PublicService {
             `Stok untuk ${req.label} di paket bundle ini tidak mencukupi (tersedia ${available}). Silakan hubungi admin.`,
           );
         }
+        const possibleBundles = Math.floor(available / req.qty);
+        if (possibleBundles < minBundleStock) {
+          minBundleStock = possibleBundles;
+        }
+      }
+      if (minBundleStock === Number.MAX_SAFE_INTEGER) {
+        minBundleStock = 0;
       }
 
       // 2. Price, Flash Sale & Promo validation
-      const orderId = `INV-${tenantId.toUpperCase()}-${Date.now()}`;
+      const orderId = this.generateUniqueOrderId(tenantId);
       const baseBundlePrice = Math.max(0, Number(bundle.bundle_price || 0));
       const activeBundleFlashSale = await this.flashSaleService.resolveCheckoutFlashSaleItem(
         'BUNDLE',
         bundle.id,
         baseBundlePrice,
         transaction,
+        {
+          expectedFlashSaleItemId: dto.flash_sale_item_id,
+          availableStock: minBundleStock,
+        },
       );
       let grossAmount = activeBundleFlashSale
         ? activeBundleFlashSale.flashPrice
@@ -881,28 +897,6 @@ export class PublicService {
       }
 
       const isFreeCheckout = grossAmount === 0;
-      let paymentUrl: string | null = null;
-
-      if (!isFreeCheckout) {
-        const tenantBaseUrl = await this.getTenantBaseUrl(tenantId);
-        const callbackUrl = `${tenantBaseUrl}/success?order_id=${orderId}`;
-        const dokuPayload = {
-          order: {
-            invoice_number: orderId,
-            amount: grossAmount,
-            currency: 'IDR',
-            callback_url: callbackUrl,
-            auto_redirect: true,
-          },
-          customer: {
-            name: dto.buyer_name,
-            email: dto.buyer_email,
-          },
-        };
-        const dokuResponse = await this.requestDokuCheckout(dokuPayload);
-        paymentUrl = dokuResponse.payment_url;
-      }
-
       const txn = await this.transactionRepository.create(
         {
           id: orderId,
@@ -1022,6 +1016,36 @@ export class PublicService {
 
       await transaction.commit();
 
+      let paymentUrl: string | null = null;
+      if (!isFreeCheckout) {
+        try {
+          const tenantBaseUrl = await this.getTenantBaseUrl(tenantId);
+          const callbackUrl = `${tenantBaseUrl}/success?order_id=${orderId}`;
+          const dokuPayload = {
+            order: {
+              invoice_number: orderId,
+              amount: grossAmount,
+              currency: 'IDR',
+              callback_url: callbackUrl,
+              auto_redirect: true,
+            },
+            customer: {
+              name: dto.buyer_name,
+              email: dto.buyer_email,
+            },
+          };
+          const dokuResponse = await this.requestDokuCheckout(
+            dokuPayload,
+            flashSaleItemId ? 10 : 60,
+          );
+          paymentUrl = dokuResponse.payment_url;
+        }
+        catch (err) {
+          await this.failPendingOrder(tenantId, orderId);
+          throw err;
+        }
+      }
+
       if (isFreeCheckout) {
         if (dto.buyer_whatsapp) {
           this.crmSyncService
@@ -1102,7 +1126,9 @@ export class PublicService {
       };
     }
     catch (error) {
-      await transaction.rollback();
+      if (!(transaction as any).finished) {
+        await transaction.rollback();
+      }
       throw error;
     }
   }
@@ -1133,13 +1159,17 @@ export class PublicService {
       }
 
       // 3. Create order record (Payment Status: PENDING)
-      const orderId = `INV-${tenantId.toUpperCase()}-${Date.now()}`;
+      const orderId = this.generateUniqueOrderId(tenantId);
       const baseVariantPrice = Math.max(0, Number(variant.price || 0));
       const activeVariantFlashSale = await this.flashSaleService.resolveCheckoutFlashSaleItem(
         'VARIANT',
         variant.id,
         baseVariantPrice,
         transaction,
+        {
+          expectedFlashSaleItemId: dto.flash_sale_item_id,
+          availableStock: variantStock.stock,
+        },
       );
       let grossAmount = activeVariantFlashSale
         ? activeVariantFlashSale.flashPrice
@@ -1343,27 +1373,6 @@ export class PublicService {
         };
       }
 
-      // Build DOKU callback URL with tenant subdomain or custom domain
-      const tenantBaseUrl = await this.getTenantBaseUrl(tenantId);
-      const callbackUrl = `${tenantBaseUrl}/success?order_id=${orderId}`;
-
-      const dokuPayload = {
-        order: {
-          invoice_number: orderId,
-          amount: grossAmount,
-          currency: 'IDR',
-          callback_url: callbackUrl,
-          auto_redirect: true,
-        },
-        customer: {
-          name: dto.buyer_name,
-          email: dto.buyer_email,
-        },
-      };
-
-      const dokuResponse = await this.requestDokuCheckout(dokuPayload);
-      const paymentUrl = dokuResponse.payment_url;
-
       // Skip SNAP QRIS request and use payment_url directly as requested by the user
       const qrisString = '';
 
@@ -1395,9 +1404,10 @@ export class PublicService {
       const voucherExpiry = new Date();
       voucherExpiry.setHours(voucherExpiry.getHours() + 24);
 
+      const voucherCode = this.generateRandomCode('VC', 8);
       const createdVoucher = await this.voucherRepository.create(
         {
-          id: `VC-${Date.now().toString(36).toUpperCase()}`, 
+          id: voucherCode,
           buyer_name: dto.buyer_name,
           buyer_email: dto.buyer_email,
           buyer_whatsapp: dto.buyer_whatsapp,
@@ -1429,18 +1439,49 @@ export class PublicService {
         );
       }
 
+      await transaction.commit();
+
+      let paymentUrl: string;
+      try {
+        // Build DOKU callback URL with tenant subdomain or custom domain
+        const tenantBaseUrl = await this.getTenantBaseUrl(tenantId);
+        const callbackUrl = `${tenantBaseUrl}/success?order_id=${orderId}`;
+
+        const dokuPayload = {
+          order: {
+            invoice_number: orderId,
+            amount: grossAmount,
+            currency: 'IDR',
+            callback_url: callbackUrl,
+            auto_redirect: true,
+          },
+          customer: {
+            name: dto.buyer_name,
+            email: dto.buyer_email,
+          },
+        };
+
+        const dokuResponse = await this.requestDokuCheckout(
+          dokuPayload,
+          flashSaleItemId ? 10 : 60,
+        );
+        paymentUrl = dokuResponse.payment_url;
+      }
+      catch (err) {
+        await this.failPendingOrder(tenantId, orderId);
+        throw err;
+      }
+
       // 7. Send invoice email (non-blocking)
       this.sendInvoiceEmail(
         dto.buyer_email,
         dto.buyer_name,
-        paymentUrl, 
+        paymentUrl,
         `${(variant as any).product?.name ?? 'Produk'} - ${variant.name}`,
         grossAmount,
       ).catch((err) => {
         this.logger.error(`[CreatePayment] Failed to send invoice email: ${err.message}`);
       });
-
-      await transaction.commit();
 
       if (dto.buyer_whatsapp) {
         this.crmSyncService
@@ -1461,7 +1502,9 @@ export class PublicService {
       };
     }
     catch (error) {
-      await transaction.rollback();
+      if (!(transaction as any).finished) {
+        await transaction.rollback();
+      }
       throw error;
     }
   }
@@ -1611,7 +1654,82 @@ export class PublicService {
 
   // ─── DOKU API UTILS ──────────────────────────────────────────────────────────
 
-  private async requestDokuCheckout(payload: any): Promise<{ payment_url: string }> {
+  private generateUniqueOrderId(tenantId: string): string {
+    const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+    return `INV-${tenantId.toUpperCase()}-${Date.now()}-${suffix}`;
+  }
+
+  private async releaseReservedPromoBalances(targetId: string, transaction: any): Promise<void> {
+    const reservedUsages = await this.promoBalanceUsageRepository.findAll({
+      where: {
+        voucher_id: targetId,
+        status: 'RESERVED',
+      },
+      lock: transaction.LOCK.UPDATE,
+      transaction,
+    });
+    for (const usage of reservedUsages) {
+      const refundBack = Number(usage.amount_used || 0);
+      if (refundBack > 0) {
+        await this.postgresProvider.rawQuery(
+          `UPDATE promo_code
+           SET remaining_balance = COALESCE(remaining_balance, 0) + :refundBack,
+               is_active = CASE WHEN (end_date IS NULL OR end_date > NOW()) THEN true ELSE is_active END,
+               updated_at = NOW()
+           WHERE id = :promoCodeId`,
+          {
+            replacements: { refundBack, promoCodeId: usage.promo_code_id },
+            transaction,
+          },
+        );
+      }
+      await usage.update({ status: 'RELEASED' }, { transaction });
+    }
+  }
+
+  private async failPendingOrder(tenantId: string, orderId: string): Promise<void> {
+    const cleanupTx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, cleanupTx);
+      const bundleOrder = await this.bundleOrderRepository.findOne({
+        where: { payment_id: orderId, payment_status: 'PENDING' },
+        lock: cleanupTx.LOCK.UPDATE,
+        transaction: cleanupTx,
+      });
+      if (bundleOrder) {
+        await bundleOrder.update(
+          { payment_status: 'FAILED', status: 'EXPIRED' },
+          { transaction: cleanupTx },
+        );
+        await this.voucherRepository.update(
+          { payment_status: 'FAILED', status: 'EXPIRED' },
+          { where: { bundle_order_id: bundleOrder.id }, transaction: cleanupTx },
+        );
+        await this.releaseReservedPromoBalances(bundleOrder.id, cleanupTx);
+      }
+      else {
+        const voucher = await this.voucherRepository.findOne({
+          where: { payment_id: orderId, payment_status: 'PENDING' },
+          lock: cleanupTx.LOCK.UPDATE,
+          transaction: cleanupTx,
+        });
+        if (voucher) {
+          await voucher.update(
+            { payment_status: 'FAILED', status: 'EXPIRED' },
+            { transaction: cleanupTx },
+          );
+          await this.releaseReservedPromoBalances(voucher.id, cleanupTx);
+        }
+      }
+      await cleanupTx.commit();
+    }
+    catch (cleanupErr: any) {
+      await cleanupTx.rollback();
+      this.logger.error(`[FailPendingOrder] Cleanup error for ${orderId}: ${cleanupErr.message}`);
+    }
+  }
+
+  private async requestDokuCheckout(payload: any, paymentDueMinutes = 60): Promise<{ payment_url: string }> {
     const clientId = this.configService.get<string>('doku.clientId');
     const secretKey = this.configService.get<string>('doku.secretKey') || '';
     const isProd = this.configService.get<boolean>('doku.isProduction');
@@ -1624,13 +1742,13 @@ export class PublicService {
     
     const baseUrl = isProd ? 'api.doku.com' : 'api-sandbox.doku.com';
     const targetPath = '/checkout/v1/payment';
-    const requestId = `REQ-${Date.now()}`;
+    const requestId = `REQ-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     const timestamp = new Date().toISOString().split('.')[0] + 'Z';
 
     const fullPayload = {
       ...payload,
       payment: {
-        payment_due_date: 60,
+        payment_due_date: paymentDueMinutes,
         payment_method_types: ['QRIS'],
       },
     };
@@ -1753,6 +1871,15 @@ export class PublicService {
     try {
       await this.postgresProvider.setSchema(tenantId, dbTransaction);
 
+      // Lock bundle_order row first to serialize concurrent DOKU webhooks
+      await this.postgresProvider.rawQuery(
+        `SELECT id FROM bundle_order WHERE payment_id = :orderId FOR UPDATE`,
+        {
+          replacements: { orderId },
+          transaction: dbTransaction,
+        },
+      );
+
       // Check if this payment belongs to a bundle order first
       const bundleOrder = await this.bundleOrderRepository.findOne({
         where: { payment_id: orderId },
@@ -1800,7 +1927,7 @@ export class PublicService {
             );
           }
         }
-        else if (isExpiredOrFailed) {
+        else if (isExpiredOrFailed && bundleOrder.payment_status !== 'PAID') {
           await bundleOrder.update(
             { payment_status: 'FAILED', status: 'EXPIRED' },
             { transaction: dbTransaction },
@@ -1810,31 +1937,7 @@ export class PublicService {
             { where: { bundle_order_id: bundleOrder.id }, transaction: dbTransaction },
           );
 
-          const reservedUsages = await this.promoBalanceUsageRepository.findAll({
-            where: {
-              voucher_id: bundleOrder.id,
-              status: 'RESERVED',
-            },
-            lock: dbTransaction.LOCK.UPDATE,
-            transaction: dbTransaction,
-          });
-          for (const usage of reservedUsages) {
-            const refundBack = Number(usage.amount_used || 0);
-            if (refundBack > 0) {
-              await this.postgresProvider.rawQuery(
-                `UPDATE promo_code
-                 SET remaining_balance = COALESCE(remaining_balance, 0) + :refundBack,
-                     is_active = CASE WHEN (end_date IS NULL OR end_date > NOW()) THEN true ELSE is_active END,
-                     updated_at = NOW()
-                 WHERE id = :promoCodeId`,
-                {
-                  replacements: { refundBack, promoCodeId: usage.promo_code_id },
-                  transaction: dbTransaction,
-                },
-              );
-            }
-            await usage.update({ status: 'RELEASED' }, { transaction: dbTransaction });
-          }
+          await this.releaseReservedPromoBalances(bundleOrder.id, dbTransaction);
         }
 
         let siteName = 'Volve Capital';
@@ -1895,6 +1998,15 @@ export class PublicService {
         return { ok: true };
       }
 
+      // Lock voucher row first to serialize concurrent DOKU webhooks
+      await this.postgresProvider.rawQuery(
+        `SELECT id FROM voucher WHERE payment_id = :orderId FOR UPDATE`,
+        {
+          replacements: { orderId },
+          transaction: dbTransaction,
+        },
+      );
+
       const voucher = await this.voucherRepository.findOne({
         where: { payment_id: orderId },
         include: [{ model: ProductVariant, as: 'product_variant', include: [{ model: Product, as: 'product' }] }],
@@ -1946,42 +2058,14 @@ export class PublicService {
           );
         }
       }
-      else if (isExpiredOrFailed) {
+      else if (isExpiredOrFailed && voucher.payment_status !== 'PAID') {
         await voucher.update(
           { payment_status: 'FAILED', status: 'EXPIRED' },
           { transaction: dbTransaction },
         );
 
         // Release reserved promo balance if payment failed or expired
-        const reservedUsages = await this.promoBalanceUsageRepository.findAll({
-          where: {
-            voucher_id: voucher.id,
-            status: 'RESERVED',
-          },
-          lock: dbTransaction.LOCK.UPDATE,
-          transaction: dbTransaction,
-        });
-
-        for (const usage of reservedUsages) {
-          const refundBack = Number(usage.amount_used || 0);
-          if (refundBack > 0) {
-            await this.postgresProvider.rawQuery(
-              `UPDATE promo_code
-               SET remaining_balance = COALESCE(remaining_balance, 0) + :refundBack,
-                   is_active = CASE WHEN (end_date IS NULL OR end_date > NOW()) THEN true ELSE is_active END,
-                   updated_at = NOW()
-               WHERE id = :promoCodeId`,
-              {
-                replacements: {
-                  refundBack,
-                  promoCodeId: usage.promo_code_id,
-                },
-                transaction: dbTransaction,
-              },
-            );
-          }
-          await usage.update({ status: 'RELEASED' }, { transaction: dbTransaction });
-        }
+        await this.releaseReservedPromoBalances(voucher.id, dbTransaction);
       }
 
       let siteName = 'Volve Capital';

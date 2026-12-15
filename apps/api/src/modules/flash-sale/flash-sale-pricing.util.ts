@@ -54,21 +54,24 @@ export function computeFlashSaleRemainingQuota(
   quotaRaw: number,
   soldCountRaw: number,
   availableStockRaw: number,
+  reservedPendingRaw = 0,
 ): { remaining_quota: number | null; available_units: number; is_available: boolean } {
   const quota = Math.max(0, Math.round(Number(quotaRaw || 0)));
   const soldCount = Math.max(0, Math.round(Number(soldCountRaw || 0)));
   const stock = Math.max(0, Math.round(Number(availableStockRaw || 0)));
+  const reservedPending = Math.max(0, Math.round(Number(reservedPendingRaw || 0)));
+  const effectiveStock = Math.max(0, stock - reservedPending);
 
   if (quota === 0) {
     return {
       remaining_quota: null,
-      available_units: stock,
-      is_available: stock > 0,
+      available_units: effectiveStock,
+      is_available: effectiveStock > 0,
     };
   }
 
-  const remainingQuota = Math.max(0, quota - soldCount);
-  const availableUnits = Math.min(stock, remainingQuota);
+  const remainingQuota = Math.max(0, quota - soldCount - reservedPending);
+  const availableUnits = Math.min(effectiveStock, remainingQuota);
   return {
     remaining_quota: remainingQuota,
     available_units: availableUnits,

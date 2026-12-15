@@ -64,6 +64,21 @@ describe('flash-sale-pricing.util', () => {
         is_available: false,
       });
     });
+
+    it('accounts for active pending reservations to prevent concurrent overselling', () => {
+      // Quota 1, sold 0, 1 buyer currently paying (PENDING) -> 0 left
+      expect(computeFlashSaleRemainingQuota(1, 0, 150, 1)).toEqual({
+        remaining_quota: 0,
+        available_units: 0,
+        is_available: false,
+      });
+      // Quota 0 (follows stock), stock 2, 2 buyers paying (PENDING) -> 0 left
+      expect(computeFlashSaleRemainingQuota(0, 0, 2, 2)).toEqual({
+        remaining_quota: null,
+        available_units: 0,
+        is_available: false,
+      });
+    });
   });
 
   describe('resolveFlashSaleStatus', () => {

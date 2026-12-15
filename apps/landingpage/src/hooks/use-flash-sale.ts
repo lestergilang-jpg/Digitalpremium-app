@@ -55,6 +55,8 @@ export interface ActiveFlashSaleItem {
   bundle_items?: ActiveFlashSaleBundleSubItem[]
   campaign_title: string
   campaign_description?: string | null
+  campaign_status?: 'ACTIVE' | 'SCHEDULED'
+  start_at?: string
   end_at: string
   allow_promo: boolean
 }
@@ -65,6 +67,7 @@ export interface ActiveFlashSaleResponse {
     id: string
     title: string
     description?: string | null
+    status?: 'ACTIVE' | 'SCHEDULED'
     start_at: string
     end_at: string
     allow_promo: boolean

@@ -135,7 +135,20 @@ export function FlashSalePopup() {
   const currentItem = items[activeIndex] || items[0]
   const headerTitle = currentItem.campaign_title || campaign.title
   const headerDescription = currentItem.campaign_description ?? null
-  const countdownText = formatFlashSaleCountdown(currentItem.end_at || campaign.end_at, nowMs)
+  const itemStartMs = currentItem.start_at ? new Date(currentItem.start_at).getTime() : 0
+  const isScheduled = itemStartMs > nowMs
+  const countdownTargetIso =
+    isScheduled && currentItem.start_at ? currentItem.start_at : currentItem.end_at
+  const countdownText = formatFlashSaleCountdown(countdownTargetIso, nowMs)
+  const scheduledStartLabel =
+    isScheduled && currentItem.start_at
+      ? new Date(currentItem.start_at).toLocaleString('id-ID', {
+          day: '2-digit',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : null
 
   const handleDismiss = () => {
     if (dismissKey) {
@@ -158,7 +171,8 @@ export function FlashSalePopup() {
   }
 
   const handleBuyNow = (item: ActiveFlashSaleItem) => {
-    if (!item.is_available) return
+    const startMs = item.start_at ? new Date(item.start_at).getTime() : 0
+    if (!item.is_available || startMs > Date.now()) return
     const meta = buildFlashSaleMeta(item)
 
     if (item.item_type === 'VARIANT' && item.product_variant_id) {
@@ -250,12 +264,27 @@ export function FlashSalePopup() {
               className="relative z-10 w-full max-w-md rounded-[28px] bg-background border border-border shadow-2xl overflow-hidden"
             >
               {/* Header Strip */}
-              <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-5 py-4 text-white">
+              <div
+                className={`px-5 py-4 text-white transition-colors ${
+                  isScheduled
+                    ? 'bg-gradient-to-r from-indigo-600 via-violet-600 to-fuchsia-600'
+                    : 'bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500'
+                }`}
+              >
                 <div className="flex items-start justify-between gap-3">
                   <div className="space-y-1">
                     <div className="inline-flex items-center gap-1.5 rounded-full bg-black/20 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider">
-                      <Zap className="size-3.5 fill-current" />
-                      Flash Sale Terbatas
+                      {isScheduled ? (
+                        <>
+                          <Clock className="size-3.5" />
+                          Flash Sale Segera Dimulai
+                        </>
+                      ) : (
+                        <>
+                          <Zap className="size-3.5 fill-current" />
+                          Flash Sale Terbatas
+                        </>
+                      )}
                     </div>
                     <h2 className="text-lg font-extrabold leading-snug">{headerTitle}</h2>
                     {headerDescription && (
@@ -273,16 +302,25 @@ export function FlashSalePopup() {
                   </button>
                 </div>
 
-                <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="inline-flex items-center gap-1.5 rounded-xl bg-black/20 px-3 py-1.5 font-mono font-bold tracking-wider">
                     <Clock className="size-3.5" />
-                    <span>Berakhir dalam {countdownText}</span>
-                  </div>
-                  {items.length > 1 && (
-                    <span className="rounded-full bg-black/20 px-2.5 py-1 text-[11px] font-semibold">
-                      {activeIndex + 1} / {items.length}
+                    <span>
+                      {isScheduled ? `Mulai dalam ${countdownText}` : `Berakhir dalam ${countdownText}`}
                     </span>
-                  )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {scheduledStartLabel && (
+                      <span className="rounded-full bg-black/20 px-2.5 py-1 text-[11px] font-medium">
+                        {scheduledStartLabel} WIB
+                      </span>
+                    )}
+                    {items.length > 1 && (
+                      <span className="rounded-full bg-black/20 px-2.5 py-1 text-[11px] font-semibold">
+                        {activeIndex + 1} / {items.length}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -363,14 +401,18 @@ export function FlashSalePopup() {
                       <div className="text-right space-y-1">
                         <span
                           className={`inline-block rounded-full px-2.5 py-1 text-[11px] font-bold ${
-                            currentItem.is_available
-                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                              : 'bg-destructive/15 text-destructive'
+                            !currentItem.is_available
+                              ? 'bg-destructive/15 text-destructive'
+                              : isScheduled
+                                ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400'
+                                : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                           }`}
                         >
-                          {currentItem.is_available
-                            ? `Tersisa ${currentItem.available_units} lagi`
-                            : 'Kuota / Stok Habis'}
+                          {!currentItem.is_available
+                            ? 'Kuota / Stok Habis'
+                            : isScheduled
+                              ? `Kuota Disiapkan: ${currentItem.available_units}`
+                              : `Tersisa ${currentItem.available_units} lagi`}
                         </span>
                         {currentItem.savings_amount > 0 && (
                           <p className="text-[11px] font-semibold text-muted-foreground">
@@ -384,12 +426,27 @@ export function FlashSalePopup() {
                     <div className="space-y-2 pt-1">
                       <button
                         type="button"
-                        disabled={!currentItem.is_available}
+                        disabled={isScheduled || !currentItem.is_available}
                         onClick={() => handleBuyNow(currentItem)}
-                        className="w-full py-3.5 px-5 rounded-2xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-sm shadow-lg shadow-primary/20 flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
+                        className={`w-full py-3.5 px-5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 transition-all ${
+                          isScheduled
+                            ? 'bg-muted text-muted-foreground border border-border cursor-not-allowed'
+                            : 'bg-primary hover:bg-primary/90 text-primary-foreground shadow-lg shadow-primary/20 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed'
+                        }`}
                       >
-                        <ShoppingBag className="size-4" />
-                        {currentItem.is_available ? 'Beli Sekarang' : 'Stok / Kuota Habis'}
+                        {isScheduled ? (
+                          <>
+                            <Clock className="size-4" />
+                            <span>Segera Dimulai • {countdownText}</span>
+                          </>
+                        ) : (
+                          <>
+                            <ShoppingBag className="size-4" />
+                            <span>
+                              {currentItem.is_available ? 'Beli Sekarang' : 'Stok / Kuota Habis'}
+                            </span>
+                          </>
+                        )}
                       </button>
 
                       <button
@@ -454,10 +511,18 @@ export function FlashSalePopup() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.9 }}
             onClick={handleReopen}
-            className="fixed bottom-6 left-4 md:left-6 z-[90] inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-500 to-orange-500 text-white px-4 py-2.5 text-xs font-bold shadow-lg shadow-orange-500/25 hover:brightness-105 transition-all"
+            className={`fixed bottom-6 left-4 md:left-6 z-[90] inline-flex items-center gap-2 rounded-full text-white px-4 py-2.5 text-xs font-bold shadow-lg hover:brightness-105 transition-all ${
+              isScheduled
+                ? 'bg-gradient-to-r from-indigo-600 to-violet-600 shadow-indigo-500/25'
+                : 'bg-gradient-to-r from-amber-500 to-orange-500 shadow-orange-500/25'
+            }`}
           >
-            <Zap className="size-3.5 fill-current animate-pulse" />
-            <span>Flash Sale</span>
+            {isScheduled ? (
+              <Clock className="size-3.5 animate-pulse" />
+            ) : (
+              <Zap className="size-3.5 fill-current animate-pulse" />
+            )}
+            <span>{isScheduled ? 'Segera Hadir' : 'Flash Sale'}</span>
             <span className="rounded-full bg-black/20 px-2 py-0.5 font-mono text-[11px]">
               {countdownText}
             </span>
