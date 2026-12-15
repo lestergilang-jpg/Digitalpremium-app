@@ -14,6 +14,7 @@ import type { EventBus } from "../../core/EventBus.js";
 import type { AuthCredentials } from "../../core/auth.js";
 
 // Services
+import { PLAN_MOBILE_ID } from "./constants.js";
 import { NetflixResetPasswordService } from "./services/NetflixResetPasswordService.js";
 import { NetflixAutoReloadService } from "./services/NetflixAutoReloadService.js";
 import { NetflixUpgradeService } from "./services/NetflixUpgradeService.js";
@@ -74,6 +75,14 @@ export class NetflixModule extends BaseModule {
   async autoUpgradePlan(task: Task): Promise<void> {
     const service = new NetflixUpgradeService(this as unknown as INetflixModuleContext);
     return await service.execute(task);
+  }
+
+  /**
+   * TASK: Auto Downgrade Plan ke Ponsel (Mobile)
+   */
+  async autoDowngradePlan(task: Task): Promise<void> {
+    const service = new NetflixUpgradeService(this as unknown as INetflixModuleContext);
+    return await service.execute(task, PLAN_MOBILE_ID);
   }
 
   /**

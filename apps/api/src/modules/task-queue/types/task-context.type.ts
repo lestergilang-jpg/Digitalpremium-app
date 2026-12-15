@@ -43,7 +43,10 @@ export interface NetflixAutoUpgradePayload {
   subscription_expiry: string;
   variant_name: string;
   target_bot?: string;
+  skipHttp?: boolean;
 }
+
+export type NetflixAutoDowngradePayload = NetflixAutoUpgradePayload;
 
 export interface SendWaMessagePayload {
   phoneNumber: string;

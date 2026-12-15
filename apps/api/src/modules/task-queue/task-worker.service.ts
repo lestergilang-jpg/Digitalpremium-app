@@ -9,6 +9,7 @@ import { CONSUMER_GROUP, STREAM_KEY, TASK_REFERENCE_KEY, ZSET_KEY } from 'src/co
 import {
   NETFLIX_AUTO_RELOAD,
   NETFLIX_AUTO_UPGRADE,
+  NETFLIX_AUTO_DOWNGRADE,
   NETFLIX_LOGIN_TV,
   NETFLIX_GET_TOKEN,
   NETFLIX_RESET_PASSWORD,
@@ -20,7 +21,7 @@ import { PostgresProvider } from 'src/database/postgres.provider';
 import { UnknownTaskError } from 'src/exceptions/unknown-task.error';
 import { AppLoggerService } from '../logger/logger.service';
 import { TaskHelperService } from './task-helper.service';
-import { AccountSubsEndNotifyPayload, AccountUnfreezePayload, NetflixAutoReloadPayload, NetflixAutoUpgradePayload, NetflixResetPasswordPayload } from './types/task-context.type';
+import { AccountSubsEndNotifyPayload, AccountUnfreezePayload, NetflixAutoDowngradePayload, NetflixAutoReloadPayload, NetflixAutoUpgradePayload, NetflixResetPasswordPayload } from './types/task-context.type';
 import { TaskMessage } from './types/task-message.type';
 import { TaskQueueContext } from './types/task-queue-data.type';
 import { TaskQueueUpdate } from './types/task-queue-update.type';
@@ -416,6 +417,16 @@ export class TaskWorkerService {
             completedSynchronously = true;
           }
         }
+        else if (tm.taskData.context === NETFLIX_AUTO_DOWNGRADE) {
+          const downgradeOutcome = await this.taskHelperService.netflixAutoDowngrade(
+            tm.taskData.id,
+            tm.taskData.tenant_id,
+            tm.taskData.payload as NetflixAutoDowngradePayload,
+          );
+          if (downgradeOutcome === 'HTTP_UPGRADED') {
+            completedSynchronously = true;
+          }
+        }
         else if (tm.taskData.context === NETFLIX_LOGIN_TV) {
           await this.taskHelperService.netflixLoginTv(tm.taskData.id, tm.taskData.tenant_id, tm.taskData.payload as any);
         }
@@ -441,6 +452,7 @@ export class TaskWorkerService {
           NETFLIX_RESET_PASSWORD,
           NETFLIX_AUTO_RELOAD,
           NETFLIX_AUTO_UPGRADE,
+          NETFLIX_AUTO_DOWNGRADE,
           NETFLIX_LOGIN_TV,
           NETFLIX_GET_TOKEN,
         ].includes(tm.taskData.context);

@@ -349,6 +349,26 @@ export class AccountController {
     return this.accountService.upgradeToPremiumViaHttp(request.tenant_id!, id, body);
   }
 
+  @Post(':id/downgrade')
+  @RequirePermissions('account.edit')
+  downgradeAccount(
+    @Param('id') id: string,
+    @Body() body: { target_bot?: string },
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.triggerDowngrade(request.tenant_id!, id, body?.target_bot);
+  }
+
+  @Post(':id/downgrade-http')
+  @RequirePermissions('account.edit')
+  downgradeAccountHttp(
+    @Param('id') id: string,
+    @Body() body: { auto_fallback_bot?: boolean; target_bot?: string; plan_id?: string },
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.downgradeToMobileViaHttp(request.tenant_id!, id, body);
+  }
+
   @Post(':id/login-tv')
   @RequirePermissions('account.edit')
   loginTv(

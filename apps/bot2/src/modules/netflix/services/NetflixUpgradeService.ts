@@ -1,6 +1,6 @@
 import { INetflixModuleContext } from "../interfaces/netflix-module.interface.js";
 import type { Task } from "../../../types/task.type.js";
-import { CHANGE_PLAN_URL, PLAN_PREMIUM_ID } from "../constants.js";
+import { CHANGE_PLAN_URL, PLAN_MOBILE_ID, PLAN_PREMIUM_ID } from "../constants.js";
 import { sanitizeEmail } from "../utils.js";
 import { updateNetflixPlan } from "../api.js";
 import { UPGRADE_LOCATORS } from "../locators/upgrade.js";
@@ -13,14 +13,19 @@ export class NetflixUpgradeService {
     this.authService = new NetflixAuthService(ctx);
   }
 
-  async execute(task: Task): Promise<void> {
+  async execute(task: Task, defaultTargetPlanId: string = PLAN_PREMIUM_ID): Promise<void> {
     const payload = task.payload as any;
     const email = payload.email;
     const password = payload.password;
     const accountId = payload.accountId;
+    const targetPlanId: string = String(payload.targetPlanId || defaultTargetPlanId);
+    const isDowngrade = targetPlanId === PLAN_MOBILE_ID;
+    const targetLabel = isDowngrade ? 'Ponsel' : 'Premium';
+    const actionLabel = isDowngrade ? 'downgrade' : 'upgrade';
+    const logTag = isDowngrade ? '[AutoDowngrade]' : '[AutoUpgrade]';
 
     const contextName = sanitizeEmail(email);
-    this.ctx.logger.info(`[AutoUpgrade][${email}] Memulai proses upgrade ke Premium...`);
+    this.ctx.logger.info(`${logTag}[${email}] Memulai proses ${actionLabel} ke ${targetLabel} (ID: ${targetPlanId})...`);
 
     const context = await this.ctx.getOrCreateContext(contextName);
     const page = await context.newPage();
@@ -46,30 +51,47 @@ export class NetflixUpgradeService {
       }
 
       // STEP 2: Tunggu halaman changeplan siap, lalu cek status plan
-      this.ctx.logger.info(`[AutoUpgrade][${email}] Menunggu halaman changeplan siap...`);
-      
-      const premiumChoice = page.locator(UPGRADE_LOCATORS.planChoice(PLAN_PREMIUM_ID));
-      
+      this.ctx.logger.info(`${logTag}[${email}] Menunggu halaman changeplan siap...`);
+
+      const targetChoice = page.locator(UPGRADE_LOCATORS.planChoice(targetPlanId));
+
       try {
-        await premiumChoice.waitFor({ state: 'visible', timeout: 15000 });
-      } catch (err) {
-        // Jika label tidak muncul, URL mungkin berubah (redirect ke membership)
-        this.ctx.logger.warn(`[AutoUpgrade][${email}] Label plan tidak ditemukan (URL: ${page.url()}). Mungkin sudah Premium atau belum bisa upgrade.`);
-        throw new Error(`Label plan Premium tidak ditemukan pada URL: ${page.url()}`);
+        await targetChoice.waitFor({ state: 'visible', timeout: 6000 });
+      } catch (_) {
+        if (isDowngrade) {
+          this.ctx.logger.info(`${logTag}[${email}] Paket ${targetLabel} belum terlihat, mencoba klik "Lihat semua paket"...`);
+          const seeAllBtn = page.locator(UPGRADE_LOCATORS.seeAllPlansButton);
+          const hasSeeAllUia = await seeAllBtn.first().isVisible({ timeout: 2500 }).catch(() => false);
+          if (hasSeeAllUia) {
+            await seeAllBtn.first().click();
+          } else {
+            const seeAllTextBtn = page.locator('button, a').filter({ hasText: /see all plans|lihat semua paket|semua paket/i });
+            const hasSeeAllText = await seeAllTextBtn.first().isVisible({ timeout: 2500 }).catch(() => false);
+            if (hasSeeAllText) {
+              await seeAllTextBtn.first().click();
+            }
+          }
+        }
+        try {
+          await targetChoice.waitFor({ state: 'visible', timeout: 10000 });
+        } catch (_) {
+          this.ctx.logger.warn(`${logTag}[${email}] Label plan ${targetLabel} tidak ditemukan (URL: ${page.url()}).`);
+          throw new Error(`Label plan ${targetLabel} tidak ditemukan pada URL: ${page.url()}`);
+        }
       }
 
-      // Cek apakah Premium sudah aktif (selected-indicator ada di label Premium)
-      const alreadyPremium = await page.locator(UPGRADE_LOCATORS.selectedIndicator(PLAN_PREMIUM_ID)).isVisible();
-      if (alreadyPremium) {
-        this.ctx.logger.warn(`[AutoUpgrade][${email}] Akun sudah menggunakan paket Premium. Proses selesai.`);
+      // Cek apakah paket target sudah aktif
+      const alreadyOnTarget = await page.locator(UPGRADE_LOCATORS.selectedIndicator(targetPlanId)).isVisible();
+      if (alreadyOnTarget) {
+        this.ctx.logger.warn(`${logTag}[${email}] Akun sudah menggunakan paket ${targetLabel}. Proses selesai.`);
         try {
-          await updateNetflixPlan(this.ctx.apiBaseUrl, this.ctx.authCredentials, accountId, 'Premium');
+          await updateNetflixPlan(this.ctx.apiBaseUrl, this.ctx.authCredentials, accountId, isDowngrade ? 'Mobile' : 'Premium');
         } catch (_) {}
         return;
       }
 
-      this.ctx.logger.info(`[AutoUpgrade][${email}] Mengklik pilihan plan Premium (ID: ${PLAN_PREMIUM_ID})...`);
-      await premiumChoice.click();
+      this.ctx.logger.info(`${logTag}[${email}] Mengklik pilihan plan ${targetLabel} (ID: ${targetPlanId})...`);
+      await targetChoice.click();
       await this.ctx.sleep(1500);
 
       // STEP 3: Klik Lanjutkan
@@ -215,21 +237,23 @@ export class NetflixUpgradeService {
       }
 
       if (isSuccess) {
-        this.ctx.logger.info(`[AutoUpgrade][${email}] 🎉 UPGRADE PAKET PREMIUM BERHASIL! URL akhir: ${currentUrl}`);
-        try {
-          await updateNetflixPlan(this.ctx.apiBaseUrl, this.ctx.authCredentials, accountId, 'Premium');
-          this.ctx.logger.info(`[AutoUpgrade][${email}] Database berhasil diperbarui ke Premium.`);
-        } catch (dbErr) {
-          this.ctx.logger.warn(`[AutoUpgrade][${email}] Gagal update plan di DB: ${dbErr instanceof Error ? dbErr.message : String(dbErr)}`);
+        this.ctx.logger.info(`${logTag}[${email}] 🎉 ${actionLabel.toUpperCase()} PAKET ${targetLabel.toUpperCase()} BERHASIL! URL akhir: ${currentUrl}`);
+        if (!isDowngrade) {
+          try {
+            await updateNetflixPlan(this.ctx.apiBaseUrl, this.ctx.authCredentials, accountId, 'Premium');
+            this.ctx.logger.info(`${logTag}[${email}] Database berhasil diperbarui ke Premium.`);
+          } catch (dbErr) {
+            this.ctx.logger.warn(`${logTag}[${email}] Gagal update plan di DB: ${dbErr instanceof Error ? dbErr.message : String(dbErr)}`);
+          }
         }
       } else {
-        this.ctx.logger.warn(`[AutoUpgrade][${email}] ❌ Status sukses TIDAK terdeteksi. URL akhir: ${currentUrl}`);
-        throw new Error(`Upgrade selesai namun sukses tidak terdeteksi. URL: ${currentUrl}`);
+        this.ctx.logger.warn(`${logTag}[${email}] ❌ Status sukses TIDAK terdeteksi. URL akhir: ${currentUrl}`);
+        throw new Error(`${actionLabel} selesai namun sukses tidak terdeteksi. URL: ${currentUrl}`);
       }
 
     } catch (error) {
       this.ctx.logger.error(
-        `[AutoUpgrade] Gagal upgrade akun ${email}: ${error instanceof Error ? error.message : String(error)}`,
+        `${logTag} Gagal ${actionLabel} akun ${email}: ${error instanceof Error ? error.message : String(error)}`,
         { instanceId: this.ctx.instanceId },
       );
       throw error;

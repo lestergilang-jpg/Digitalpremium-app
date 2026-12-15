@@ -8,6 +8,14 @@ export interface NetflixProfileSummary {
   pin?: string | null;
 }
 
+export interface NetflixPendingPlanChange {
+  planId?: string | null;
+  planName: string;
+  planPrice?: string | null;
+  videoQuality?: string | null;
+  effectiveDate?: string | null;
+}
+
 export interface NetflixLiveDetailsResult {
   status: 'OK' | 'NO_SESSION' | 'SESSION_EXPIRED' | 'RATE_LIMITED' | 'ERROR';
   message?: string;
@@ -18,6 +26,7 @@ export interface NetflixLiveDetailsResult {
   planPrice?: string | null;
   videoQuality?: string | null;
   nextBillingDate?: string | null;
+  pendingPlanChange?: NetflixPendingPlanChange | null;
   isMembershipActive?: boolean;
   profiles?: NetflixProfileSummary[];
   paymentRetry?: {
@@ -141,8 +150,111 @@ function cleanNetflixJsonString(raw?: string | null): string | null {
   return raw
     .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
     .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\\//g, '/')
     .replace(/\u00a0/g, ' ')
     .trim();
+}
+
+const ID_MONTH_NAMES = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+
+function formatEffectiveDateId(raw?: string | null): string | null {
+  if (!raw) return null;
+  const match = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!match) return raw;
+  const day = Number(match[1]);
+  const monthIdx = Number(match[2]) - 1;
+  const year = match[3];
+  if (monthIdx < 0 || monthIdx >= ID_MONTH_NAMES.length) return raw;
+  return `${day} ${ID_MONTH_NAMES[monthIdx]} ${year}`;
+}
+
+function extractBalancedJsonObject(source: string, markerRegex: RegExp): string | null {
+  const match = markerRegex.exec(source);
+  if (!match) return null;
+  const braceStart = source.indexOf('{', match.index);
+  if (braceStart === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = braceStart; i < source.length; i++) {
+    const ch = source[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (inString) continue;
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        return source.slice(braceStart, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
+function extractPendingPlanChange(
+  html: string,
+  currentPlanId?: string | null,
+  currentPlanName?: string | null,
+): NetflixPendingPlanChange | null {
+  const rawEffectiveDate = extractNetflixField(html, 'nextPlanEffectiveDate');
+  const nextPlanBlock =
+    extractBalancedJsonObject(html, /"nextPlan"\s*:\s*\{\s*"fieldType"\s*:\s*"Group"/) ||
+    extractBalancedJsonObject(html, /"nextPlan"\s*:\s*\{\s*"__typename"\s*:\s*"GrowthCustomerPlanPackage"/);
+
+  if (!nextPlanBlock) return null;
+
+  const planId = extractNetflixField(nextPlanBlock, 'planId');
+  const rawName =
+    extractNetflixField(nextPlanBlock, 'localizedPlanName') ||
+    extractNetflixField(nextPlanBlock, 'name');
+  const planPrice =
+    extractNetflixField(nextPlanBlock, 'planPrice') ||
+    extractNetflixField(nextPlanBlock, 'priceFormatted');
+  const videoQuality = extractNetflixField(nextPlanBlock, 'videoQuality');
+  const effectiveDate = formatEffectiveDateId(rawEffectiveDate);
+  const planName =
+    rawName || resolveNetflixPlanName(planId, planPrice, videoQuality);
+
+  if (!planName && !planId) return null;
+  if (!effectiveDate && planId && currentPlanId && planId === currentPlanId) {
+    return null;
+  }
+  if (!effectiveDate && !planId && planName && currentPlanName && planName === currentPlanName) {
+    return null;
+  }
+
+  return {
+    planId: planId || null,
+    planName: planName || `Plan #${planId}`,
+    planPrice: planPrice || null,
+    videoQuality: videoQuality || null,
+    effectiveDate: effectiveDate || null,
+  };
 }
 
 /**
@@ -337,6 +449,7 @@ export async function fetchNetflixSettingsDetail(
   planPrice: string | null;
   planId: string | null;
   videoQuality: string | null;
+  pendingPlanChange: NetflixPendingPlanChange | null;
   isMembershipActive: boolean;
   detectedOwnerGuid?: string | null;
 }> {
@@ -365,6 +478,7 @@ export async function fetchNetflixSettingsDetail(
       planPrice: null,
       planId: null,
       videoQuality: null,
+      pendingPlanChange: null,
       isMembershipActive: false,
     };
   }
@@ -385,6 +499,7 @@ export async function fetchNetflixSettingsDetail(
       planPrice: null,
       planId: null,
       videoQuality: null,
+      pendingPlanChange: null,
       isMembershipActive: false,
     };
   }
@@ -395,6 +510,7 @@ export async function fetchNetflixSettingsDetail(
   const videoQuality = extractNetflixField(html, 'videoQuality');
   const localizedPlanName = extractNetflixField(html, 'localizedPlanName');
   const detectedOwnerGuid = extractNetflixField(html, 'ownerGuid');
+  const pendingPlanChange = extractPendingPlanChange(html, planId, localizedPlanName);
 
   const membershipStatusMatch = html.match(/"membershipStatus"\s*:\s*"([^"]+)"/)?.[1];
   const isMembershipActive = membershipStatusMatch
@@ -408,6 +524,7 @@ export async function fetchNetflixSettingsDetail(
     planPrice,
     planId,
     videoQuality,
+    pendingPlanChange,
     isMembershipActive,
     detectedOwnerGuid,
   };

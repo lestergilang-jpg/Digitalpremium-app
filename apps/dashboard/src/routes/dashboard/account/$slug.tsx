@@ -53,6 +53,7 @@ import {
   Timer,
   TimerOff,
   Trash2,
+  TrendingDown,
   TrendingUp,
   UserPlus,
   Wallet,
@@ -1245,6 +1246,34 @@ function RouteComponent() {
     },
   })
 
+  const triggerDowngradeMutation = useMutation({
+    mutationFn: (accountId: string) => {
+      const targetBot = localStorage.getItem('local_target_bot') || undefined
+      return accountService.downgradeAccountHttp(accountId, {
+        auto_fallback_bot: true,
+        target_bot: targetBot,
+      })
+    },
+    onSuccess: (data) => {
+      hideAlertDialog()
+      if (data.method === 'bot_fallback') {
+        toast.info(data.message || 'Dialihkan ke Bot Downgrade Ponsel...', { duration: 8000 })
+      }
+      else {
+        toast.success(data.message || 'Downgrade ke Ponsel berhasil diproses via HTTP!', {
+          duration: 8000,
+          description: data.email
+            ? `${data.email}${data.previousPlanName ? ` (${data.previousPlanName} → ${data.planName || 'Ponsel'})` : ''}`
+            : undefined,
+        })
+      }
+    },
+    onError: (error: Error) => {
+      hideAlertDialog()
+      toast.error(`Gagal downgrade ke Ponsel: ${error.message}`)
+    },
+  })
+
   const fetchNetflixDetailMutation = useMutation({
     mutationFn: async ({ accountId, refresh }: { accountId: string, refresh?: boolean }) => {
       return accountService.getNetflixLiveDetails(accountId, refresh)
@@ -1513,6 +1542,28 @@ function RouteComponent() {
       confirmText: 'Upgrade Sekarang',
       isConfirming: triggerUpgradeMutation.isPending,
       onConfirm: () => triggerUpgradeMutation.mutate(account.id),
+    })
+  }
+
+  const handleTriggerDowngrade = (account: Account) => {
+    showAlertDialog({
+      title: 'Downgrade ke Ponsel (HTTP)?',
+      description: (
+        <>
+          Downgrade paket akun
+          {' '}
+          <span className="font-bold">{account.email.email}</span>
+          {' '}
+          ke
+          {' '}
+          <span className="font-bold">Ponsel (Mobile)</span>
+          {' '}
+          via HTTP? Di Netflix, penurunan paket umumnya berlaku mulai tanggal tagihan berikutnya. Jika cookie sesi belum tersedia atau kedaluwarsa, sistem otomatis mengalihkan ke Bot.
+        </>
+      ),
+      confirmText: 'Downgrade Sekarang',
+      isConfirming: triggerDowngradeMutation.isPending,
+      onConfirm: () => triggerDowngradeMutation.mutate(account.id),
     })
   }
 
@@ -1854,6 +1905,10 @@ function RouteComponent() {
                             <TrendingUp className="mr-2 h-4 w-4" />
                             Bulk Upgrade Premium
                           </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => handleBulkActionClick('auto_downgrade')}>
+                            <TrendingDown className="mr-2 h-4 w-4" />
+                            Bulk Downgrade Ponsel
+                          </DropdownMenuItem>
                         </>
                       )}
                       <DropdownMenuItem onSelect={() => handleBulkActionClick('clear')}>
@@ -2044,6 +2099,18 @@ function RouteComponent() {
                                     </span>
                                     {' '}
                                     Upgrade Premium
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    disabled={triggerDowngradeMutation.isPending && triggerDowngradeMutation.variables === account.id}
+                                    onSelect={() => handleTriggerDowngrade(account)}
+                                  >
+                                    <span>
+                                      {triggerDowngradeMutation.isPending && triggerDowngradeMutation.variables === account.id
+                                        ? <Loader2 className="animate-spin" />
+                                        : <TrendingDown />}
+                                    </span>
+                                    {' '}
+                                    Downgrade Ponsel
                                   </DropdownMenuItem>
                                   <DropdownMenuItem
                                     onSelect={() => handleOpenLoginTvHttp(account)}

@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   CreditCard,
+  Info,
   Loader2,
   Lock,
   MonitorPlay,
@@ -296,6 +297,20 @@ export function NetflixAccountDetailDialog({
                           <p className="font-semibold text-sm">{data.videoQuality || '-'}</p>
                           <p className="text-xs text-muted-foreground">Real-time dari /settings</p>
                         </div>
+
+                        {data.pendingPlanChange && (
+                          <div className="rounded-md border border-sky-500/40 bg-sky-500/10 px-3 py-2.5 flex items-start gap-2 text-xs text-sky-400 col-span-2">
+                            <Info className="size-4 shrink-0 mt-0.5" />
+                            <p className="leading-relaxed">
+                              Paketmu akan berubah menjadi
+                              {' '}
+                              <span className="font-semibold">{data.pendingPlanChange.planName}</span>
+                              {data.pendingPlanChange.effectiveDate ? ` pada ${data.pendingPlanChange.effectiveDate}` : ''}
+                              .
+                              {data.pendingPlanChange.planPrice ? ` (${data.pendingPlanChange.planPrice})` : ''}
+                            </p>
+                          </div>
+                        )}
 
                         <div className="rounded-md border p-3 space-y-1 col-span-2">
                           <div className="flex items-center justify-between gap-2 flex-wrap">

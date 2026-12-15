@@ -5,6 +5,7 @@ const MOBILE_UA =
 
 const DEFAULT_BUILD_ID = process.env.NETFLIX_WEB_APP_VERSION || 'vf7eddfd4';
 const HAWKINS_VERSION = process.env.NETFLIX_HAWKINS_VERSION || '6.1.1';
+const DEFAULT_MOBILE_PLAN_ID = process.env.NETFLIX_MOBILE_PLAN_ID || '4120';
 const DEFAULT_PREMIUM_PLAN_ID = process.env.NETFLIX_PREMIUM_PLAN_ID || '3108';
 const DEFAULT_PRICE_TIER = process.env.NETFLIX_PREMIUM_PRICE_TIER || 'ID_TIER2008';
 
@@ -23,8 +24,11 @@ const UPGRADE_PQ = {
     process.env.NETFLIX_PQ_CHANGE_PLAN_UPDATE || '4c974f2c-fab5-4a74-8adf-836ccba0ae1a',
 };
 
+export type NetflixPlanDirection = 'upgrade' | 'downgrade';
+
 export interface NetflixUpgradeHttpOptions {
   targetPlanId?: string;
+  direction?: NetflixPlanDirection;
   waitForOtp?: (requestedAt: Date) => Promise<string | null>;
   log?: (msg: string) => void;
 }
@@ -34,6 +38,7 @@ export interface NetflixUpgradeHttpResult {
   status:
     | 'SUCCESS'
     | 'ALREADY_PREMIUM'
+    | 'ALREADY_MOBILE'
     | 'MFA_REQUIRED'
     | 'SESSION_EXPIRED'
     | 'RATE_LIMITED'
@@ -262,7 +267,7 @@ function extractGqlErrorText(json: any): string | null {
 }
 
 /**
- * Upgrade a Netflix account plan to Premium (3108) via pure GraphQL HTTP flow (verified from httpotpupgrade.har):
+ * Change a Netflix account plan (e.g. Premium 3108 or Mobile 4120) via pure GraphQL HTTP flow:
  *   1) GET  /changeplan -> warm cookies, detect /login redirect, grab BUILD_IDENTIFIER
  *   2) POST ChangePlanTemplate -> get ownerGuid, currentPlanId, eligibility, target priceTier
  *   3) POST GrowthGetNextNodeForMfaFlow -> check if MFA OTP is needed
@@ -274,15 +279,24 @@ function extractGqlErrorText(json: any): string | null {
  *   5) POST ChangePlanConfirm (targetPlanId) -> get quoteId, isImmediateCharge, plan metadata
  *   6) POST ChangePlanUpdateMemberPlan -> finalize -> PLAN_CHANGE_SUCCESS
  */
-export async function upgradeNetflixToPremiumHttp(
+export async function changeNetflixPlanHttp(
   cookieHeader: string,
   options: NetflixUpgradeHttpOptions = {},
 ): Promise<NetflixUpgradeHttpResult> {
-  const targetPlanId = options.targetPlanId || DEFAULT_PREMIUM_PLAN_ID;
+  const direction: NetflixPlanDirection =
+    options.direction ||
+    (options.targetPlanId === DEFAULT_MOBILE_PLAN_ID ? 'downgrade' : 'upgrade');
+  const isDowngrade = direction === 'downgrade';
+  const targetPlanId =
+    options.targetPlanId ||
+    (isDowngrade ? DEFAULT_MOBILE_PLAN_ID : DEFAULT_PREMIUM_PLAN_ID);
+  const actionLabel = isDowngrade ? 'Downgrade' : 'Upgrade';
+  const defaultTargetName = isDowngrade ? 'Ponsel' : 'Premium';
+  const tag = isDowngrade ? '[DowngradeHttp]' : '[UpgradeHttp]';
   const log = options.log || (() => {});
 
   // Step 1: GET https://www.netflix.com/changeplan
-  log('[UpgradeHttp] Step 1: GET https://www.netflix.com/changeplan');
+  log(`${tag} Step 1: GET https://www.netflix.com/changeplan`);
   let pageRes: Response;
   let finalUrl = 'https://www.netflix.com/changeplan';
   let activeCookieHeader = cookieHeader;
@@ -387,16 +401,18 @@ export async function upgradeNetflixToPremiumHttp(
     ? tplRes.json.data.memberPlans.plans
     : [];
 
-  // Resolve target Premium planId + priceTier dynamically from memberPlans
+  // Resolve target planId + priceTier dynamically from memberPlans
   let resolvedTargetPlanId = String(targetPlanId);
   let resolvedPriceTier = DEFAULT_PRICE_TIER;
   const matchedPlanEntry =
     memberPlans.find((p) => String(p?.plan?.planId) === resolvedTargetPlanId) ||
-    memberPlans.find(
-      (p) =>
-        /premium/i.test(String(p?.plan?.name || p?.plan?.displayName || '')) ||
-        String(p?.plan?.attributes?.videoQuality || '').toUpperCase() === 'UHD',
-    );
+    memberPlans.find((p) => {
+      const planName = String(p?.plan?.name || p?.plan?.displayName || '');
+      const quality = String(p?.plan?.attributes?.videoQuality || '').toUpperCase();
+      return isDowngrade
+        ? /mobile|ponsel/i.test(planName) || quality === 'SD'
+        : /premium/i.test(planName) || quality === 'UHD';
+    });
   if (matchedPlanEntry?.plan) {
     resolvedTargetPlanId = String(matchedPlanEntry.plan.planId || resolvedTargetPlanId);
     if (matchedPlanEntry.plan.price?.priceTier) {
@@ -407,17 +423,19 @@ export async function upgradeNetflixToPremiumHttp(
   }
 
   log(
-    `[UpgradeHttp] Template OK: currentPlanId=${currentPlanId || '?'}, targetPlanId=${resolvedTargetPlanId}, priceTier=${resolvedPriceTier}, eligibility=${eligibility || '?'}, ownerGuid=${ownerGuid ? ownerGuid.slice(0, 8) + '...' : 'missing'}`,
+    `${tag} Template OK: currentPlanId=${currentPlanId || '?'}, targetPlanId=${resolvedTargetPlanId}, priceTier=${resolvedPriceTier}, eligibility=${eligibility || '?'}, ownerGuid=${ownerGuid ? ownerGuid.slice(0, 8) + '...' : 'missing'}`,
   );
 
   if (currentPlanId && currentPlanId === resolvedTargetPlanId) {
     return {
       ok: true,
-      status: 'ALREADY_PREMIUM',
-      message: 'Akun Netflix ini sudah menggunakan paket Premium (UHD).',
+      status: isDowngrade ? 'ALREADY_MOBILE' : 'ALREADY_PREMIUM',
+      message: isDowngrade
+        ? 'Akun Netflix ini sudah menggunakan paket Ponsel (Mobile).'
+        : 'Akun Netflix ini sudah menggunakan paket Premium (UHD).',
       planId: resolvedTargetPlanId,
-      planName: 'Premium',
-      videoQuality: 'UHD',
+      planName: defaultTargetName,
+      videoQuality: isDowngrade ? 'SD' : 'UHD',
     };
   }
 
@@ -744,7 +762,7 @@ export async function upgradeNetflixToPremiumHttp(
   const previousPlanName: string | undefined =
     currentPackage?.plan?.displayName || currentPackage?.plan?.name;
   const targetPlanName: string =
-    targetPackage?.plan?.displayName || targetPackage?.plan?.name || 'Premium';
+    targetPackage?.plan?.displayName || targetPackage?.plan?.name || defaultTargetName;
   const targetPlanPrice: string | undefined = targetPackage?.plan?.price?.priceFormatted;
   const videoQuality: string | undefined = targetPackage?.plan?.attributes?.videoQuality;
   const nextBillingDate: string | undefined = targetPackage?.billingImpact?.dateFormatted;
@@ -785,7 +803,7 @@ export async function upgradeNetflixToPremiumHttp(
     return {
       ok: false,
       status: 'ERROR',
-      message: `Gagal konfirmasi upgrade (ChangePlanUpdateMemberPlan): ${err?.message || err}`,
+      message: `Gagal konfirmasi ${actionLabel.toLowerCase()} (ChangePlanUpdateMemberPlan): ${err?.message || err}`,
     };
   }
 
@@ -794,27 +812,34 @@ export async function upgradeNetflixToPremiumHttp(
     updateRes.json?.data?.growthUpdateMemberPlan?.userJourneyNodeName || '';
 
   log(
-    `[UpgradeHttp] Step 6 result: HTTP ${updateRes.status}, finalNode=${finalNode || '-'}, err=${updateErr || '-'}`,
+    `${tag} Step 6 result: HTTP ${updateRes.status}, finalNode=${finalNode || '-'}, err=${updateErr || '-'}`,
   );
 
   if (updateErr || finalNode !== 'PLAN_CHANGE_SUCCESS') {
-    log(`[UpgradeHttp] Step 6 NOT confirmed: ${updateRes.raw.slice(0, 600)}`);
+    log(`${tag} Step 6 NOT confirmed: ${updateRes.raw.slice(0, 600)}`);
     const combinedErr = `${updateErr || ''} ${finalNode}`.trim();
     const isFraudOrMfa = /fraud|mfa|challenge|verify|otp|blocked/i.test(combinedErr);
     return {
       ok: false,
       status: isFraudOrMfa ? 'MFA_REQUIRED' : 'ERROR',
       message: updateErr
-        ? `Upgrade ditolak Netflix: ${updateErr}`
-        : `Upgrade ke Premium belum terkonfirmasi (node: ${finalNode || 'unknown'}).`,
+        ? `${actionLabel} ditolak Netflix: ${updateErr}`
+        : `${actionLabel} ke ${defaultTargetName} belum terkonfirmasi (node: ${finalNode || 'unknown'}).`,
     };
   }
+
+  const scheduleNote =
+    isDowngrade && !isImmediateCharge && nextBillingDate
+      ? ` Berlaku mulai tagihan berikutnya: ${nextBillingDate}.`
+      : nextBillingDate
+        ? ` Tagihan berikutnya: ${nextBillingDate}.`
+        : '';
 
   return {
     ok: true,
     status: 'SUCCESS',
     usedOtpMfa,
-    message: `Upgrade ke ${targetPlanName}${targetPlanPrice ? ` (${targetPlanPrice})` : ''} berhasil via HTTP${usedOtpMfa ? ' (+ OTP Email GAS)' : ''}!${nextBillingDate ? ` Tagihan berikutnya: ${nextBillingDate}.` : ''}`,
+    message: `${actionLabel} ke ${targetPlanName}${targetPlanPrice ? ` (${targetPlanPrice})` : ''} berhasil${isDowngrade && !isImmediateCharge ? ' dijadwalkan' : ''} via HTTP${usedOtpMfa ? ' (+ OTP Email GAS)' : ''}!${scheduleNote}`,
     planId: resolvedTargetPlanId,
     planName: targetPlanName,
     planPrice: targetPlanPrice,
@@ -823,4 +848,26 @@ export async function upgradeNetflixToPremiumHttp(
     previousPlanName,
     isImmediateCharge,
   };
+}
+
+export async function upgradeNetflixToPremiumHttp(
+  cookieHeader: string,
+  options: NetflixUpgradeHttpOptions = {},
+): Promise<NetflixUpgradeHttpResult> {
+  return changeNetflixPlanHttp(cookieHeader, {
+    ...options,
+    direction: 'upgrade',
+    targetPlanId: options.targetPlanId || DEFAULT_PREMIUM_PLAN_ID,
+  });
+}
+
+export async function downgradeNetflixToMobileHttp(
+  cookieHeader: string,
+  options: NetflixUpgradeHttpOptions = {},
+): Promise<NetflixUpgradeHttpResult> {
+  return changeNetflixPlanHttp(cookieHeader, {
+    ...options,
+    direction: 'downgrade',
+    targetPlanId: options.targetPlanId || DEFAULT_MOBILE_PLAN_ID,
+  });
 }

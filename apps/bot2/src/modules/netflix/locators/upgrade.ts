@@ -21,6 +21,12 @@ export const UPGRADE_LOCATORS = {
   selectedIndicator: (planId: string) =>
     `label[data-uia="plan-selection+option+${planId}"] [data-uia="selected-indicator"]`,
 
+  // Tombol tampilkan semua paket (kadang paket Mobile/Ponsel disembunyikan di tampilan awal)
+  seeAllPlansButton: [
+    'button[data-uia="plan-selection-see-all-plans"]',
+    'button[data-uia="see-all-plans"]',
+  ].join(', '),
+
   // Tombol Lanjutkan — coba beberapa kemungkinan data-uia
   continueButton: [
     'button[data-uia="plan-selection-continue"]',

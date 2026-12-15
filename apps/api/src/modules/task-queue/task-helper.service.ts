@@ -19,7 +19,7 @@ import { AppLoggerService } from '../logger/logger.service';
 import { SyslogService } from '../logger/syslog.service';
 import { SocketGateway } from '../socket/socket.gateway';
 import { EmailParser } from '../utility/email-parser.provider';
-import { AccountSubsEndNotifyPayload, AccountUnfreezePayload, NetflixAutoReloadPayload, NetflixAutoUpgradePayload, NetflixResetPasswordPayload } from './types/task-context.type';
+import { AccountSubsEndNotifyPayload, AccountUnfreezePayload, NetflixAutoDowngradePayload, NetflixAutoReloadPayload, NetflixAutoUpgradePayload, NetflixResetPasswordPayload } from './types/task-context.type';
 
 @Injectable()
 export class TaskHelperService {
@@ -345,29 +345,34 @@ export class TaskHelperService {
     }
   }
 
-  async netflixAutoUpgrade(
+  private async netflixAutoPlanChange(
     taskId: string,
     tenantId: string,
     payload: NetflixAutoUpgradePayload,
+    direction: 'upgrade' | 'downgrade',
   ): Promise<'HTTP_UPGRADED' | 'DISPATCHED_TO_BOT'> {
+    const isDowngrade = direction === 'downgrade';
+    const logPrefix = isDowngrade ? '[AutoDowngradeHTTP]' : '[AutoUpgradeHTTP]';
     const skipHttp = Boolean((payload as any)?.skipHttp);
     if (!skipHttp && payload?.accountId) {
-      // === HTTP-FIRST: Coba upgrade ke Premium langsung via HTTP ===
+      // === HTTP-FIRST: Coba ubah paket langsung via HTTP ===
       try {
         const accountService = this.moduleRef.get(AccountService, { strict: false });
         if (accountService) {
           this.logger.log(
-            `[AutoUpgradeHTTP][${payload.email}] Mencoba upgrade ke Premium via HTTP terlebih dahulu...`,
+            `${logPrefix}[${payload.email}] Mencoba ${isDowngrade ? 'downgrade ke Ponsel' : 'upgrade ke Premium'} via HTTP terlebih dahulu...`,
             'TaskHelperService',
           );
-          const httpRes = await accountService.upgradeToPremiumViaHttp(
-            tenantId,
-            payload.accountId,
-            { auto_fallback_bot: false },
-          );
+          const httpRes = isDowngrade
+            ? await accountService.downgradeToMobileViaHttp(tenantId, payload.accountId, {
+                auto_fallback_bot: false,
+              })
+            : await accountService.upgradeToPremiumViaHttp(tenantId, payload.accountId, {
+                auto_fallback_bot: false,
+              });
           if (httpRes?.success) {
             this.logger.log(
-              `[AutoUpgradeHTTP][${payload.email}] Berhasil via HTTP (${httpRes.status}): ${httpRes.message}`,
+              `${logPrefix}[${payload.email}] Berhasil via HTTP (${httpRes.status}): ${httpRes.message}`,
               'TaskHelperService',
             );
             return 'HTTP_UPGRADED';
@@ -376,17 +381,17 @@ export class TaskHelperService {
       }
       catch (httpErr: any) {
         this.logger.warn(
-          `[AutoUpgradeHTTP][${payload.email}] Gagal via HTTP (${httpErr.message}) — fallback ke Bot Playwright...`,
+          `${logPrefix}[${payload.email}] Gagal via HTTP (${httpErr.message}) — fallback ke Bot Playwright...`,
           'TaskHelperService',
         );
       }
     }
 
     try {
-      // Dispatch task ke bot via socket dengan method name 'autoUpgradePlan'
+      const botMethod = isDowngrade ? 'autoDowngradePlan' : 'autoUpgradePlan';
       const clientId = await this.socketGateway.dispatchTask(taskId, tenantId, {
         module: 'netflix',
-        type: 'autoUpgradePlan',
+        type: botMethod,
         payload,
       }, payload.target_bot);
 
@@ -396,9 +401,29 @@ export class TaskHelperService {
       return 'DISPATCHED_TO_BOT';
     }
     catch (error) {
-      this.logger.error(error.message, error.stack, 'TaskProcessorNetflixAutoUpgrade');
+      this.logger.error(
+        error.message,
+        error.stack,
+        isDowngrade ? 'TaskProcessorNetflixAutoDowngrade' : 'TaskProcessorNetflixAutoUpgrade',
+      );
       throw error;
     }
+  }
+
+  async netflixAutoUpgrade(
+    taskId: string,
+    tenantId: string,
+    payload: NetflixAutoUpgradePayload,
+  ): Promise<'HTTP_UPGRADED' | 'DISPATCHED_TO_BOT'> {
+    return this.netflixAutoPlanChange(taskId, tenantId, payload, 'upgrade');
+  }
+
+  async netflixAutoDowngrade(
+    taskId: string,
+    tenantId: string,
+    payload: NetflixAutoDowngradePayload,
+  ): Promise<'HTTP_UPGRADED' | 'DISPATCHED_TO_BOT'> {
+    return this.netflixAutoPlanChange(taskId, tenantId, payload, 'downgrade');
   }
 
   async netflixLoginTv(taskId: string, tenantId: string, payload: any) {

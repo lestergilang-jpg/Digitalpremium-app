@@ -23,6 +23,7 @@ import {
   NETFLIX_RESET_PASSWORD,
   NETFLIX_AUTO_RELOAD,
   NETFLIX_AUTO_UPGRADE,
+  NETFLIX_AUTO_DOWNGRADE,
   NETFLIX_LOGIN_TV,
   UNFREEZE_ACCOUNT,
   SUBS_END_NOTIFY,
@@ -85,7 +86,11 @@ import {
   mergeUpdatedCookiesIntoArray,
 } from './netflix-reset-http.helper';
 import { submitNetflixTvPinHttp } from './netflix-tv-http.helper';
-import { upgradeNetflixToPremiumHttp } from './netflix-upgrade-http.helper';
+import {
+  downgradeNetflixToMobileHttp,
+  NetflixPlanDirection,
+  upgradeNetflixToPremiumHttp,
+} from './netflix-upgrade-http.helper';
 import { updateNetflixProfilePinHttp } from './netflix-pin-http.helper';
 import {
   executeNetflixRetryPaymentHttp,
@@ -1251,7 +1256,13 @@ export class AccountService {
     }
   }
 
-  async triggerUpgrade(tenantId: string, accountId: string, targetBot?: string, skipHttp = false) {
+  private async triggerPlanChangeTask(
+    tenantId: string,
+    accountId: string,
+    direction: NetflixPlanDirection,
+    targetBot?: string,
+    skipHttp = false,
+  ) {
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
@@ -1285,18 +1296,34 @@ export class AccountService {
 
       await transaction.commit();
 
+      const taskContext =
+        direction === 'downgrade' ? NETFLIX_AUTO_DOWNGRADE : NETFLIX_AUTO_UPGRADE;
       const taskId = await this.taskQueueService.enqueueImmediate(
         tenantId,
         account.id,
-        NETFLIX_AUTO_UPGRADE,
-        payload
+        taskContext,
+        payload,
       );
 
-      return { message: 'Auto upgrade task triggered successfully', taskId };
+      return {
+        message:
+          direction === 'downgrade'
+            ? 'Auto downgrade task triggered successfully'
+            : 'Auto upgrade task triggered successfully',
+        taskId,
+      };
     } catch (error) {
       await transaction.rollback();
       throw error;
     }
+  }
+
+  async triggerUpgrade(tenantId: string, accountId: string, targetBot?: string, skipHttp = false) {
+    return this.triggerPlanChangeTask(tenantId, accountId, 'upgrade', targetBot, skipHttp);
+  }
+
+  async triggerDowngrade(tenantId: string, accountId: string, targetBot?: string, skipHttp = false) {
+    return this.triggerPlanChangeTask(tenantId, accountId, 'downgrade', targetBot, skipHttp);
   }
 
   async triggerLoginTv(tenantId: string, accountId: string, targetBot?: string) {
@@ -1699,6 +1726,7 @@ export class AccountService {
         case 'reset_now':
         case 'auto_reload':
         case 'auto_upgrade':
+        case 'auto_downgrade':
         case 'login_tv':
           // Trigger bot tasks for all selected IDs
           const tasks: UpsertTaskQueueDto[] = [];
@@ -1749,7 +1777,8 @@ export class AccountService {
                 target_bot: payload?.target_bot,
               };
             } else {
-              taskType = NETFLIX_AUTO_UPGRADE;
+              taskType =
+                action === 'auto_downgrade' ? NETFLIX_AUTO_DOWNGRADE : NETFLIX_AUTO_UPGRADE;
               taskPayload = {
                 accountId: account.id,
                 email: account.email?.email || account.email_id,
@@ -2641,6 +2670,7 @@ export class AccountService {
         planPrice: settingsRes.planPrice,
         videoQuality: settingsRes.videoQuality,
         nextBillingDate: settingsRes.nextBillingDate,
+        pendingPlanChange: settingsRes.pendingPlanChange || null,
         isMembershipActive: settingsRes.isMembershipActive,
         profiles: profileRes.profiles.map((p) => {
           const pin = pinMap.has(p.guid) ? (pinMap.get(p.guid) ?? null) : null;
@@ -3473,11 +3503,17 @@ export class AccountService {
     };
   }
 
-  async upgradeToPremiumViaHttp(
+  private async changePlanViaHttp(
     tenantId: string,
     accountId: string,
+    direction: NetflixPlanDirection,
     options?: { auto_fallback_bot?: boolean; target_bot?: string; plan_id?: string },
   ) {
+    const isDowngrade = direction === 'downgrade';
+    const actionName = isDowngrade ? 'Downgrade Ponsel' : 'Upgrade Premium';
+    const actionVerb = isDowngrade ? 'downgrade' : 'upgrade';
+    const logTag = isDowngrade ? '[DowngradeHttp]' : '[UpgradeHttp]';
+
     // 1. Ambil akun + email
     const accountTx = await this.postgresProvider.transaction();
     let email = '';
@@ -3492,7 +3528,7 @@ export class AccountService {
         throw new NotFoundException('Account not found');
       }
       if (account.status === 'banned') {
-        throw new BadRequestException('Tidak bisa upgrade akun dengan status banned.');
+        throw new BadRequestException(`Tidak bisa ${actionVerb} akun dengan status banned.`);
       }
       email = account.email?.email || '';
       accountStatus = account.status || '';
@@ -3517,26 +3553,29 @@ export class AccountService {
     } catch (error: any) {
       await sessionTx.rollback();
       this.logger.error(
-        `[UpgradeHttp] Failed to get session for ${email}: ${error.message}`,
+        `${logTag} Failed to get session for ${email}: ${error.message}`,
         error.stack,
         'AccountService',
       );
     }
 
+    const triggerBotFallback = async (reasonPrefix: string) => {
+      this.logger.warn(
+        `${logTag}[${email}] ${reasonPrefix} — fallback otomatis ke Bot ${actionName}`,
+        'AccountService',
+      );
+      await this.triggerPlanChangeTask(tenantId, accountId, direction, options?.target_bot, true);
+    };
+
     const cookieHeader = buildNetflixWebCookieHeader(sessionData?.cookies || []);
     if (!cookieHeader) {
       if (options?.auto_fallback_bot) {
-        this.logger.warn(
-          `[UpgradeHttp][${email}] Cookie belum ada — fallback otomatis ke Bot Upgrade Premium`,
-          'AccountService',
-        );
-        await this.triggerUpgrade(tenantId, accountId, options.target_bot, true);
+        await triggerBotFallback('Cookie belum ada');
         return {
           success: true,
           method: 'bot_fallback',
           status: 'FALLBACK_BOT',
-          message:
-            'Cookie sesi belum tersedia. Tugas Upgrade Premium otomatis dialihkan ke Bot.',
+          message: `Cookie sesi belum tersedia. Tugas ${actionName} otomatis dialihkan ke Bot.`,
           email,
         };
       }
@@ -3546,14 +3585,15 @@ export class AccountService {
     }
 
     this.logger.log(
-      `[UpgradeHttp] Starting HTTP upgrade to Premium for ${email} (accountId=${accountId}, status=${accountStatus})`,
+      `${logTag} Starting HTTP ${actionVerb} for ${email} (accountId=${accountId}, status=${accountStatus})`,
       'AccountService',
     );
 
     // Catat MAX(id) email_message sebelum mulai agar listener OTP GAS hanya menangkap email BARU
     const baselineEmailId = await this.getLatestEmailMessageId(tenantId, email);
 
-    const res = await upgradeNetflixToPremiumHttp(cookieHeader, {
+    const httpRunner = isDowngrade ? downgradeNetflixToMobileHttp : upgradeNetflixToPremiumHttp;
+    const res = await httpRunner(cookieHeader, {
       targetPlanId: options?.plan_id,
       waitForOtp: () =>
         this.waitForNetflixVerificationOtp(tenantId, email, baselineEmailId, 52_000),
@@ -3561,7 +3601,7 @@ export class AccountService {
     });
 
     if (res.ok) {
-      // Clear cached Netflix details so Detail Akun immediately reflects Premium
+      // Clear cached Netflix details so Detail Akun immediately reflects updated plan
       this.netflixDetailsCache.delete(`${tenantId}:${accountId}`);
       return {
         success: true,
@@ -3576,6 +3616,7 @@ export class AccountService {
         videoQuality: res.videoQuality,
         nextBillingDate: res.nextBillingDate,
         previousPlanName: res.previousPlanName,
+        isImmediateCharge: res.isImmediateCharge,
       };
     }
 
@@ -3583,21 +3624,33 @@ export class AccountService {
       options?.auto_fallback_bot &&
       (res.status === 'SESSION_EXPIRED' || res.status === 'MFA_REQUIRED')
     ) {
-      this.logger.warn(
-        `[UpgradeHttp][${email}] ${res.message} — fallback otomatis ke Bot Upgrade Premium`,
-        'AccountService',
-      );
-      await this.triggerUpgrade(tenantId, accountId, options.target_bot, true);
+      await triggerBotFallback(res.message);
       return {
         success: true,
         method: 'bot_fallback',
         status: 'FALLBACK_BOT',
-        message: `${res.message} Tugas Upgrade Premium otomatis dialihkan ke Bot (untuk verifikasi OTP/browser).`,
+        message: `${res.message} Tugas ${actionName} otomatis dialihkan ke Bot (untuk verifikasi OTP/browser).`,
         email,
       };
     }
 
     throw new BadRequestException(res.message);
+  }
+
+  async upgradeToPremiumViaHttp(
+    tenantId: string,
+    accountId: string,
+    options?: { auto_fallback_bot?: boolean; target_bot?: string; plan_id?: string },
+  ) {
+    return this.changePlanViaHttp(tenantId, accountId, 'upgrade', options);
+  }
+
+  async downgradeToMobileViaHttp(
+    tenantId: string,
+    accountId: string,
+    options?: { auto_fallback_bot?: boolean; target_bot?: string; plan_id?: string },
+  ) {
+    return this.changePlanViaHttp(tenantId, accountId, 'downgrade', options);
   }
 
   private async getLatestEmailMessageId(tenantId: string, email: string): Promise<number> {
