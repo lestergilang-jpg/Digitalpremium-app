@@ -5,9 +5,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Op, WhereOptions } from 'sequelize';
-import { PRODUCT_VARIANT_REPOSITORY } from 'src/constants/database.const';
+import {
+  PRODUCT_VARIANT_REPOSITORY,
+  VOUCHER_REPOSITORY,
+} from 'src/constants/database.const';
 import { ProductVariant } from 'src/database/models/product-variant.model';
 import { Product } from 'src/database/models/product.model';
+import { Voucher } from 'src/database/models/voucher.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
 import { PaginationProvider } from '../utility/pagination.provider';
 import { BaseGetAllUrlQuery } from '../utility/types/base-get-all-url-query.type';
@@ -22,6 +26,8 @@ export class ProductVariantService {
     private readonly postgresProvider: PostgresProvider,
     @Inject(PRODUCT_VARIANT_REPOSITORY)
     private readonly productVariantRepository: typeof ProductVariant,
+    @Inject(VOUCHER_REPOSITORY)
+    private readonly voucherRepository: typeof Voucher,
   ) {}
 
   async findAll(
@@ -187,6 +193,13 @@ export class ProductVariantService {
           `productVariant dengan id: ${productVariantId} tidak ditemukan`,
         );
       }
+
+      // Hapus voucher terkait varian terlebih dahulu agar FK fk_voucher_product_variant (RESTRICT) tidak memblokir penghapusan
+      await this.voucherRepository.destroy({
+        where: { product_variant_id: productVariantId },
+        transaction,
+      });
+
       await productVariant.destroy({ transaction });
       await transaction.commit();
     }
