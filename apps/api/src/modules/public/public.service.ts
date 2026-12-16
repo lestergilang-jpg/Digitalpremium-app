@@ -86,6 +86,11 @@ import {
   RefundCalculationResult,
   verifyVoucherOwnership,
 } from './refund-calculator.util';
+import {
+  maskBuyerName,
+  parsePurchaseNotifConfig,
+  RecentPurchaseNotificationItem,
+} from './recent-purchase.util';
 
 @Injectable()
 export class PublicService {
@@ -4172,5 +4177,218 @@ export class PublicService {
       error_message: task.error_message,
       result,
     };
+  }
+
+  async getRecentPurchases(tenantId: string) {
+    const stockList = await this.getStockStatus(tenantId);
+    const stockMap = new Map<string, number>();
+    for (const s of stockList) {
+      stockMap.set(String(s.product_variant_id), Number(s.stock || 0));
+    }
+
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, transaction);
+
+      const rawSettings = await this.tenantSettingRepository.findAll({
+        where: {
+          key: {
+            [Op.in]: [
+              'PURCHASE_NOTIF_ENABLED',
+              'PURCHASE_NOTIF_INCLUDE_MARKETPLACE',
+              'PURCHASE_NOTIF_MASK_MODE',
+              'PURCHASE_NOTIF_INTERVAL_SEC',
+            ],
+          },
+        },
+        transaction,
+      });
+
+      const settingsMap: Record<string, string> = {};
+      for (const s of rawSettings) {
+        settingsMap[s.key] = s.value;
+      }
+
+      const config = parsePurchaseNotifConfig(settingsMap);
+      if (!config.enabled) {
+        await transaction.commit();
+        return {
+          enabled: false,
+          interval_sec: config.intervalSec,
+          items: [] as RecentPurchaseNotificationItem[],
+        };
+      }
+
+      const recentVouchers = await this.voucherRepository.findAll({
+        where: {
+          payment_status: 'PAID',
+          bundle_order_id: null,
+        },
+        include: [
+          {
+            model: ProductVariant,
+            as: 'product_variant',
+            required: true,
+            include: [{ model: Product, as: 'product', required: true }],
+          },
+        ],
+        order: [['updated_at', 'DESC'], ['created_at', 'DESC']],
+        limit: 15,
+        transaction,
+      });
+
+      const recentBundles = await this.bundleOrderRepository.findAll({
+        where: {
+          payment_status: 'PAID',
+        },
+        include: [
+          {
+            model: ProductBundle,
+            as: 'bundle',
+            required: true,
+          },
+        ],
+        order: [['updated_at', 'DESC'], ['created_at', 'DESC']],
+        limit: 10,
+        transaction,
+      });
+
+      const results: RecentPurchaseNotificationItem[] = [];
+
+      for (const v of recentVouchers) {
+        const variant = v.product_variant as any;
+        const product = variant?.product;
+        if (!variant || !product) continue;
+
+        const vId = String(variant.id);
+        const stock = stockMap.get(vId) ?? null;
+        const purchasedAt =
+          v.getDataValue('updated_at') || v.getDataValue('created_at') || new Date();
+
+        results.push({
+          id: `v_${v.id}`,
+          display_name: maskBuyerName(v.buyer_name, config.maskMode, 'landing'),
+          source: 'landing',
+          item_type: 'VARIANT',
+          product_name: String(product.name || 'Produk'),
+          variant_name: String(variant.name || 'Varian'),
+          product_slug: product.slug ? String(product.slug) : null,
+          variant_id: vId,
+          bundle_slug: null,
+          is_flash_sale: Boolean(v.flash_sale_item_id),
+          remaining_stock: stock !== null && stock > 0 && stock <= 5 ? stock : null,
+          purchased_at: new Date(purchasedAt).toISOString(),
+        });
+      }
+
+      for (const b of recentBundles) {
+        const bundle = b.bundle as any;
+        if (!bundle) continue;
+
+        const purchasedAt =
+          b.getDataValue('updated_at') || b.getDataValue('created_at') || new Date();
+
+        results.push({
+          id: `b_${b.id}`,
+          display_name: maskBuyerName(b.buyer_name, config.maskMode, 'landing'),
+          source: 'landing',
+          item_type: 'BUNDLE',
+          product_name: String(bundle.name || 'Paket Bundle'),
+          variant_name: 'Paket Bundle',
+          product_slug: null,
+          variant_id: null,
+          bundle_slug: bundle.slug ? String(bundle.slug) : null,
+          is_flash_sale: Boolean(b.flash_sale_item_id),
+          remaining_stock: null,
+          purchased_at: new Date(purchasedAt).toISOString(),
+        });
+      }
+
+      if (config.includeMarketplace) {
+        const marketplaceTransactions = await this.transactionRepository.findAll({
+          where: {
+            platform: { [Op.ne]: 'landing' },
+          },
+          include: [
+            {
+              model: TransactionItem,
+              as: 'items',
+              required: true,
+              include: [
+                {
+                  model: AccountUser,
+                  as: 'user',
+                  required: false,
+                  include: [
+                    {
+                      model: Account,
+                      as: 'account',
+                      required: false,
+                      include: [
+                        {
+                          model: ProductVariant,
+                          as: 'product_variant',
+                          required: false,
+                          include: [{ model: Product, as: 'product', required: false }],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          order: [['created_at', 'DESC']],
+          limit: 12,
+          transaction,
+        });
+
+        for (const trx of marketplaceTransactions) {
+          const firstItem = ((trx as any).items || [])[0] as any;
+          if (!firstItem) continue;
+
+          const linkedVariant = firstItem.user?.account?.product_variant;
+          const linkedProduct = linkedVariant?.product;
+          const vId = linkedVariant?.id ? String(linkedVariant.id) : null;
+          const stock = vId ? stockMap.get(vId) ?? null : null;
+          const source = String(trx.platform || 'marketplace').toLowerCase();
+          const purchasedAt =
+            trx.getDataValue('created_at') || trx.getDataValue('updated_at') || new Date();
+
+          results.push({
+            id: `t_${trx.id}`,
+            display_name: maskBuyerName(trx.customer, config.maskMode, source),
+            source,
+            item_type: 'MARKETPLACE',
+            product_name: linkedProduct?.name
+              ? String(linkedProduct.name)
+              : String(firstItem.name || 'Produk Premium'),
+            variant_name: linkedVariant?.name ? String(linkedVariant.name) : '',
+            product_slug: linkedProduct?.slug ? String(linkedProduct.slug) : null,
+            variant_id: vId,
+            bundle_slug: null,
+            is_flash_sale: false,
+            remaining_stock: stock !== null && stock > 0 && stock <= 5 ? stock : null,
+            purchased_at: new Date(purchasedAt).toISOString(),
+          });
+        }
+      }
+
+      results.sort(
+        (a, b) =>
+          new Date(b.purchased_at).getTime() - new Date(a.purchased_at).getTime(),
+      );
+
+      await transaction.commit();
+      return {
+        enabled: true,
+        interval_sec: config.intervalSec,
+        items: results.slice(0, 15),
+      };
+    }
+    catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
   }
 }

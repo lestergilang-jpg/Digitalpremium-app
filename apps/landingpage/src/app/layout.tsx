@@ -4,6 +4,7 @@ import "./globals.css";
 import { Providers } from "@/components/providers";
 import { WhatsAppFloating } from "@/components/whatsapp-floating";
 import { FlashSalePopup } from "@/components/flash-sale-popup";
+import { LivePurchaseNotification } from "@/components/live-purchase-notification";
 import Script from "next/script";
 import { headers } from "next/headers";
 
@@ -128,6 +129,7 @@ export default async function RootLayout({
           {children}
           <WhatsAppFloating />
           <FlashSalePopup />
+          <LivePurchaseNotification />
           {/* DOKU Checkout Scripts */}
           {
             // @ts-ignore Next.js Script types are incomplete in this version

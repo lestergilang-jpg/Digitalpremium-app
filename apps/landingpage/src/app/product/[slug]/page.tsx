@@ -374,7 +374,7 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
       </div>
 
       <CheckoutModal 
-        key={`${selectedVariant?.id}-${isCheckoutModalOpen}`}
+        key={`checkout-${selectedVariant?.id ?? 'none'}-${isCheckoutModalOpen}`}
         isOpen={isCheckoutModalOpen}
         onClose={() => setIsCheckoutModalOpen(false)}
         product={product}
@@ -382,7 +382,7 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
       />
 
       <BundleCheckoutModal
-        key={`${selectedBundle?.id}-${isBundleModalOpen}`}
+        key={`bundle-${selectedBundle?.id ?? 'none'}-${isBundleModalOpen}`}
         isOpen={isBundleModalOpen}
         onClose={() => setIsBundleModalOpen(false)}
         bundle={selectedBundle}

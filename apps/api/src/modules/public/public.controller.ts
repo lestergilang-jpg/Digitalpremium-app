@@ -140,6 +140,17 @@ export class PublicController {
     return this.publicService.getActiveFlashSale(tenantId);
   }
 
+  @Get('recent-purchases')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
+  @Header('Pragma', 'no-cache')
+  async getRecentPurchases(@Headers() headers: any) {
+    const host = headers.host || '';
+    const xTenantId = headers['x-tenant-id'];
+    const xForwardedHost = headers['x-forwarded-host'];
+    const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
+    return this.publicService.getRecentPurchases(tenantId);
+  }
+
   @Post('bundle/payment/create')
   async createBundlePayment(
     @Headers() headers: any,

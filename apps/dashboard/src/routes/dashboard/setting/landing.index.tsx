@@ -13,7 +13,9 @@ import {
   Type,
   ArrowLeft,
   ShieldCheck,
-  Settings
+  Settings,
+  ShoppingBag,
+  Zap
 } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { toast } from 'sonner'
@@ -22,6 +24,7 @@ import { PermissionGate } from '@/dashboard/components/permission-gate'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/dashboard/components/ui/card'
 import { Input } from '@/dashboard/components/ui/input'
 import { Label } from '@/dashboard/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/dashboard/components/ui/select'
 import { Textarea } from '@/dashboard/components/ui/textarea'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/dashboard/components/ui/tabs'
 import { Switch } from '@/dashboard/components/ui/switch'
@@ -109,6 +112,10 @@ function LandingSettingPage() {
   const [isConfirmOpen, setIsConfirmOpen] = useState(false)
   const [whatsappNumber, setWhatsappNumber] = useState('')
   const [buyerPortalLimit, setBuyerPortalLimit] = useState('10')
+  const [purchaseNotifEnabled, setPurchaseNotifEnabled] = useState(true)
+  const [purchaseNotifIncludeMarketplace, setPurchaseNotifIncludeMarketplace] = useState(true)
+  const [purchaseNotifMaskMode, setPurchaseNotifMaskMode] = useState<'INITIAL' | 'ASTERISK' | 'ANONYMOUS'>('INITIAL')
+  const [purchaseNotifIntervalSec, setPurchaseNotifIntervalSec] = useState('15')
 
   const handleDisconnectDomain = () => {
     setCustomDomain('')
@@ -183,6 +190,21 @@ function LandingSettingPage() {
       if (settings.LANDING_THEME_CSS) setThemeCss(settings.LANDING_THEME_CSS)
       if (settings.whatsapp_number) setWhatsappNumber(settings.whatsapp_number)
       if (settings.BUYER_PORTAL_DAILY_LIMIT) setBuyerPortalLimit(settings.BUYER_PORTAL_DAILY_LIMIT)
+      if (settings.PURCHASE_NOTIF_ENABLED !== undefined) {
+        setPurchaseNotifEnabled(settings.PURCHASE_NOTIF_ENABLED !== 'false')
+      }
+      if (settings.PURCHASE_NOTIF_INCLUDE_MARKETPLACE !== undefined) {
+        setPurchaseNotifIncludeMarketplace(settings.PURCHASE_NOTIF_INCLUDE_MARKETPLACE !== 'false')
+      }
+      if (settings.PURCHASE_NOTIF_MASK_MODE) {
+        const mode = settings.PURCHASE_NOTIF_MASK_MODE.toUpperCase()
+        if (mode === 'INITIAL' || mode === 'ASTERISK' || mode === 'ANONYMOUS') {
+          setPurchaseNotifMaskMode(mode)
+        }
+      }
+      if (settings.PURCHASE_NOTIF_INTERVAL_SEC) {
+        setPurchaseNotifIntervalSec(settings.PURCHASE_NOTIF_INTERVAL_SEC)
+      }
     }
   }, [settings])
 
@@ -201,6 +223,10 @@ function LandingSettingPage() {
     const payload = {
       whatsapp_number: whatsappNumber,
       BUYER_PORTAL_DAILY_LIMIT: buyerPortalLimit,
+      PURCHASE_NOTIF_ENABLED: purchaseNotifEnabled ? 'true' : 'false',
+      PURCHASE_NOTIF_INCLUDE_MARKETPLACE: purchaseNotifIncludeMarketplace ? 'true' : 'false',
+      PURCHASE_NOTIF_MASK_MODE: purchaseNotifMaskMode,
+      PURCHASE_NOTIF_INTERVAL_SEC: purchaseNotifIntervalSec,
       CUSTOM_DOMAIN: customDomain.trim().toLowerCase(),
       SITE_TITLE: siteTitle,
       SITE_DESCRIPTION: siteDescription,
@@ -772,6 +798,113 @@ function LandingSettingPage() {
                     <p className="text-xs text-muted-foreground">Batas maksimal me-refresh email OTP dalam satu hari.</p>
                   </div>
                 </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <ShoppingBag className="size-5 text-primary" />
+                  Notifikasi Pembelian Live (Social Proof)
+                </CardTitle>
+                <CardDescription>
+                  Tampilkan popup notif pembelian terbaru secara otomatis di landing page agar pengunjung lebih yakin dan cepat checkout.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="flex items-center justify-between gap-4 rounded-xl border p-4">
+                    <div className="space-y-0.5">
+                      <Label className="text-sm font-medium">Aktifkan Notif Pembelian</Label>
+                      <p className="text-xs text-muted-foreground">
+                        Munculkan toast pembelian real-time kepada pengunjung landing page.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={purchaseNotifEnabled}
+                      onCheckedChange={setPurchaseNotifEnabled}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 rounded-xl border p-4">
+                    <div className="space-y-0.5">
+                      <Label className="text-sm font-medium">Sertakan Order Marketplace / Shopee</Label>
+                      <p className="text-xs text-muted-foreground">
+                        Ikut tampilkan transaksi dari Shopee/manual agar notifikasi tetap hidup.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={purchaseNotifIncludeMarketplace}
+                      onCheckedChange={setPurchaseNotifIncludeMarketplace}
+                      disabled={!purchaseNotifEnabled}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <div className="space-y-2">
+                    <Label>Format Sensor Nama Pembeli</Label>
+                    <Select
+                      value={purchaseNotifMaskMode}
+                      onValueChange={(v) => setPurchaseNotifMaskMode(v as 'INITIAL' | 'ASTERISK' | 'ANONYMOUS')}
+                      disabled={!purchaseNotifEnabled}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="INITIAL">Nama Depan + Inisial (Gilang P.)</SelectItem>
+                        <SelectItem value="ASTERISK">Sensor Bintang (Gi**** Pr****)</SelectItem>
+                        <SelectItem value="ANONYMOUS">Anonim (Pelanggan Terverifikasi)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">Email dan nomor WhatsApp pembeli tidak pernah ditampilkan.</p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label>Jeda Antar Notifikasi</Label>
+                    <Select
+                      value={purchaseNotifIntervalSec}
+                      onValueChange={setPurchaseNotifIntervalSec}
+                      disabled={!purchaseNotifEnabled}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="10">Cepat (Tiap 10 detik)</SelectItem>
+                        <SelectItem value="15">Seimbang (Tiap 15 detik)</SelectItem>
+                        <SelectItem value="25">Santai (Tiap 25 detik)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">Kartu notif tampil 5 detik lalu menunggu jeda sebelum pembeli berikutnya.</p>
+                  </div>
+                </div>
+
+                {purchaseNotifEnabled && (
+                  <div className="rounded-xl border bg-muted/40 p-4 space-y-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Pratinjau Kartu Notif di Landing Page
+                    </p>
+                    <div className="inline-flex items-center gap-3 rounded-2xl border bg-background px-4 py-3 shadow-sm max-w-sm">
+                      <div className="size-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                        <Zap className="size-4 fill-current" />
+                      </div>
+                      <div className="min-w-0 text-xs">
+                        <p className="font-semibold text-foreground truncate">
+                          {purchaseNotifMaskMode === 'ANONYMOUS'
+                            ? 'Pelanggan Terverifikasi'
+                            : purchaseNotifMaskMode === 'ASTERISK'
+                              ? 'Gi**** Pr****'
+                              : 'Gilang P.'}{' '}
+                          <span className="font-normal text-muted-foreground">baru saja membeli</span>
+                        </p>
+                        <p className="font-bold text-primary truncate">Netflix - Harian</p>
+                        <p className="text-[11px] text-muted-foreground">Baru saja • Sisa stok 3 lagi</p>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </div>
