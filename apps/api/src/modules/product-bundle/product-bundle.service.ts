@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Op } from 'sequelize';
+import { Op, QueryTypes } from 'sequelize';
 import {
   ACCOUNT_PROFILE_REPOSITORY,
   ACCOUNT_REPOSITORY,
@@ -23,6 +23,7 @@ import { ProductBundle } from 'src/database/models/product-bundle.model';
 import { ProductVariant } from 'src/database/models/product-variant.model';
 import { Product } from 'src/database/models/product.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
+import { queryVariantStockMap } from '../utility/stock-query.util';
 import {
   calculateBundlePricing,
   computeBundleStock,
@@ -68,44 +69,7 @@ export class ProductBundleService {
     variantIds: string[],
     transaction: any,
   ): Promise<Map<string, number>> {
-    const stockMap = new Map<string, number>();
-    const uniqueIds = Array.from(new Set(variantIds.map(String).filter(Boolean)));
-    if (uniqueIds.length === 0) return stockMap;
-
-    for (const vId of uniqueIds) {
-      const accounts = await this.accountRepository.findAll({
-        where: {
-          product_variant_id: vId,
-          status: { [Op.notIn]: ['disable', 'banned'] },
-          subscription_expiry: { [Op.gt]: new Date() },
-          freeze_until: null,
-        },
-        include: [
-          {
-            model: AccountProfile,
-            as: 'profile',
-            where: { allow_generate: true },
-            required: false,
-          },
-        ],
-        transaction,
-      });
-
-      let availableSlots = 0;
-      for (const acc of accounts) {
-        const profiles: AccountProfile[] = (acc as any).profile ?? [];
-        for (const prof of profiles) {
-          const activeUsers = await this.accountUserRepository.count({
-            where: { account_profile_id: prof.id, status: 'active' },
-            transaction,
-          });
-          availableSlots += Math.max(0, prof.max_user - Number(activeUsers));
-        }
-      }
-      stockMap.set(vId, availableSlots);
-    }
-
-    return stockMap;
+    return queryVariantStockMap(this.postgresProvider, transaction, variantIds);
   }
 
   private validateTotalItems(items: ProductBundleItemDto[]) {
@@ -211,15 +175,26 @@ export class ProductBundleService {
       }
       const stockMap = await this.getVariantStockMap(variantIds, transaction);
 
-      const items = await Promise.all(
-        bundles.map(async (bundle) => {
-          const orderCount = await this.bundleOrderRepository.count({
-            where: { bundle_id: bundle.id, payment_status: 'PAID' },
-            transaction,
-          });
-          return this.formatBundleResponse(bundle, stockMap, orderCount);
-        }),
-      );
+      const orderCountsRows = (await this.postgresProvider.rawQuery(
+        `SELECT bundle_id::text AS bundle_id, COUNT(*)::int AS cnt
+         FROM bundle_order
+         WHERE payment_status = 'PAID'
+         GROUP BY bundle_id`,
+        {
+          type: QueryTypes.SELECT,
+          transaction,
+        },
+      )) as Array<{ bundle_id: string; cnt: number }>;
+
+      const orderCountMap = new Map<string, number>();
+      for (const row of orderCountsRows) {
+        orderCountMap.set(String(row.bundle_id), Number(row.cnt || 0));
+      }
+
+      const items = bundles.map((bundle) => {
+        const orderCount = orderCountMap.get(String(bundle.id)) ?? 0;
+        return this.formatBundleResponse(bundle, stockMap, orderCount);
+      });
 
       await transaction.commit();
       return { items, total: items.length };

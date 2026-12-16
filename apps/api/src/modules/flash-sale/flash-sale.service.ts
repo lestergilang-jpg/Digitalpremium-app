@@ -27,6 +27,7 @@ import { ProductBundle } from 'src/database/models/product-bundle.model';
 import { ProductVariant } from 'src/database/models/product-variant.model';
 import { Product } from 'src/database/models/product.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
+import { queryVariantStockMap } from '../utility/stock-query.util';
 import {
   calculateBundlePricing,
   computeBundleStock,
@@ -112,44 +113,7 @@ export class FlashSaleService {
     variantIds: string[],
     transaction: Transaction,
   ): Promise<Map<string, number>> {
-    const stockMap = new Map<string, number>();
-    const uniqueIds = Array.from(new Set(variantIds.map(String).filter(Boolean)));
-    if (uniqueIds.length === 0) return stockMap;
-
-    for (const vId of uniqueIds) {
-      const accounts = await this.accountRepository.findAll({
-        where: {
-          product_variant_id: vId,
-          status: { [Op.notIn]: ['disable', 'banned'] },
-          subscription_expiry: { [Op.gt]: new Date() },
-          freeze_until: null,
-        },
-        include: [
-          {
-            model: AccountProfile,
-            as: 'profile',
-            where: { allow_generate: true },
-            required: false,
-          },
-        ],
-        transaction,
-      });
-
-      let availableSlots = 0;
-      for (const acc of accounts) {
-        const profiles: AccountProfile[] = (acc as any).profile ?? [];
-        for (const prof of profiles) {
-          const activeUsers = await this.accountUserRepository.count({
-            where: { account_profile_id: prof.id, status: 'active' },
-            transaction,
-          });
-          availableSlots += Math.max(0, prof.max_user - Number(activeUsers));
-        }
-      }
-      stockMap.set(vId, availableSlots);
-    }
-
-    return stockMap;
+    return queryVariantStockMap(this.postgresProvider, transaction, variantIds);
   }
 
   private collectVariantIdsFromCampaigns(campaigns: FlashSale[]): string[] {

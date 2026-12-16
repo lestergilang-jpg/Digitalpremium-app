@@ -95,7 +95,7 @@ export function useActiveFlashSale(tenantId: string | null) {
     refetchOnMount: 'always',
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
-    refetchInterval: 15000,
+    refetchInterval: 60000,
   })
 }
 

@@ -40,7 +40,7 @@ export function useRecentPurchases(tenantId: string | null) {
     refetchOnMount: 'always',
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
-    refetchInterval: 45000,
+    refetchInterval: 60000,
   })
 }
 

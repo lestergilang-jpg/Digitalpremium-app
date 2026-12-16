@@ -62,6 +62,7 @@ import { ProductBundle } from 'src/database/models/product-bundle.model';
 import { ProductBundleItem } from 'src/database/models/product-bundle-item.model';
 import { BundleOrder } from 'src/database/models/bundle-order.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
+import { queryVariantStockMap } from '../utility/stock-query.util';
 import { AccountService } from '../account/account.service';
 import { CrmSyncService } from '../crm/crm-sync.service';
 import { FlashSaleService } from '../flash-sale/flash-sale.service';
@@ -514,12 +515,6 @@ export class PublicService {
       return [];
     }
 
-    const stockList = await this.getStockStatus(tenantId);
-    const stockMap = new Map<string, number>();
-    for (const s of stockList) {
-      stockMap.set(String(s.product_variant_id), Number(s.stock || 0));
-    }
-
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
@@ -557,6 +552,18 @@ export class PublicService {
         ],
         transaction,
       });
+
+      const bundleVariantIds: string[] = [];
+      for (const b of bundles) {
+        for (const it of b.items || []) {
+          if (it.product_variant_id) bundleVariantIds.push(String(it.product_variant_id));
+        }
+      }
+      const stockMap = await queryVariantStockMap(
+        this.postgresProvider,
+        transaction,
+        bundleVariantIds,
+      );
 
       const { itemMap: flashSaleMap } = await this.flashSaleService.getActiveFlashSaleMap(
         tenantId,
@@ -648,12 +655,6 @@ export class PublicService {
       return { active: false, campaign: null, items: [] };
     }
 
-    const stockList = await this.getStockStatus(tenantId);
-    const stockMap = new Map<string, number>();
-    for (const s of stockList) {
-      stockMap.set(String(s.product_variant_id), Number(s.stock || 0));
-    }
-
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
@@ -661,7 +662,6 @@ export class PublicService {
       const campaigns = await this.flashSaleService.getPopupCampaigns(
         tenantId,
         transaction,
-        stockMap,
       );
 
       const availableItems: any[] = [];
@@ -3051,32 +3051,16 @@ export class PublicService {
         include: [{ model: Product, as: 'product' }],
         transaction, 
       });
-      
+
+      const stockMap = await queryVariantStockMap(
+        this.postgresProvider,
+        transaction,
+        variants.map(v => String(v.id)),
+      );
+
       const result: any[] = [];
       for (const v of variants) {
-          const accounts = await this.accountRepository.findAll({
-            where: {
-              product_variant_id: v.id,
-              status: { [Op.notIn]: ['disable', 'banned'] },
-              subscription_expiry: { [Op.gt]: new Date() },
-              freeze_until: null,
-            },
-            include: [{ model: AccountProfile, as: 'profile', where: { allow_generate: true } }],
-            transaction,
-          });
-
-          let availableSlots = 0;
-          for (const acc of accounts) {
-            const profiles: AccountProfile[] = (acc as any).profile ?? [];
-            for (const prof of profiles) {
-              const activeUsers = await this.accountUserRepository.count({
-                where: { account_profile_id: prof.id, status: 'active' },
-                transaction,
-              });
-              availableSlots += Math.max(0, prof.max_user - Number(activeUsers));
-            }
-          }
-
+          const availableSlots = stockMap.get(String(v.id)) ?? 0;
           const threshold = v.low_stock_threshold ?? globalThreshold;
 
           result.push({
@@ -4180,12 +4164,6 @@ export class PublicService {
   }
 
   async getRecentPurchases(tenantId: string) {
-    const stockList = await this.getStockStatus(tenantId);
-    const stockMap = new Map<string, number>();
-    for (const s of stockList) {
-      stockMap.set(String(s.product_variant_id), Number(s.stock || 0));
-    }
-
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
@@ -4253,6 +4231,64 @@ export class PublicService {
         transaction,
       });
 
+      const marketplaceTransactions = config.includeMarketplace
+        ? await this.transactionRepository.findAll({
+            where: {
+              platform: { [Op.ne]: 'landing' },
+            },
+            include: [
+              {
+                model: TransactionItem,
+                as: 'items',
+                required: true,
+                include: [
+                  {
+                    model: AccountUser,
+                    as: 'user',
+                    required: false,
+                    include: [
+                      {
+                        model: Account,
+                        as: 'account',
+                        required: false,
+                        include: [
+                          {
+                            model: ProductVariant,
+                            as: 'product_variant',
+                            required: false,
+                            include: [{ model: Product, as: 'product', required: false }],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            order: [['created_at', 'DESC']],
+            limit: 12,
+            transaction,
+          })
+        : [];
+
+      const referencedVariantIds: string[] = [];
+      for (const v of recentVouchers) {
+        if ((v as any).product_variant?.id) {
+          referencedVariantIds.push(String((v as any).product_variant.id));
+        }
+      }
+      for (const trx of marketplaceTransactions) {
+        const firstItem = ((trx as any).items || [])[0] as any;
+        const vId = firstItem?.user?.account?.product_variant?.id;
+        if (vId) referencedVariantIds.push(String(vId));
+      }
+
+      const stockMap = await queryVariantStockMap(
+        this.postgresProvider,
+        transaction,
+        referencedVariantIds,
+      );
+
       const results: RecentPurchaseNotificationItem[] = [];
 
       for (const v of recentVouchers) {
@@ -4304,74 +4340,34 @@ export class PublicService {
         });
       }
 
-      if (config.includeMarketplace) {
-        const marketplaceTransactions = await this.transactionRepository.findAll({
-          where: {
-            platform: { [Op.ne]: 'landing' },
-          },
-          include: [
-            {
-              model: TransactionItem,
-              as: 'items',
-              required: true,
-              include: [
-                {
-                  model: AccountUser,
-                  as: 'user',
-                  required: false,
-                  include: [
-                    {
-                      model: Account,
-                      as: 'account',
-                      required: false,
-                      include: [
-                        {
-                          model: ProductVariant,
-                          as: 'product_variant',
-                          required: false,
-                          include: [{ model: Product, as: 'product', required: false }],
-                        },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          order: [['created_at', 'DESC']],
-          limit: 12,
-          transaction,
+      for (const trx of marketplaceTransactions) {
+        const firstItem = ((trx as any).items || [])[0] as any;
+        if (!firstItem) continue;
+
+        const linkedVariant = firstItem.user?.account?.product_variant;
+        const linkedProduct = linkedVariant?.product;
+        const vId = linkedVariant?.id ? String(linkedVariant.id) : null;
+        const stock = vId ? stockMap.get(vId) ?? null : null;
+        const source = String(trx.platform || 'marketplace').toLowerCase();
+        const purchasedAt =
+          trx.getDataValue('created_at') || trx.getDataValue('updated_at') || new Date();
+
+        results.push({
+          id: `t_${trx.id}`,
+          display_name: maskBuyerName(trx.customer, config.maskMode, source),
+          source,
+          item_type: 'MARKETPLACE',
+          product_name: linkedProduct?.name
+            ? String(linkedProduct.name)
+            : String(firstItem.name || 'Produk Premium'),
+          variant_name: linkedVariant?.name ? String(linkedVariant.name) : '',
+          product_slug: linkedProduct?.slug ? String(linkedProduct.slug) : null,
+          variant_id: vId,
+          bundle_slug: null,
+          is_flash_sale: false,
+          remaining_stock: stock !== null && stock > 0 && stock <= 5 ? stock : null,
+          purchased_at: new Date(purchasedAt).toISOString(),
         });
-
-        for (const trx of marketplaceTransactions) {
-          const firstItem = ((trx as any).items || [])[0] as any;
-          if (!firstItem) continue;
-
-          const linkedVariant = firstItem.user?.account?.product_variant;
-          const linkedProduct = linkedVariant?.product;
-          const vId = linkedVariant?.id ? String(linkedVariant.id) : null;
-          const stock = vId ? stockMap.get(vId) ?? null : null;
-          const source = String(trx.platform || 'marketplace').toLowerCase();
-          const purchasedAt =
-            trx.getDataValue('created_at') || trx.getDataValue('updated_at') || new Date();
-
-          results.push({
-            id: `t_${trx.id}`,
-            display_name: maskBuyerName(trx.customer, config.maskMode, source),
-            source,
-            item_type: 'MARKETPLACE',
-            product_name: linkedProduct?.name
-              ? String(linkedProduct.name)
-              : String(firstItem.name || 'Produk Premium'),
-            variant_name: linkedVariant?.name ? String(linkedVariant.name) : '',
-            product_slug: linkedProduct?.slug ? String(linkedProduct.slug) : null,
-            variant_id: vId,
-            bundle_slug: null,
-            is_flash_sale: false,
-            remaining_stock: stock !== null && stock > 0 && stock <= 5 ? stock : null,
-            purchased_at: new Date(purchasedAt).toISOString(),
-          });
-        }
       }
 
       results.sort(
