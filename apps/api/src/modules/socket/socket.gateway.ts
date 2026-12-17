@@ -45,7 +45,7 @@ export class SocketGateway implements OnGatewayConnection, OnGatewayDisconnect, 
       const type = socket.handshake.query.connection_type as SocketConnectionType;
       const is_primary = socket.handshake.query.is_primary === 'true';
 
-      if (!token && !name && !type) {
+      if (!token || !name || !type) {
         const err = new Error('ValidationError');
         (err as any).data = {
           type: 'ValidationError',
@@ -54,14 +54,38 @@ export class SocketGateway implements OnGatewayConnection, OnGatewayDisconnect, 
         return next(err);
       }
 
-      const tokenPayload = this.tokenProvider.decodeJwt<IAccessTokenPayload>(token);
+      const secret = this.configService.get<string>('token.secret');
+      if (!secret) {
+        const err = new Error('InternalServerError');
+        (err as any).data = {
+          type: 'InternalServerError',
+          message: 'Server configuration error',
+        };
+        return next(err);
+      }
 
-      let tenant: Tenant | null = null;
+      let payload: IAccessTokenPayload;
+      try {
+        payload = await this.tokenProvider.verifyJwt<IAccessTokenPayload>(
+          secret,
+          token,
+        );
+      }
+      catch {
+        const err = new Error('InvalidTokenError');
+        (err as any).data = {
+          type: 'InvalidTokenError',
+          message: 'Token invalid',
+        };
+        return next(err);
+      }
+
       const transaction = await this.postgresProvider.transaction();
       try {
         await this.postgresProvider.setSchema('master', transaction);
-        tenant = await this.tenantRepository.findOne({
-          where: { id: tokenPayload.tenant_id },
+        const tenant = await this.tenantRepository.findOne({
+          where: { id: payload.tenant_id },
+          attributes: ['id'],
           transaction,
         });
         if (!tenant) {
@@ -84,29 +108,14 @@ export class SocketGateway implements OnGatewayConnection, OnGatewayDisconnect, 
         return next(err);
       }
 
-      try {
-        const payload = await this.tokenProvider.verifyJwt<IAccessTokenPayload>(
-          this.configService.get<string>('token.secret')!,
-          token,
-        );
+      socket.data.authContext = {
+        tenant_id: payload.tenant_id,
+        name,
+        type,
+        is_primary,
+      };
 
-        socket.data.authContext = {
-          tenant_id: payload.tenant_id,
-          name,
-          type,
-          is_primary,
-        };
-
-        return next();
-      }
-      catch {
-        const err = new Error('InvalidTokenError');
-        (err as any).data = {
-          type: 'InvalidTokenError',
-          message: 'Token invalid',
-        };
-        return next(err);
-      }
+      return next();
     });
   }
 
@@ -126,6 +135,12 @@ export class SocketGateway implements OnGatewayConnection, OnGatewayDisconnect, 
 
   handleDisconnect(client: Socket) {
     this.connections.delete(client.id);
+    for (const [eventName, subscribers] of this.events.entries()) {
+      subscribers.delete(client.id);
+      if (subscribers.size === 0) {
+        this.events.delete(eventName);
+      }
+    }
   }
 
   @SubscribeMessage('task-accept')
@@ -269,11 +284,15 @@ export class SocketGateway implements OnGatewayConnection, OnGatewayDisconnect, 
       conn.inflight -= conn.inflight === 0 ? 0 : 1;
 
       // Emit event ke frontend (contoh eventName: task:TASK_ID:done)
-      this.sendEvent(`task:${data.taskId}:done`, {
-        status: data.status,
-        message: data.message,
-        payload: enrichedPayload, 
-      });
+      this.sendEvent(
+        `task:${data.taskId}:done`,
+        {
+          status: data.status,
+          message: data.message,
+          payload: enrichedPayload,
+        },
+        conn.tenant_id,
+      );
     }
     catch (e) {
       this.logger.error(
@@ -582,15 +601,22 @@ export class SocketGateway implements OnGatewayConnection, OnGatewayDisconnect, 
     return availableBot.socket.id;
   }
 
-  async sendEvent(eventName: string, payload: any) {
+  async sendEvent(eventName: string, payload: any, tenantId?: string) {
     const event = this.events.get(eventName);
     if (!event) {
       return;
     }
 
+    const targetTenantId = tenantId || payload?.tenantId;
+
     event.forEach((clientId) => {
       const conn = this.connections.get(clientId);
       if (!conn) {
+        event.delete(clientId);
+        return;
+      }
+
+      if (targetTenantId && conn.tenant_id !== targetTenantId) {
         return;
       }
 
@@ -689,7 +715,7 @@ export class SocketGateway implements OnGatewayConnection, OnGatewayDisconnect, 
       return;
 
     const botConn = this.connections.get(data.botSocketId);
-    if (botConn && botConn.type === 'BOT') {
+    if (botConn && botConn.type === 'BOT' && botConn.tenant_id === conn.tenant_id) {
       botConn.socket.emit('tv-pin-input', { taskId: data.taskId, pin: data.pin });
     }
   }

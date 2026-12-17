@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -12,6 +13,7 @@ import {
   Request,
   UsePipes,
 } from '@nestjs/common';
+import { RequirePermissions } from 'src/guards/permissions.decorator';
 import { AtLeastOnePropertyPipe } from 'src/pipes/at-least-one-property.pipe';
 import { AppRequest } from 'src/types/app-request.type';
 import { PaginationProvider } from '../utility/pagination.provider';
@@ -27,11 +29,22 @@ export class ProductVariantController {
     private readonly paginationProvider: PaginationProvider,
   ) {}
 
+  private assertReadAccess(request: AppRequest): void {
+    const user = request.user;
+    if (user?.role === 'DASHBOARD_USER') {
+      const perms = user.permissions || [];
+      if (!perms.some(p => ['product.view', 'dashboard.view', 'voucher.view', 'transaction.view'].includes(p))) {
+        throw new ForbiddenException('Insufficient permissions');
+      }
+    }
+  }
+
   @Get()
   findAll(
     @Query() query: GetAllProductVariantQueryUrlDto,
     @Request() request: AppRequest,
   ) {
+    this.assertReadAccess(request);
     const { pagination, filter }
       = this.paginationProvider.separateUrlParameter(query);
     return this.productVariantService.findAll(
@@ -43,10 +56,12 @@ export class ProductVariantController {
 
   @Get(':id')
   findById(@Param('id') id: string, @Request() request: AppRequest) {
+    this.assertReadAccess(request);
     return this.productVariantService.findOne(request.tenant_id!, id);
   }
 
   @Post()
+  @RequirePermissions('product.create')
   create(
     @Body() createProductVariantDto: CreateProductVariantDto,
     @Request() request: AppRequest,
@@ -58,6 +73,7 @@ export class ProductVariantController {
   }
 
   @Patch(':id')
+  @RequirePermissions('product.edit')
   @UsePipes(AtLeastOnePropertyPipe)
   update(
     @Param('id') productVariantId: string,
@@ -72,6 +88,7 @@ export class ProductVariantController {
   }
 
   @Delete(':id')
+  @RequirePermissions('product.delete')
   @HttpCode(HttpStatus.NO_CONTENT)
   remove(
     @Param('id') productVariantId: string,

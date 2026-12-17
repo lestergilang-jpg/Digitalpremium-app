@@ -3,6 +3,7 @@
 import { useEffect } from "react"
 import { useTenant } from "@/hooks/use-tenant"
 import { useSettings } from "@/hooks/use-settings"
+import { sanitizeThemeCss } from "@/lib/sanitize"
 
 // ID yang sama dengan yang di-inject server-side (layout.tsx)
 const STYLE_ID = "tenant-theme-css"
@@ -25,8 +26,9 @@ export function ThemeInjector() {
   const { data: settings } = useSettings(tenantId)
 
   useEffect(() => {
-    if (settings?.LANDING_THEME_CSS) {
-      applyThemeCss(settings.LANDING_THEME_CSS)
+    const safeCss = sanitizeThemeCss(settings?.LANDING_THEME_CSS)
+    if (safeCss) {
+      applyThemeCss(safeCss)
     }
   }, [settings])
 

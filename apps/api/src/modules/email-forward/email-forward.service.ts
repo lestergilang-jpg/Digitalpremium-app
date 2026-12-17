@@ -123,12 +123,16 @@ export class EmailForwardService {
                   const sanitizeEmail = this.emailParser.sanitizeEmail(e.recipient);
                   const eventName = `${sanitizeEmail}:${context}`;
 
-                  this.socketGateway.sendEvent(eventName, {
-                    from: e.from,
-                    date: e.date,
-                    subject: e.subject,
-                    data,
-                  });
+                  this.socketGateway.sendEvent(
+                    eventName,
+                    {
+                      from: e.from,
+                      date: e.date,
+                      subject: e.subject,
+                      data,
+                    },
+                    payload.tenant,
+                  );
                 }
               }
             }

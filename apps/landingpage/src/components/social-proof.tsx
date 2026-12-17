@@ -2,6 +2,7 @@
 
 import { Star, Users, Sparkles, ShieldCheck } from 'lucide-react'
 import { useScrollReveal } from '@/hooks/use-scroll-reveal'
+import { sanitizeSvgMarkup } from '@/lib/sanitize'
 
 interface SocialProofProps {
   config?: any | null
@@ -35,10 +36,10 @@ export function SocialProof({ config }: SocialProofProps) {
               className={`flex items-center gap-5 group reveal-hidden delay-${(i + 1) * 100}`}
             >
               <div className="size-14 md:size-16 rounded-2xl bg-primary/10 flex items-center justify-center group-hover:scale-110 group-hover:bg-primary/20 transition-all duration-300 shadow-sm border border-primary/20/50">
-                {item.iconEmbed ? (
+                {item.iconEmbed && sanitizeSvgMarkup(item.iconEmbed) ? (
                   <div
                     className="size-8 text-primary flex items-center justify-center"
-                    dangerouslySetInnerHTML={{ __html: item.iconEmbed }}
+                    dangerouslySetInnerHTML={{ __html: sanitizeSvgMarkup(item.iconEmbed) }}
                   />
                 ) : (
                   item.icon ? (

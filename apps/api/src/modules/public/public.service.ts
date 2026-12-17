@@ -300,13 +300,20 @@ export class PublicService {
   }
 
   async resetPassword(token: string, password: string) {
+    if (!token || typeof token !== 'string' || !token.trim()) {
+      throw new BadRequestException('Token reset password wajib diisi');
+    }
+    if (!password || typeof password !== 'string' || password.length < 6) {
+      throw new BadRequestException('Password baru minimal 6 karakter');
+    }
+
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema('master', transaction);
 
       const owner = await this.tenantOwnerRepository.findOne({
         where: {
-          reset_token: token,
+          reset_token: token.trim(),
           reset_expires: { [Op.gt]: new Date() },
         },
         transaction,
@@ -323,6 +330,14 @@ export class PublicService {
         reset_token: null,
         reset_expires: null,
       }, { transaction });
+
+      await this.postgresProvider.rawQuery(
+        `UPDATE device_session SET is_revoked = true WHERE user_id = :userId`,
+        {
+          replacements: { userId: owner.id },
+          transaction,
+        },
+      );
 
       await transaction.commit();
       return { message: 'Password Anda berhasil diperbarui. Silakan login kembali.' };

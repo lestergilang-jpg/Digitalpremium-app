@@ -8,11 +8,12 @@ import {
 @Injectable()
 export class TokenProvider {
   async signJwt<T>(secret: string, payload: T): Promise<string> {
+    const expiresIn = (process.env.JWT_EXPIRES_IN || '30d') as any;
     return new Promise((resolve, reject) => {
       jwtSign(
         payload as object,
         secret,
-        { algorithm: 'HS256' },
+        { algorithm: 'HS256', expiresIn },
         (error, token) => {
           if (error)
             reject(error);

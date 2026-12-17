@@ -8,6 +8,7 @@ import { LivePurchaseNotification } from "@/components/live-purchase-notificatio
 import Script from "next/script";
 import { headers } from "next/headers";
 import { extractTenantFromHost, fetchServerSettings } from "@/lib/server-api";
+import { sanitizeThemeCss } from "@/lib/sanitize";
 
 const plusJakartaSans = Plus_Jakarta_Sans({
   variable: "--font-plus-jakarta-sans",
@@ -55,7 +56,7 @@ export default async function RootLayout({
 
   // Fetch theme CSS server-side to eliminate Flash of Unstyled Content (FOUC)
   const settingsData = await fetchServerSettings(tenantId, host);
-  const serverThemeCss = settingsData.LANDING_THEME_CSS || null;
+  const serverThemeCss = sanitizeThemeCss(settingsData.LANDING_THEME_CSS);
 
   return (
     <html lang="id" className={`${plusJakartaSans.variable} h-full antialiased`} suppressHydrationWarning>

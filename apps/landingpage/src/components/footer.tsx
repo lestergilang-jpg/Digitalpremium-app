@@ -5,6 +5,7 @@ import { Crown, Instagram, Twitter, MessageCircle } from 'lucide-react'
 import Link from 'next/link'
 import { useTenant } from '@/hooks/use-tenant'
 import { useSettings } from '@/hooks/use-settings'
+import { sanitizeSvgMarkup } from '@/lib/sanitize'
 import { api } from '@/lib/api'
 import type { LandingFooterConfig, LandingNavbarConfig } from '@volvecapital/shared/types'
 
@@ -64,7 +65,9 @@ export function Footer({ config: initialConfig }: FooterProps) {
     }
 
     if (logoIcon.startsWith('<svg')) {
-      const encodedSvg = `data:image/svg+xml;utf8,${encodeURIComponent(logoIcon)}`;
+      const safeSvg = sanitizeSvgMarkup(logoIcon)
+      if (!safeSvg) return null
+      const encodedSvg = `data:image/svg+xml;utf8,${encodeURIComponent(safeSvg)}`;
       return (
         <div className="relative h-11 w-auto flex items-center transition-all duration-500 text-primary">
           <div 
@@ -82,7 +85,7 @@ export function Footer({ config: initialConfig }: FooterProps) {
           />
           <div 
             className="h-full w-auto opacity-0 [&>svg]:h-full [&>svg]:w-auto pointer-events-none"
-            dangerouslySetInnerHTML={{ __html: logoIcon }}
+            dangerouslySetInnerHTML={{ __html: safeSvg }}
           />
         </div>
       )
