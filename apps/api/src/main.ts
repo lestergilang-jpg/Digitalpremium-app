@@ -104,7 +104,16 @@ async function bootstrap() {
     credentials: true,
   });
 
-  app.use(json({ limit: '10mb' }));
+  app.use(
+    json({
+      limit: '10mb',
+      verify: (req: any, _res, buf) => {
+        if (buf && buf.length > 0) {
+          req.rawBody = buf;
+        }
+      },
+    }),
+  );
   app.use(urlencoded({ extended: true, limit: '10mb' }));
 
   app.set('trust proxy', 1);

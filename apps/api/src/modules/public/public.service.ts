@@ -1879,6 +1879,7 @@ export class PublicService {
     const requestId = normalizedHeaders['request-id'] || '';
     const timestamp = normalizedHeaders['request-timestamp'] || '';
     const incomingSignature = normalizedHeaders['signature'] || '';
+    const incomingTarget = normalizedHeaders['request-target'] || '';
 
     if (!incomingClientId || !requestId || !timestamp || !incomingSignature) {
       throw new UnauthorizedException('Missing DOKU webhook signature headers');
@@ -1889,11 +1890,27 @@ export class PublicService {
     }
 
     const payloadText = params.rawBody ?? JSON.stringify(params.body ?? {});
-    const digest = crypto.createHash('sha256').update(payloadText).digest('base64');
+    const digest = crypto.createHash('sha256').update(payloadText, 'utf8').digest('base64');
+
+    let notifyUrlPath: string | undefined;
+    const configuredNotifyUrl = this.configService.get<string>('doku.notifyUrl');
+    if (configuredNotifyUrl) {
+      try {
+        notifyUrlPath = new URL(configuredNotifyUrl).pathname;
+      }
+      catch {
+        // ignore invalid notifyUrl
+      }
+    }
 
     const candidateTargets = Array.from(
       new Set(
-        [params.defaultTargetPath, params.requestTargetPath]
+        [
+          incomingTarget,
+          notifyUrlPath,
+          params.defaultTargetPath,
+          params.requestTargetPath,
+        ]
           .filter((p): p is string => Boolean(p))
           .map(p => p.split('?')[0]),
       ),
@@ -1924,7 +1941,7 @@ export class PublicService {
 
     if (!matched) {
       this.logger.warn(
-        `[DokuWebhook] Invalid signature rejected for Request-Id=${requestId}`,
+        `[DokuWebhook] Invalid signature rejected for Request-Id=${requestId} (hasRawBody=${Boolean(params.rawBody)}, targets=${candidateTargets.join(',')}, incomingTarget=${incomingTarget || '-'})`,
       );
       throw new UnauthorizedException('Invalid DOKU webhook signature');
     }
