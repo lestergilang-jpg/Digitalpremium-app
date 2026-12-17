@@ -7,6 +7,7 @@ import { FlashSalePopup } from "@/components/flash-sale-popup";
 import { LivePurchaseNotification } from "@/components/live-purchase-notification";
 import Script from "next/script";
 import { headers } from "next/headers";
+import { extractTenantFromHost, fetchServerSettings } from "@/lib/server-api";
 
 const plusJakartaSans = Plus_Jakarta_Sans({
   variable: "--font-plus-jakarta-sans",
@@ -16,40 +17,17 @@ const plusJakartaSans = Plus_Jakarta_Sans({
 export async function generateMetadata(): Promise<Metadata> {
   const headersList = await headers();
   const host = headersList.get("host") || "";
-  
-  let tenantId: string | null = null;
-  const parts = host.split('.');
-  
-  if (parts.length >= 2) {
-    const subdomain = parts[0];
-    if (subdomain !== 'www' && subdomain !== 'localhost' && !subdomain.includes(':')) {
-      tenantId = subdomain;
-    }
-  }
+  const tenantId = extractTenantFromHost(host);
 
   // Default SEO fallback
   let title = "Digital Premium — Premium Streaming Voucher System";
   let description = "Dapatkan akses premium untuk Netflix, Spotify, Disney+, dan layanan streaming lainnya dengan harga terjangkau dan proses instan.";
   let favicon = "/favicon.ico";
 
-  try {
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
-    const headersConfig: HeadersInit = {};
-    if (tenantId) headersConfig['x-tenant-id'] = tenantId;
-    
-    const res = await fetch(`${apiUrl}/public/settings`, {
-      headers: headersConfig,
-      next: { revalidate: 60 }, // Cache for 60 seconds
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.SITE_TITLE) title = data.SITE_TITLE;
-      if (data.SITE_DESCRIPTION) description = data.SITE_DESCRIPTION;
-      if (data.SITE_FAVICON) favicon = data.SITE_FAVICON;
-    }
-  } catch {
-    // Silently fall back to default metadata
-  }
+  const data = await fetchServerSettings(tenantId, host);
+  if (data.SITE_TITLE) title = data.SITE_TITLE;
+  if (data.SITE_DESCRIPTION) description = data.SITE_DESCRIPTION;
+  if (data.SITE_FAVICON) favicon = data.SITE_FAVICON;
 
   return {
     title,
@@ -73,37 +51,11 @@ export default async function RootLayout({
 }>) {
   const headersList = await headers();
   const host = headersList.get("host") || "";
-  
-  let tenantId: string | null = null;
-  const parts = host.split('.');
-  
-  if (parts.length >= 2) {
-    const subdomain = parts[0];
-    if (subdomain !== 'www' && subdomain !== 'localhost' && !subdomain.includes(':')) {
-      tenantId = subdomain;
-    }
-  }
+  const tenantId = extractTenantFromHost(host);
 
   // Fetch theme CSS server-side to eliminate Flash of Unstyled Content (FOUC)
-  let serverThemeCss: string | null = null;
-  try {
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
-    const headersConfig: HeadersInit = {};
-    if (tenantId) headersConfig['x-tenant-id'] = tenantId;
-
-    const res = await fetch(`${apiUrl}/public/settings`, {
-      headers: headersConfig,
-      next: { revalidate: 60 }, // cache for 60s
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.LANDING_THEME_CSS) {
-        serverThemeCss = data.LANDING_THEME_CSS;
-      }
-    }
-  } catch {
-    // silently fail — ThemeInjector client component will handle it
-  }
+  const settingsData = await fetchServerSettings(tenantId, host);
+  const serverThemeCss = settingsData.LANDING_THEME_CSS || null;
 
   return (
     <html lang="id" className={`${plusJakartaSans.variable} h-full antialiased`} suppressHydrationWarning>
