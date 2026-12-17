@@ -1,4 +1,4 @@
-import { Inject } from '@nestjs/common';
+import { Inject, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import Redis from 'ioredis';
@@ -26,9 +26,11 @@ import { TaskMessage } from './types/task-message.type';
 import { TaskQueueContext } from './types/task-queue-data.type';
 import { TaskQueueUpdate } from './types/task-queue-update.type';
 
-export class TaskWorkerService {
+export class TaskWorkerService implements OnModuleDestroy {
   instanceName: string;
   maxAttempt = 3;
+  private blockingRedisClient?: Redis;
+  private isShuttingDown = false;
 
   constructor(
     private readonly logger: AppLoggerService,
@@ -39,6 +41,18 @@ export class TaskWorkerService {
     @Inject(TASK_QUEUE_REPOSITORY) private readonly taskQueueRepository: typeof TaskQueue
   ) {
     this.instanceName = configService.get<string>('app.instance_name')!;
+  }
+
+  async onModuleDestroy() {
+    this.isShuttingDown = true;
+    if (this.blockingRedisClient) {
+      try {
+        this.blockingRedisClient.disconnect();
+      }
+      catch {
+        // ignore disconnect error on shutdown
+      }
+    }
   }
 
   async onModuleInit() {
@@ -53,7 +67,8 @@ export class TaskWorkerService {
     // 2. Reload semua task QUEUED/DISPATCHED dari DB ke Redis (recovery setelah restart)
     await this.reloadQueuedTasksToRedis();
 
-    // 3. Jalankan loop consumer biasa
+    // 3. Gunakan koneksi Redis terpisah untuk XREADGROUP BLOCK agar tidak memblokir REDIS_CLIENT utama
+    this.blockingRedisClient = this.redisClient.duplicate();
     this.consumeTasks();
   }
 
@@ -108,9 +123,10 @@ export class TaskWorkerService {
   }
 
   async consumeTasks() {
-    while (true) {
+    const streamClient = this.blockingRedisClient || this.redisClient;
+    while (!this.isShuttingDown) {
       try {
-        const response = await this.redisClient.xreadgroup(
+        const response = await streamClient.xreadgroup(
           'GROUP',
           CONSUMER_GROUP,
           this.instanceName,
@@ -132,6 +148,7 @@ export class TaskWorkerService {
         }
       }
       catch (error) {
+        if (this.isShuttingDown) break;
         this.logger.error(`Error consuming stream: ${error.message}`, error.stack, 'ConsumeTask');
         await new Promise(r => setTimeout(r, 1000));
       }

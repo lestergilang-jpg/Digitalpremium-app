@@ -5,6 +5,7 @@ import {
   HttpStatus,
   Inject,
   Injectable,
+  OnModuleDestroy,
   Optional,
   SetMetadata,
 } from '@nestjs/common';
@@ -33,20 +34,43 @@ interface MemoryBucket {
 }
 
 /**
- * Distributed rate limiter backed by Redis with bounded in-memory fallback.
+ * Distributed rate limiter backed by dedicated Redis connection with bounded in-memory fallback.
  */
 @Injectable()
-export class RateLimitGuard implements CanActivate {
+export class RateLimitGuard implements CanActivate, OnModuleDestroy {
   private readonly fallbackBuckets = new Map<string, MemoryBucket>();
+  private readonly rateLimitRedis?: Redis;
   private static readonly MAX_MEMORY_BUCKETS = 10000;
   private static readonly DEFAULT_GLOBAL_LIMIT = 180;
   private static readonly LOOPBACK_GLOBAL_LIMIT = 2000;
   private static readonly DEFAULT_GLOBAL_WINDOW_SEC = 60;
+  private static readonly REDIS_TIMEOUT_MS = 150;
 
   constructor(
     private readonly reflector: Reflector,
-    @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
-  ) {}
+    @Optional() @Inject(REDIS_CLIENT) redis?: Redis,
+  ) {
+    if (redis && typeof redis.duplicate === 'function') {
+      this.rateLimitRedis = redis.duplicate();
+      this.rateLimitRedis.on('error', () => {
+        // Fallback handles temporary Redis unavailability
+      });
+    }
+    else {
+      this.rateLimitRedis = redis;
+    }
+  }
+
+  onModuleDestroy(): void {
+    if (this.rateLimitRedis && typeof this.rateLimitRedis.disconnect === 'function') {
+      try {
+        this.rateLimitRedis.disconnect();
+      }
+      catch {
+        // ignore disconnect error on shutdown
+      }
+    }
+  }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     if (context.getType() !== 'http') {
@@ -153,21 +177,30 @@ export class RateLimitGuard implements CanActivate {
     key: string,
     windowSeconds: number,
   ): Promise<{ count: number; ttlSeconds: number }> {
-    if (this.redis && this.redis.status === 'ready') {
+    const client = this.rateLimitRedis;
+    if (client && client.status === 'ready') {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const count = await this.redis.incr(key);
-        if (count === 1) {
-          await this.redis.expire(key, windowSeconds);
-          return { count, ttlSeconds: windowSeconds };
+        const results = await Promise.race([
+          client.pipeline().incr(key).ttl(key).exec(),
+          new Promise<null>(resolve => {
+            timer = setTimeout(() => resolve(null), RateLimitGuard.REDIS_TIMEOUT_MS);
+          }),
+        ]);
+        if (timer) clearTimeout(timer);
+
+        if (results && results.length >= 2) {
+          const count = Number(results[0]?.[1] ?? 1);
+          const ttl = Number(results[1]?.[1] ?? -1);
+          if (count === 1 || ttl < 0) {
+            void client.expire(key, windowSeconds).catch(() => {});
+            return { count, ttlSeconds: windowSeconds };
+          }
+          return { count, ttlSeconds: ttl };
         }
-        const ttl = await this.redis.ttl(key);
-        if (ttl < 0) {
-          await this.redis.expire(key, windowSeconds);
-          return { count, ttlSeconds: windowSeconds };
-        }
-        return { count, ttlSeconds: ttl };
       }
       catch {
+        if (timer) clearTimeout(timer);
         // Fall through to in-memory limiter if Redis hiccups
       }
     }
