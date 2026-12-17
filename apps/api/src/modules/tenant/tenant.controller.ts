@@ -14,6 +14,8 @@ import {
   UsePipes,
 } from '@nestjs/common';
 import { PublicRoute } from 'src/guards/public-route.decorator';
+import { RateLimit } from 'src/guards/rate-limit.guard';
+import { RolesCheck } from 'src/guards/roles.decorator';
 import { VcAuthGuard } from 'src/guards/vc-auth.guard';
 import { AtLeastOnePropertyPipe } from 'src/pipes/at-least-one-property.pipe';
 import { PaginationProvider } from '../utility/pagination.provider';
@@ -30,6 +32,7 @@ export class TenantController {
     private readonly paginationProvider: PaginationProvider,
   ) {}
 
+  @RolesCheck('ADMIN')
   @Get()
   findAll(@Query() query: GetAllTenantQueryUrlDto) {
     const { pagination, filter }
@@ -37,16 +40,19 @@ export class TenantController {
     return this.tenantService.findAll(pagination, filter);
   }
 
+  @RolesCheck('ADMIN')
   @Get(':id')
   findById(@Param('id') id: string) {
     return this.tenantService.findOne(id);
   }
 
+  @RolesCheck('ADMIN')
   @Post()
   create(@Body() createTenantDto: CreateTenantDto) {
     return this.tenantService.create(createTenantDto);
   }
 
+  @RolesCheck('ADMIN')
   @Patch(':id')
   @UsePipes(AtLeastOnePropertyPipe)
   update(
@@ -56,12 +62,14 @@ export class TenantController {
     return this.tenantService.update(tenantId, updateTenantDto);
   }
 
+  @RolesCheck('ADMIN')
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
   remove(@Param('id') tenantId: string) {
     return this.tenantService.remove(tenantId);
   }
 
+  @RolesCheck('TENANT_OWNER', 'ADMIN')
   @UseGuards(VcAuthGuard)
   @Patch('owner/change-password')
   async changePassword(@Request() req: any, @Body() data: any) {
@@ -70,12 +78,14 @@ export class TenantController {
     return await this.tenantService.changePassword(ownerId, data, currentSessionId);
   }
 
+  @RolesCheck('TENANT_OWNER', 'ADMIN')
   @UseGuards(VcAuthGuard)
   @Get('owner/device-sessions')
   getDeviceSessions(@Request() req: any) {
     return this.tenantService.getDeviceSessions(req.user.id);
   }
 
+  @RolesCheck('TENANT_OWNER', 'ADMIN')
   @UseGuards(VcAuthGuard)
   @Post('owner/device-sessions/:sessionId/revoke')
   async revokeDeviceSession(@Request() req: any, @Param('sessionId') sessionId: string) {
@@ -83,6 +93,7 @@ export class TenantController {
     return await this.tenantService.revokeDeviceSession(ownerId, sessionId);
   }
 
+  @RolesCheck('TENANT_OWNER', 'ADMIN')
   @UseGuards(VcAuthGuard)
   @Get('owner/all-device-sessions')
   async getAllDeviceSessions(@Request() req: any) {
@@ -90,6 +101,7 @@ export class TenantController {
     return await this.tenantService.getAllDeviceSessions(tenantId);
   }
 
+  @RolesCheck('TENANT_OWNER', 'ADMIN')
   @UseGuards(VcAuthGuard)
   @Post('owner/all-device-sessions/:sessionId/revoke')
   async revokeAnyDeviceSession(@Request() req: any, @Param('sessionId') sessionId: string) {
@@ -97,6 +109,7 @@ export class TenantController {
     return await this.tenantService.revokeAnyDeviceSession(tenantId, sessionId);
   }
 
+  @RolesCheck('TENANT_OWNER', 'ADMIN')
   @UseGuards(VcAuthGuard)
   @Get('owner/billing-status')
   async getBillingStatus(@Request() req: any) {
@@ -104,6 +117,7 @@ export class TenantController {
     return await this.tenantService.getBillingStatus(tenantId);
   }
 
+  @RolesCheck('TENANT_OWNER', 'ADMIN')
   @UseGuards(VcAuthGuard)
   @Post('owner/renew-subscription')
   async renewSubscription(@Request() req: any) {
@@ -112,6 +126,7 @@ export class TenantController {
   }
 
   @PublicRoute()
+  @RateLimit({ limit: 10, windowSeconds: 60 })
   @Post('login')
   login(@Body() loginDto: LoginDto, @Request() req: any) {
     const userAgent = req.headers['user-agent'] || 'Unknown';

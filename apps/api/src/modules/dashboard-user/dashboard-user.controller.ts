@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { RequirePermissions } from 'src/guards/permissions.decorator';
 import { PublicRoute } from 'src/guards/public-route.decorator';
+import { RateLimit } from 'src/guards/rate-limit.guard';
 import { DashboardUserService } from './dashboard-user.service';
 import {
   CreateDashboardUserDto,
@@ -25,6 +26,7 @@ export class DashboardUserController {
 
   // Public route — no auth needed, but requires x-tenant-id header
   @PublicRoute()
+  @RateLimit({ limit: 10, windowSeconds: 60 })
   @Post('login')
   login(@Body() dto: LoginDashboardUserDto, @Request() req: any) {
     const tenantId = req.headers['x-tenant-id'] as string;

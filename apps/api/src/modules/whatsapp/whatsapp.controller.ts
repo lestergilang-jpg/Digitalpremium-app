@@ -1,17 +1,25 @@
+import * as crypto from 'node:crypto';
+import type { RawBodyRequest } from '@nestjs/common';
+import type { Request as ExpressRequest } from 'express';
 import {
   Body,
   Controller,
   ForbiddenException,
   Get,
+  Headers,
   HttpCode,
   Logger,
   Post,
   Query,
+  Req,
   Res,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Response } from 'express';
+import { RequirePermissions } from 'src/guards/permissions.decorator';
 import { PublicRoute } from 'src/guards/public-route.decorator';
+import { RateLimit } from 'src/guards/rate-limit.guard';
 import { WhatsappService } from './whatsapp.service';
 
 class SandboxTestDto {
@@ -21,11 +29,10 @@ class SandboxTestDto {
 /**
  * Controller untuk WhatsApp Business API.
  *
- * Endpoint testing (/whatsapp/test-*) tidak dilindungi auth untuk kemudahan test.
- * Endpoint webhook (/whatsapp/webhook) harus publik karena dipanggil server Meta.
+ * Endpoint testing (/whatsapp/test-*) dilindungi auth + permission setting.edit.
+ * Endpoint webhook (/whatsapp/webhook) publik karena dipanggil server Meta.
  */
 @Controller('whatsapp')
-@PublicRoute()
 export class WhatsappController {
   private readonly logger = new Logger(WhatsappController.name);
 
@@ -49,7 +56,9 @@ export class WhatsappController {
    *   hub.verify_token = token yang kamu set di console (harus cocok dengan .env)
    *   hub.challenge    = angka random yang HARUS dikembalikan sebagai plain text
    */
+  @PublicRoute()
   @Get('webhook')
+  @RateLimit({ limit: 60, windowSeconds: 60 })
   verifyWebhook(
     @Query('hub.mode') mode: string,
     @Query('hub.verify_token') token: string,
@@ -80,9 +89,32 @@ export class WhatsappController {
    * - Pesan gagal (failed)
    * - Pesan masuk dari pelanggan
    */
+  @PublicRoute()
   @Post('webhook')
   @HttpCode(200)
-  receiveWebhook(@Body() body: any): { status: string } {
+  @RateLimit({ limit: 300, windowSeconds: 60, skipGlobal: true })
+  receiveWebhook(
+    @Req() req: RawBodyRequest<ExpressRequest>,
+    @Headers('x-hub-signature-256') hubSignature: string | undefined,
+    @Body() body: any,
+  ): { status: string } {
+    const appSecret = this.configService.get<string>('WHATSAPP_APP_SECRET');
+    if (appSecret) {
+      if (!hubSignature) {
+        throw new UnauthorizedException('Missing WhatsApp webhook signature');
+      }
+      const raw = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(body ?? {});
+      const expected = `sha256=${crypto.createHmac('sha256', appSecret).update(raw).digest('hex')}`;
+      const expectedBuf = Buffer.from(expected, 'utf8');
+      const actualBuf = Buffer.from(hubSignature, 'utf8');
+      if (
+        expectedBuf.length !== actualBuf.length ||
+        !crypto.timingSafeEqual(expectedBuf, actualBuf)
+      ) {
+        throw new UnauthorizedException('Invalid WhatsApp webhook signature');
+      }
+    }
+
     try {
       const changes = body?.entry?.[0]?.changes?.[0]?.value;
       if (!changes) return { status: 'ok' };
@@ -125,6 +157,7 @@ export class WhatsappController {
    * Kirim template hello_world (pre-approved, untuk test)
    */
   @Post('test-sandbox')
+  @RequirePermissions('setting.edit')
   async testSandbox(@Body() dto: SandboxTestDto) {
     const result = await this.whatsappService.sendSandboxTest(dto.to);
     return {
@@ -147,6 +180,7 @@ export class WhatsappController {
    * Kirim template voucher_kode_pembayaran (harus sudah approved)
    */
   @Post('test-voucher')
+  @RequirePermissions('setting.edit')
   async testVoucher(
     @Body()
     dto: {

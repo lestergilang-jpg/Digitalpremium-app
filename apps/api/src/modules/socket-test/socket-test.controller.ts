@@ -1,11 +1,11 @@
 import { Body, Controller, Get, Param, Post } from '@nestjs/common';
-import { PublicRoute } from 'src/guards/public-route.decorator';
+import { RolesCheck } from 'src/guards/roles.decorator';
 import { SocketGateway } from '../socket/socket.gateway';
 import { DispatchTaskDto } from './dto/dispatch-task.dto';
 import { SendEventDto } from './dto/send-event.dto';
 import { SubscriptionDto } from './dto/subscription.dto';
 
-@PublicRoute()
+@RolesCheck('ADMIN')
 @Controller('socket-test')
 export class SocketTestController {
   constructor(private readonly socketGateway: SocketGateway) {}

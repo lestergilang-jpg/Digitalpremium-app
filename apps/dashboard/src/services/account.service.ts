@@ -1068,15 +1068,18 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
       return data
     },
     confirmTopup: async (accountId: string): Promise<{ message?: string; mode?: string; success?: boolean; signupOrderId?: string }> => {
-      const response = await fetch(`${apiUrl}/public/reload/confirm-topup`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-tenant-id': tenantId,
-          'Authorization': `Bearer ${accessToken}`,
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        '/public/reload/confirm-topup',
+        undefined,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ account_id: accountId }),
         },
-        body: JSON.stringify({ account_id: accountId }),
-      })
+      )
       const data = await response.json().catch(() => ({})) as any
       if (!response.ok) {
         throw new Error(data.message || 'Failed to confirm topup')
@@ -1084,15 +1087,18 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
       return data
     },
     cancelTopup: async (accountId: string): Promise<{ message?: string }> => {
-      const response = await fetch(`${apiUrl}/public/reload/cancel-topup`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-tenant-id': tenantId,
-          'Authorization': `Bearer ${accessToken}`,
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        '/public/reload/cancel-topup',
+        undefined,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ account_id: accountId }),
         },
-        body: JSON.stringify({ account_id: accountId }),
-      })
+      )
       const data = await response.json().catch(() => ({})) as any
       if (!response.ok) {
         throw new Error(data.message || 'Failed to cancel topup')

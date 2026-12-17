@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
   ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as https from 'https';
@@ -170,10 +171,14 @@ export class PublicService {
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
       const settings = await this.tenantSettingRepository.findAll({ transaction });
-      
+
+      const sensitiveSettingPattern =
+        /secret|password|passwd|private|token|api_?key|doku_mdr|platform_fee|credential/i;
       const result: Record<string, string> = {};
       settings.forEach(s => {
-        result[s.key] = s.value;
+        if (!sensitiveSettingPattern.test(s.key)) {
+          result[s.key] = s.value;
+        }
       });
 
       await transaction.commit();
@@ -1816,7 +1821,130 @@ export class PublicService {
     });
   }
 
-  async handleSubscriptionPaymentNotify(tenantId: string, body: any) {
+  private async ensureTenantExists(tenantId: string): Promise<void> {
+    if (!tenantId || !/^[\w-]+$/.test(tenantId)) {
+      throw new BadRequestException('Tenant ID tidak valid');
+    }
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema('master', tx);
+      const [rows] = await this.postgresProvider.rawQuery(
+        `SELECT id FROM tenant WHERE id = :tenantId LIMIT 1`,
+        { replacements: { tenantId }, transaction: tx },
+      );
+      await tx.commit();
+      if (!rows || (rows as any[]).length === 0) {
+        throw new BadRequestException('Tenant ID tidak ditemukan');
+      }
+    }
+    catch (error) {
+      try {
+        await tx.rollback();
+      }
+      catch {
+        // ignore rollback error
+      }
+      throw error;
+    }
+  }
+
+  private verifyDokuWebhookSignature(params: {
+    headers: Record<string, any>;
+    rawBody?: string;
+    body: any;
+    defaultTargetPath: string;
+    requestTargetPath?: string;
+  }): void {
+    if (process.env.DOKU_SKIP_WEBHOOK_SIGNATURE === 'true') {
+      return;
+    }
+
+    const clientId = this.configService.get<string>('doku.clientId');
+    const secretKey = this.configService.get<string>('doku.secretKey') || '';
+    if (!clientId || !secretKey) {
+      throw new ServiceUnavailableException('DOKU webhook credentials not configured');
+    }
+
+    const normalizedHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(params.headers || {})) {
+      if (typeof v === 'string') {
+        normalizedHeaders[k.toLowerCase()] = v;
+      }
+      else if (Array.isArray(v) && typeof v[0] === 'string') {
+        normalizedHeaders[k.toLowerCase()] = v[0];
+      }
+    }
+
+    const incomingClientId = normalizedHeaders['client-id'] || '';
+    const requestId = normalizedHeaders['request-id'] || '';
+    const timestamp = normalizedHeaders['request-timestamp'] || '';
+    const incomingSignature = normalizedHeaders['signature'] || '';
+
+    if (!incomingClientId || !requestId || !timestamp || !incomingSignature) {
+      throw new UnauthorizedException('Missing DOKU webhook signature headers');
+    }
+
+    if (incomingClientId !== clientId) {
+      throw new UnauthorizedException('Invalid DOKU Client-Id');
+    }
+
+    const payloadText = params.rawBody ?? JSON.stringify(params.body ?? {});
+    const digest = crypto.createHash('sha256').update(payloadText).digest('base64');
+
+    const candidateTargets = Array.from(
+      new Set(
+        [params.defaultTargetPath, params.requestTargetPath]
+          .filter((p): p is string => Boolean(p))
+          .map(p => p.split('?')[0]),
+      ),
+    );
+
+    const expectedSignatures = candidateTargets.map(targetPath => {
+      const signatureComponent =
+        `Client-Id:${clientId}\n` +
+        `Request-Id:${requestId}\n` +
+        `Request-Timestamp:${timestamp}\n` +
+        `Request-Target:${targetPath}\n` +
+        `Digest:${digest}`;
+      const expectedHmac = crypto
+        .createHmac('sha256', secretKey)
+        .update(signatureComponent)
+        .digest('base64');
+      return `HMACSHA256=${expectedHmac}`;
+    });
+
+    const incomingBuf = Buffer.from(incomingSignature, 'utf8');
+    const matched = expectedSignatures.some(expected => {
+      const expectedBuf = Buffer.from(expected, 'utf8');
+      return (
+        incomingBuf.length === expectedBuf.length &&
+        crypto.timingSafeEqual(incomingBuf, expectedBuf)
+      );
+    });
+
+    if (!matched) {
+      this.logger.warn(
+        `[DokuWebhook] Invalid signature rejected for Request-Id=${requestId}`,
+      );
+      throw new UnauthorizedException('Invalid DOKU webhook signature');
+    }
+  }
+
+  async handleSubscriptionPaymentNotify(
+    tenantId: string,
+    body: any,
+    webhookContext?: { headers: Record<string, any>; rawBody?: string; requestTargetPath?: string },
+  ) {
+    if (webhookContext) {
+      this.verifyDokuWebhookSignature({
+        headers: webhookContext.headers,
+        rawBody: webhookContext.rawBody,
+        body,
+        defaultTargetPath: '/public/payment/notify',
+        requestTargetPath: webhookContext.requestTargetPath,
+      });
+    }
+
     const { order, transaction } = body;
     const transactionStatus = transaction?.status;
 
@@ -1874,7 +2002,23 @@ export class PublicService {
 
   // ─── PAYMENT NOTIFY WEBHOOK (DOKU) ───────────────────────────────────────────
 
-  async handlePaymentNotify(tenantId: string, body: any) {
+  async handlePaymentNotify(
+    tenantId: string,
+    body: any,
+    webhookContext?: { headers: Record<string, any>; rawBody?: string; requestTargetPath?: string },
+  ) {
+    if (webhookContext) {
+      this.verifyDokuWebhookSignature({
+        headers: webhookContext.headers,
+        rawBody: webhookContext.rawBody,
+        body,
+        defaultTargetPath: '/public/payment/notify',
+        requestTargetPath: webhookContext.requestTargetPath,
+      });
+    }
+
+    await this.ensureTenantExists(tenantId);
+
     const { order, transaction } = body;
     const orderId = order?.invoice_number;
     const transactionStatus = transaction?.status;
@@ -2150,35 +2294,26 @@ export class PublicService {
 
   // ─── PAYOUT NOTIFY WEBHOOK (DOKU) ───────────────────────────────────────────
 
-  async handlePayoutNotify(tenantId: string, withdrawalRequestId: string, body: any, headers: { signature: string, requestId: string, timestamp: string }) {
-    const { signature, requestId, timestamp } = headers;
-    const clientId = this.configService.get<string>('doku.clientId');
-    const secretKey = this.configService.get<string>('doku.secretKey') || '';
+  async handlePayoutNotify(
+    tenantId: string,
+    withdrawalRequestId: string,
+    body: any,
+    headers: { signature: string; requestId: string; timestamp: string; clientId?: string; rawBody?: string; requestTargetPath?: string },
+  ) {
+    await this.ensureTenantExists(tenantId);
 
-    // Validate Signature
-    const targetPath = '/public/webhook/doku/payout'; // Adjust if there's a specific prefix on your infra like /api/v1
-    // Doku signature verification requires the raw body, assuming body is exactly the payload.
-    // In NestJS, body is parsed. It's best practice to use raw body but for now we re-stringify.
-    const bodyStr = JSON.stringify(body);
-    const digest = crypto.createHash('sha256').update(bodyStr).digest('base64');
-    const signatureComponent = `Client-Id:${clientId}\n` +
-                               `Request-Id:${requestId}\n` +
-                               `Request-Timestamp:${timestamp}\n` +
-                               `Request-Target:${targetPath}\n` +
-                               `Digest:${digest}`;
-                               
-    const expectedSignature = crypto
-      .createHmac('sha256', secretKey)
-      .update(signatureComponent)
-      .digest('base64');
-
-    const expectedSignatureFull = `HMACSHA256=${expectedSignature}`;
-    
-    // We log but don't strictly reject if it doesn't match perfectly during dev, but in prod we should.
-    if (signature !== expectedSignatureFull) {
-      this.logger.warn(`[PayoutNotify] Signature mismatch! Expected: ${expectedSignatureFull}, Got: ${signature}`);
-      // throw new BadRequestException('Invalid signature'); // Uncomment for strict checking
-    }
+    this.verifyDokuWebhookSignature({
+      headers: {
+        'client-id': headers.clientId || this.configService.get<string>('doku.clientId') || '',
+        'request-id': headers.requestId || '',
+        'request-timestamp': headers.timestamp || '',
+        signature: headers.signature || '',
+      },
+      rawBody: headers.rawBody,
+      body,
+      defaultTargetPath: '/public/webhook/doku/payout',
+      requestTargetPath: headers.requestTargetPath,
+    });
 
     const tx = await this.postgresProvider.transaction();
     try {
@@ -2278,8 +2413,31 @@ export class PublicService {
     return { account: accountData, is_expired: isExpired };
   }
 
+  private sanitizePublicVoucher(voucher: Voucher) {
+    const plain = typeof voucher.toJSON === 'function' ? voucher.toJSON() : { ...(voucher as any) };
+    return {
+      ...plain,
+      buyer_name: plain.buyer_name ? maskBuyerName(String(plain.buyer_name), 'ASTERISK', 'landing') : null,
+      buyer_email: null,
+      buyer_whatsapp: null,
+    };
+  }
+
+  private sanitizePublicBundleOrder(bundleOrder: BundleOrder) {
+    const plain = typeof bundleOrder.toJSON === 'function' ? bundleOrder.toJSON() : { ...(bundleOrder as any) };
+    return {
+      ...plain,
+      buyer_name: plain.buyer_name ? maskBuyerName(String(plain.buyer_name), 'ASTERISK', 'landing') : null,
+      buyer_email: null,
+      buyer_whatsapp: null,
+    };
+  }
+
   async getVoucher(tenantId: string, code: string) {
     const normalizedCode = (code || '').trim();
+    if (normalizedCode.length < 6) {
+      throw new BadRequestException('Kode voucher tidak valid');
+    }
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
@@ -2332,7 +2490,7 @@ export class PublicService {
         const items = childVouchers.map((cv) => {
           const { account, is_expired } = this.formatVoucherAccountData(cv);
           return {
-            voucher: cv,
+            voucher: this.sanitizePublicVoucher(cv),
             account,
             is_expired,
           };
@@ -2341,7 +2499,7 @@ export class PublicService {
         await transaction.commit();
         return {
           is_bundle: true,
-          bundle_order: bundleOrder,
+          bundle_order: this.sanitizePublicBundleOrder(bundleOrder),
           items,
         };
       }
@@ -2392,7 +2550,7 @@ export class PublicService {
       await transaction.commit();
       return { 
         is_bundle: false,
-        voucher, 
+        voucher: this.sanitizePublicVoucher(voucher), 
         account: accountData,
         is_expired: isExpired
       };
@@ -3911,6 +4069,18 @@ export class PublicService {
   }
 
   async createShortUrl(targetUrl: string): Promise<{ code: string }> {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL((targetUrl || '').trim());
+    }
+    catch {
+      throw new BadRequestException('target_url tidak valid');
+    }
+
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+      throw new BadRequestException('Protokol target_url harus http atau https');
+    }
+
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema('master', transaction);
@@ -3963,75 +4133,95 @@ export class PublicService {
   }
 
   async getPurchasesByIdentifier(tenantId: string, identifier: string) {
+    const cleanIdentifier = (identifier || '').trim();
+    const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanIdentifier);
+    const digitsOnly = cleanIdentifier.replace(/\D/g, '');
+    const isPhone =
+      /^[\d\s+\-()]+$/.test(cleanIdentifier) &&
+      digitsOnly.length >= 9 &&
+      digitsOnly.length <= 16;
+    const isExactOrderOrVoucherId =
+      !isEmail && !isPhone && /^[a-z0-9_-]{8,64}$/i.test(cleanIdentifier);
+
+    if (!isEmail && !isPhone && !isExactOrderOrVoucherId) {
+      throw new BadRequestException(
+        'Masukkan alamat email lengkap atau nomor WhatsApp yang valid (minimal 9 digit).',
+      );
+    }
+
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
 
-      // Normalisasi WhatsApp/No HP
-      let cleanIdentifier = identifier.trim();
-      const searchConditions: any[] = [
-        { buyer_email: cleanIdentifier }
-      ];
+      const voucherSearchConditions: any[] = [];
+      const transactionSearchConditions: any[] = [];
 
-      // Jika input hanya angka, deteksi sebagai nomor HP dan tambahkan variasi prefix
-      if (/^\+?\d+$/.test(cleanIdentifier)) {
-        const digits = cleanIdentifier.replace(/\D/g, '');
-        searchConditions.push({ buyer_whatsapp: digits });
-        
-        if (digits.startsWith('0')) {
-          searchConditions.push({ buyer_whatsapp: '62' + digits.substring(1) });
-        } else if (digits.startsWith('62')) {
-          searchConditions.push({ buyer_whatsapp: '0' + digits.substring(2) });
+      if (isEmail) {
+        voucherSearchConditions.push({ buyer_email: { [Op.iLike]: cleanIdentifier } });
+      }
+      else if (isPhone) {
+        const phoneVariants = new Set<string>([digitsOnly]);
+        if (digitsOnly.startsWith('0')) {
+          phoneVariants.add(`62${digitsOnly.substring(1)}`);
         }
-      } else {
-        searchConditions.push({ buyer_whatsapp: cleanIdentifier });
-        // Shopee username tersimpan di buyer_name — tambahkan ke pencarian
-        searchConditions.push({ buyer_name: cleanIdentifier });
-        searchConditions.push({ buyer_name: { [Op.iLike]: `%${cleanIdentifier}%` } });
+        else if (digitsOnly.startsWith('62')) {
+          phoneVariants.add(`0${digitsOnly.substring(2)}`);
+        }
+        for (const variant of phoneVariants) {
+          voucherSearchConditions.push({ buyer_whatsapp: variant });
+          transactionSearchConditions.push({ buyer_whatsapp: variant });
+        }
+      }
+      else if (isExactOrderOrVoucherId) {
+        voucherSearchConditions.push({ id: { [Op.iLike]: cleanIdentifier } });
+        transactionSearchConditions.push({ id: cleanIdentifier });
       }
 
-      // Ambil daftar voucher yang lunas (PAID) atau sudah digunakan (USED)
-      const vouchers = await this.voucherRepository.findAll({
-        where: {
-          [Op.or]: searchConditions,
-          payment_status: 'PAID'
-        },
-        include: [
-          {
-            model: ProductVariant,
-            as: 'product_variant',
-            include: [
-              { model: Product, as: 'product' },
-              { model: Tutorial, as: 'tutorial' }
-            ],
-          },
-          {
-            model: TransactionItem,
-            as: 'transaction_item',
+      // Ambil daftar voucher yang lunas (PAID) — dibatasi max 20 hasil & tanpa wildcard nama
+      const vouchers = voucherSearchConditions.length > 0
+        ? await this.voucherRepository.findAll({
+            where: {
+              [Op.or]: voucherSearchConditions,
+              payment_status: 'PAID',
+            },
             include: [
               {
-                model: AccountUser,
-                as: 'user',
+                model: ProductVariant,
+                as: 'product_variant',
+                include: [
+                  { model: Product, as: 'product' },
+                  { model: Tutorial, as: 'tutorial' },
+                ],
+              },
+              {
+                model: TransactionItem,
+                as: 'transaction_item',
                 include: [
                   {
-                    model: Account,
-                    as: 'account',
-                    include: [{ model: Email, as: 'email' }],
-                  },
-                  {
-                    model: AccountProfile,
-                    as: 'profile',
+                    model: AccountUser,
+                    as: 'user',
+                    include: [
+                      {
+                        model: Account,
+                        as: 'account',
+                        include: [{ model: Email, as: 'email' }],
+                      },
+                      {
+                        model: AccountProfile,
+                        as: 'profile',
+                      },
+                    ],
                   },
                 ],
               },
             ],
-          },
-        ],
-        order: [['created_at', 'DESC']],
-        transaction,
-      });
+            order: [['created_at', 'DESC']],
+            limit: 20,
+            transaction,
+          })
+        : [];
 
-      // Format response agar Frontend mudah mengonsumsi data akun langsung
+      // Format response agar Frontend mudah mengonsumsi data akun tanpa membocorkan PII mentah
       const results = vouchers.map(v => {
         const user = (v.transaction_item as any)?.user;
         const isExpired = user && user.expired_at && new Date() > new Date(user.expired_at);
@@ -4043,7 +4233,7 @@ export class PublicService {
           metadata: (() => {
             try {
               return user.profile?.metadata ? JSON.parse(user.profile.metadata) : {};
-            } catch (e) {
+            } catch {
               return {};
             }
           })(),
@@ -4053,53 +4243,53 @@ export class PublicService {
           id: v.id,
           status: v.status,
           payment_status: v.payment_status,
-          buyer_name: v.buyer_name,
-          buyer_email: v.buyer_email,
-          buyer_whatsapp: v.buyer_whatsapp,
+          buyer_name: null,
+          buyer_email: null,
+          buyer_whatsapp: null,
           created_at: v.getDataValue('created_at'),
           expired_at: v.expired_at,
           access_token: v.access_token,
           bundle_order_id: v.bundle_order_id ?? null,
           product_variant: v.product_variant,
           account: accountData,
-          is_expired: isExpired
+          is_expired: isExpired,
         };
       });
 
-      // === Query 2: Order Shopee langsung (non-voucher) dari tabel transaction ===
-      const directOrders = await this.transactionRepository.findAll({
-        where: {
-          [Op.or]: [
-            { customer: cleanIdentifier },
-            { customer: { [Op.iLike]: `%${cleanIdentifier}%` } },
-          ],
-        },
-        include: [
-          {
-            model: TransactionItem,
-            as: 'items',
+      // === Query 2: Order langsung (hanya exact buyer_whatsapp atau exact transaction.id) ===
+      const directOrders = transactionSearchConditions.length > 0
+        ? await this.transactionRepository.findAll({
+            where: {
+              [Op.or]: transactionSearchConditions,
+            },
             include: [
               {
-                model: AccountUser,
-                as: 'user',
+                model: TransactionItem,
+                as: 'items',
                 include: [
                   {
-                    model: Account,
-                    as: 'account',
-                    include: [{ model: Email, as: 'email' }],
-                  },
-                  {
-                    model: AccountProfile,
-                    as: 'profile',
+                    model: AccountUser,
+                    as: 'user',
+                    include: [
+                      {
+                        model: Account,
+                        as: 'account',
+                        include: [{ model: Email, as: 'email' }],
+                      },
+                      {
+                        model: AccountProfile,
+                        as: 'profile',
+                      },
+                    ],
                   },
                 ],
               },
             ],
-          },
-        ],
-        order: [['created_at', 'DESC']],
-        transaction,
-      });
+            order: [['created_at', 'DESC']],
+            limit: 20,
+            transaction,
+          })
+        : [];
 
       const directResults = directOrders.flatMap((trx: any) => {
         const items = trx.items ?? [];
@@ -4114,7 +4304,7 @@ export class PublicService {
             metadata: (() => {
               try {
                 return user.profile?.metadata ? JSON.parse(user.profile.metadata) : {};
-              } catch (e) {
+              } catch {
                 return {};
               }
             })(),
@@ -4124,9 +4314,9 @@ export class PublicService {
             id: trx.id,
             status: 'DIRECT',
             payment_status: 'PAID',
-            buyer_name: trx.customer,
+            buyer_name: null,
             buyer_email: null,
-            buyer_whatsapp: trx.buyer_whatsapp ?? null,
+            buyer_whatsapp: null,
             created_at: trx.getDataValue('created_at'),
             expired_at: user?.expired_at ?? null,
             access_token: null,

@@ -7,12 +7,13 @@ import { PromoModule } from '../promo/promo.module';
 import { SocketModule } from '../socket/socket.module';
 import { TaskQueueModule } from '../task-queue/task-queue.module';
 import { TenantModule } from '../tenant/tenant.module';
+import { UtilityModule } from '../utility/utility.module';
 import { WhatsappModule } from '../whatsapp/whatsapp.module';
 import { PublicController } from './public.controller';
 import { PublicService } from './public.service';
 
 @Module({
-  imports: [DatabaseModule, TenantModule, SocketModule, AccountModule, PromoModule, FlashSaleModule, WhatsappModule, TaskQueueModule, CrmModule],
+  imports: [DatabaseModule, TenantModule, UtilityModule, SocketModule, AccountModule, PromoModule, FlashSaleModule, WhatsappModule, TaskQueueModule, CrmModule],
   controllers: [PublicController],
   providers: [PublicService],
   exports: [PublicService],

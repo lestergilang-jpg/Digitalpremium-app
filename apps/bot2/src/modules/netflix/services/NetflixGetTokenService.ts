@@ -20,7 +20,7 @@ export class NetflixGetTokenService {
     try {
       const response = await fetch(`${this.ctx.apiBaseUrl}/public/session/${this.ctx.instanceId}/${emailFileName}`, {
         headers: { 
-            'Authorization': `Bearer ${this.ctx.authCredentials.token}`,
+            'Authorization': `VC ${this.ctx.authCredentials.token}`,
             'x-tenant-id': this.ctx.authCredentials.tenantId
         }
       });

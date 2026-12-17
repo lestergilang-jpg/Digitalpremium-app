@@ -56,39 +56,61 @@ export class VcAuthGuard implements CanActivate {
       throw new UnauthorizedException('Invalid Authorization header format');
     }
 
-    const tokenPayload
-      = this.tokenProvider.decodeJwt<IAccessTokenPayload>(token);
+    const secret = this.configService.get<string>('token.secret');
+    if (!secret) {
+      throw new UnauthorizedException('Missing secret');
+    }
+
+    let payload: IAccessTokenPayload;
+    try {
+      payload = await this.tokenProvider.verifyJwt<IAccessTokenPayload>(
+        secret,
+        token,
+      );
+    }
+    catch {
+      throw new UnauthorizedException('Invalid or expired token');
+    }
 
     const rolesCheck = this.reflector.getAllAndOverride<Array<Roles>>(
       ROLES_KEY,
       [context.getHandler(), context.getClass()],
     );
-    if (!!rolesCheck && rolesCheck.length) {
-      const hasRole = rolesCheck.includes(tokenPayload.role);
+    if (rolesCheck && rolesCheck.length > 0) {
+      const hasRole = rolesCheck.includes(payload.role);
       if (!hasRole) {
         throw new ForbiddenException('Action Forbidden');
       }
     }
 
+    const tenant_id = req.headers['x-tenant-id'] as string;
+    if (!tenant_id) {
+      throw new NotFoundException('Missing tenant id');
+    }
+
+    if (payload.role !== 'ADMIN' && tenant_id !== payload.tenant_id) {
+      throw new UnauthorizedException('Tenant mismatch');
+    }
+
     let tenant: Tenant | null = null;
     let session: any = null;
 
-    if (tokenPayload.role !== 'ADMIN') {
+    if (payload.role !== 'ADMIN') {
       const transaction = await this.postgresProvider.transaction();
       try {
         await this.postgresProvider.setSchema('master', transaction);
 
         tenant = await this.tenantRepository.findOne({
-          where: { id: tokenPayload.tenant_id },
+          where: { id: payload.tenant_id },
           transaction,
         });
 
-        if (!tokenPayload.session_id) {
+        if (!payload.session_id) {
           throw new UnauthorizedException('Session is legacy or invalid');
         }
 
         session = await this.deviceSessionRepository.findOne({
-          where: { id: tokenPayload.session_id },
+          where: { id: payload.session_id },
           transaction,
         });
 
@@ -143,65 +165,32 @@ export class VcAuthGuard implements CanActivate {
       }
     }
 
-    const secret = this.configService.get<string>('token.secret');
+    req.tenant_id = tenant_id;
+    req.user = payload;
 
-    if (!secret) {
-      throw new UnauthorizedException('Missing secret');
-    }
-
-    try {
-      const payload = await this.tokenProvider.verifyJwt<IAccessTokenPayload>(
-        secret,
-        token,
-      );
-
-      req.user = payload;
-
-      const tenant_id = req.headers['x-tenant-id'] as string;
-      if (!tenant_id) {
-        throw new NotFoundException('Missing tenant id');
-      }
-
-      if (payload.role !== 'ADMIN' && tenant_id !== payload.tenant_id) {
-        throw new UnauthorizedException('Tenant mismatch');
-      }
-
-      req.tenant_id = tenant_id;
-      req.user = payload;
-
-      // TENANT_OWNER bypasses all permission checks
-      if (payload.role === 'TENANT_OWNER') {
-        return true;
-      }
-
-      // For DASHBOARD_USER, validate required permissions
-      if (payload.role === 'DASHBOARD_USER') {
-        const requiredPermissions = this.reflector.getAllAndOverride<string[]>(
-          PERMISSIONS_KEY,
-          [context.getHandler(), context.getClass()],
-        );
-
-        if (requiredPermissions && requiredPermissions.length > 0) {
-          const userPermissions = payload.permissions ?? [];
-          const hasAllPermissions = requiredPermissions.every(p =>
-            userPermissions.includes(p),
-          );
-          if (!hasAllPermissions) {
-            throw new ForbiddenException('Insufficient permissions');
-          }
-        }
-      }
-
+    // TENANT_OWNER bypasses all permission checks
+    if (payload.role === 'TENANT_OWNER') {
       return true;
     }
-    catch (e) {
-      if (e instanceof NotFoundException) {
-        throw e;
+
+    // For DASHBOARD_USER, validate required permissions
+    if (payload.role === 'DASHBOARD_USER') {
+      const requiredPermissions = this.reflector.getAllAndOverride<string[]>(
+        PERMISSIONS_KEY,
+        [context.getHandler(), context.getClass()],
+      );
+
+      if (requiredPermissions && requiredPermissions.length > 0) {
+        const userPermissions = payload.permissions ?? [];
+        const hasAllPermissions = requiredPermissions.every(p =>
+          userPermissions.includes(p),
+        );
+        if (!hasAllPermissions) {
+          throw new ForbiddenException('Insufficient permissions');
+        }
       }
-      if (e instanceof ForbiddenException) {
-        throw e;
-      }
-      throw new UnauthorizedException('Invalid or expired token');
     }
+
+    return true;
   }
 }

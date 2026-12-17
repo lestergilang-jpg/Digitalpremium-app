@@ -14,6 +14,7 @@ import { RedisConfig } from './configs/redis.config';
 import { TokenConfig } from './configs/token.config';
 import { VoucherConfig } from './configs/voucher.config';
 import { DatabaseModule } from './database/database.module';
+import { RateLimitGuard } from './guards/rate-limit.guard';
 import { VcAuthGuard } from './guards/vc-auth.guard';
 import { AccountProfileModule } from './modules/account-profile/account-profile.module';
 import { AccountUserModule } from './modules/account-user/account-user.module';
@@ -124,6 +125,10 @@ import { WithdrawalModule } from './modules/withdrawal/withdrawal.module';
     WhatsappModule,
   ],
   controllers: [AppController],
-  providers: [{ provide: APP_GUARD, useClass: VcAuthGuard }, AppService],
+  providers: [
+    { provide: APP_GUARD, useClass: RateLimitGuard },
+    { provide: APP_GUARD, useClass: VcAuthGuard },
+    AppService,
+  ],
 })
 export class AppModule {}

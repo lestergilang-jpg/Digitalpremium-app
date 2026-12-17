@@ -12,6 +12,8 @@ import { RecieveEmailDto } from './dto/recieve-email.dto';
 
 @Injectable()
 export class EmailForwardService {
+  private subjectsCache: { subjects: string[]; expiresAt: number } | null = null;
+
   constructor(
     private readonly logger: AppLoggerService,
     private readonly emailParser: EmailParser,
@@ -23,6 +25,32 @@ export class EmailForwardService {
 
   // TODO: save email in database.
   async recieveEmail(payload: RecieveEmailDto) {
+    if (!payload?.tenant || !/^[\w-]+$/.test(payload.tenant)) {
+      return;
+    }
+
+    const masterTx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema('master', masterTx);
+      const [rows] = await this.postgresProvider.rawQuery(
+        `SELECT id FROM tenant WHERE id = :tenantId LIMIT 1`,
+        { replacements: { tenantId: payload.tenant }, transaction: masterTx },
+      );
+      await masterTx.commit();
+      if (!rows || (rows as any[]).length === 0) {
+        return;
+      }
+    }
+    catch {
+      try {
+        await masterTx.rollback();
+      }
+      catch {
+        // ignore
+      }
+      return;
+    }
+
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(payload.tenant, transaction);
@@ -117,6 +145,11 @@ export class EmailForwardService {
   }
 
   async getEmailSubject() {
+    const now = Date.now();
+    if (this.subjectsCache && this.subjectsCache.expiresAt > now) {
+      return { subjects: this.subjectsCache.subjects };
+    }
+
     const schemasTx = await this.postgresProvider.transaction();
     let schemas: any[] = [];
     try {
@@ -147,6 +180,11 @@ export class EmailForwardService {
       }
     }
 
-    return { subjects: Array.from(allSubjects) };
+    const resultSubjects = Array.from(allSubjects);
+    this.subjectsCache = {
+      subjects: resultSubjects,
+      expiresAt: Date.now() + 60_000,
+    };
+    return { subjects: resultSubjects };
   }
 }

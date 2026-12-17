@@ -1,3 +1,5 @@
+import type { RawBodyRequest } from '@nestjs/common';
+import type { Request as ExpressRequest } from 'express';
 import {
   BadRequestException,
   Body,
@@ -11,13 +13,20 @@ import {
   Query,
   Ip,
   HttpCode,
+  Req,
+  UnauthorizedException,
 } from '@nestjs/common';
-import { TENANT_REPOSITORY } from 'src/constants/database.const';
+import { ConfigService } from '@nestjs/config';
+import { DEVICE_SESSION_REPOSITORY, TENANT_REPOSITORY } from 'src/constants/database.const';
+import { DeviceSession } from 'src/database/models/device-session.model';
 import { Tenant } from 'src/database/models/tenant.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
 import { PublicRoute } from 'src/guards/public-route.decorator';
+import { RateLimit } from 'src/guards/rate-limit.guard';
+import { IAccessTokenPayload } from 'src/types/access-token.type';
 import { AccountService } from '../account/account.service';
 import { SocketGateway } from '../socket/socket.gateway';
+import { TokenProvider } from '../utility/token.provider';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { CreateBundlePaymentDto } from './dto/create-bundle-payment.dto';
 import { ClaimRefundPromoDto, RevealRefundPromoDto } from './dto/claim-refund-promo.dto';
@@ -28,65 +37,211 @@ import { PublicService } from './public.service';
 @Controller('public')
 @PublicRoute()
 export class PublicController {
+  private tenantCache = new Map<string, { exists: boolean; expiresAt: number }>();
+  private domainCache = new Map<string, { tenantId: string | null; expiresAt: number }>();
+  private static readonly CACHE_TTL_MS = 60_000;
+
   constructor(
     private readonly publicService: PublicService,
     private readonly socketGateway: SocketGateway,
     private readonly accountService: AccountService,
     private readonly postgresProvider: PostgresProvider,
+    private readonly configService: ConfigService,
+    private readonly tokenProvider: TokenProvider,
     @Inject(TENANT_REPOSITORY) private readonly tenantRepository: typeof Tenant,
+    @Inject(DEVICE_SESSION_REPOSITORY) private readonly deviceSessionRepository: typeof DeviceSession,
   ) {}
 
-  private async getTenantId(host: string, xTenantId?: string, xForwardedHost?: string): Promise<string> {
-    // 1. Prioritas: header x-tenant-id (dikirim dari dashboard)
-    if (xTenantId)
-      return xTenantId;
-
-    // x-forwarded-host dikirim dari Next.js server-side fetch untuk custom domain
-    // (karena 'host' adalah restricted header di undici/Node.js)
-    const effectiveHost = xForwardedHost || host;
-    if (!effectiveHost)
-      throw new BadRequestException('Missing host or x-tenant-id header');
-
-    // Bersihkan port dari host (e.g. localhost:3000 → localhost)
-    const cleanHost = effectiveHost.split(':')[0].toLowerCase();
-
-    // Abaikan resolusi DB saat local development
-    if (cleanHost === 'localhost' || cleanHost === '127.0.0.1') {
-      return 'master';
+  private async verifyTenantExists(tenantId: string): Promise<boolean> {
+    if (!tenantId || !/^[\w-]+$/.test(tenantId)) {
+      return false;
     }
 
-    // 2. Cek DB: apakah host ini terdaftar sebagai custom domain milik tenant tertentu?
+    const now = Date.now();
+    const cached = this.tenantCache.get(tenantId);
+    if (cached && cached.expiresAt > now) {
+      return cached.exists;
+    }
+
+    const transaction = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema('master', transaction);
+      const matched = await this.tenantRepository.findOne({
+        where: { id: tenantId },
+        attributes: ['id'],
+        transaction,
+      });
+      await transaction.commit();
+      const exists = Boolean(matched);
+      if (this.tenantCache.size > 2000) this.tenantCache.clear();
+      this.tenantCache.set(tenantId, {
+        exists,
+        expiresAt: now + PublicController.CACHE_TTL_MS,
+      });
+      return exists;
+    }
+    catch {
+      await transaction.rollback();
+      return false;
+    }
+  }
+
+  private async resolveTenantFromDomain(cleanHost: string): Promise<string | null> {
+    const now = Date.now();
+    const cached = this.domainCache.get(cleanHost);
+    if (cached && cached.expiresAt > now) {
+      return cached.tenantId;
+    }
+
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema('master', transaction);
       const matchedTenant = await this.tenantRepository.findOne({
         where: { custom_domain: cleanHost },
+        attributes: ['id'],
         transaction,
       });
       if (matchedTenant) {
         await transaction.commit();
+        if (this.domainCache.size > 2000) this.domainCache.clear();
+        this.domainCache.set(cleanHost, {
+          tenantId: matchedTenant.id,
+          expiresAt: now + PublicController.CACHE_TTL_MS,
+        });
         return matchedTenant.id;
       }
 
-      // 3. Fallback: gunakan subdomain dari digitalpremium.id (e.g. paytronik.digitalpremium.id)
       const parts = cleanHost.split('.');
       if (parts.length >= 2) {
         const subdomain = parts[0];
-        if (subdomain !== 'www') {
+        if (subdomain && subdomain !== 'www' && subdomain !== 'api' && /^[\w-]+$/.test(subdomain)) {
           const matchedSubdomain = await this.tenantRepository.findOne({
             where: { id: subdomain },
+            attributes: ['id'],
             transaction,
           });
           if (matchedSubdomain) {
             await transaction.commit();
+            if (this.domainCache.size > 2000) this.domainCache.clear();
+            this.domainCache.set(cleanHost, {
+              tenantId: matchedSubdomain.id,
+              expiresAt: now + PublicController.CACHE_TTL_MS,
+            });
             return matchedSubdomain.id;
           }
         }
       }
       await transaction.commit();
+      if (this.domainCache.size > 2000) this.domainCache.clear();
+      this.domainCache.set(cleanHost, {
+        tenantId: null,
+        expiresAt: now + PublicController.CACHE_TTL_MS,
+      });
+      return null;
     }
     catch {
       await transaction.rollback();
+      return null;
+    }
+  }
+
+  private async verifyBearerOrVcAuth(
+    headers: Record<string, any>,
+    expectedTenantId?: string,
+  ): Promise<IAccessTokenPayload> {
+    const authHeader = headers?.authorization as string;
+    if (!authHeader) {
+      throw new UnauthorizedException('Authorization header is missing');
+    }
+    const [scheme, token] = authHeader.split(' ');
+    if ((scheme !== 'VC' && scheme !== 'Bearer') || !token) {
+      throw new UnauthorizedException('Invalid Authorization header format');
+    }
+
+    const secret = this.configService.get<string>('token.secret');
+    if (!secret) {
+      throw new UnauthorizedException('Missing secret');
+    }
+
+    let payload: IAccessTokenPayload;
+    try {
+      payload = await this.tokenProvider.verifyJwt<IAccessTokenPayload>(secret, token);
+    }
+    catch {
+      throw new UnauthorizedException('Invalid or expired token');
+    }
+
+    if (
+      expectedTenantId &&
+      payload.role !== 'ADMIN' &&
+      payload.tenant_id !== expectedTenantId
+    ) {
+      throw new UnauthorizedException('Tenant mismatch');
+    }
+
+    if (payload.role !== 'ADMIN' && payload.session_id) {
+      const tx = await this.postgresProvider.transaction();
+      try {
+        await this.postgresProvider.setSchema('master', tx);
+        const session = await this.deviceSessionRepository.findOne({
+          where: { id: payload.session_id },
+          attributes: ['id', 'is_revoked'],
+          transaction: tx,
+        });
+        await tx.commit();
+        if (!session || session.is_revoked) {
+          throw new UnauthorizedException('Session is revoked or invalid');
+        }
+      }
+      catch (err) {
+        try {
+          await tx.rollback();
+        }
+        catch {
+          // ignore
+        }
+        if (err instanceof UnauthorizedException) throw err;
+        throw new UnauthorizedException('Failed to validate session');
+      }
+    }
+
+    return payload;
+  }
+
+  private async getTenantId(host: string, xTenantId?: string, xForwardedHost?: string): Promise<string> {
+    const effectiveHost = (xForwardedHost || host || '').split(':')[0].toLowerCase();
+
+    // 1. Prioritas: header x-tenant-id — WAJIB divalidasi ada di master.tenant
+    if (xTenantId) {
+      const normalizedTenantId = xTenantId.trim().toLowerCase();
+      const exists = await this.verifyTenantExists(normalizedTenantId);
+      if (!exists) {
+        throw new BadRequestException('Tenant ID tidak ditemukan atau tidak valid');
+      }
+
+      // Jika request membawa x-forwarded-host/host milik tenant lain, tolak jika berbeda
+      if (effectiveHost && effectiveHost !== 'localhost' && effectiveHost !== '127.0.0.1') {
+        const hostTenant = await this.resolveTenantFromDomain(effectiveHost);
+        if (hostTenant && hostTenant !== normalizedTenantId) {
+          throw new BadRequestException('Tenant ID tidak sesuai dengan domain');
+        }
+      }
+
+      return normalizedTenantId;
+    }
+
+    if (!effectiveHost) {
+      throw new BadRequestException('Missing host or x-tenant-id header');
+    }
+
+    if (effectiveHost === 'localhost' || effectiveHost === '127.0.0.1') {
+      return 'master';
+    }
+
+    // 2. Resolusi dari custom_domain atau subdomain terdaftar di master.tenant
+    const resolved = await this.resolveTenantFromDomain(effectiveHost);
+    if (resolved) {
+      return resolved;
     }
 
     throw new BadRequestException('Tenant ID tidak ditemukan untuk domain/host ini');
@@ -152,6 +307,7 @@ export class PublicController {
   }
 
   @Post('bundle/payment/create')
+  @RateLimit({ limit: 15, windowSeconds: 60 })
   async createBundlePayment(
     @Headers() headers: any,
     @Body() dto: CreateBundlePaymentDto,
@@ -173,6 +329,7 @@ export class PublicController {
   }
 
   @Get('session/:platform/:identifier')
+  @RateLimit({ limit: 60, windowSeconds: 60 })
   async getSession(
     @Headers() headers: any,
     @Param('platform') platform: string,
@@ -182,10 +339,12 @@ export class PublicController {
     const xTenantId = headers['x-tenant-id'];
     const xForwardedHost = headers['x-forwarded-host'];
     const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
+    await this.verifyBearerOrVcAuth(headers, tenantId);
     return this.publicService.getSession(tenantId, platform, identifier);
   }
 
   @Post('payment/create')
+  @RateLimit({ limit: 15, windowSeconds: 60 })
   async createPayment(
     @Headers() headers: any,
     @Body() dto: CreatePaymentDto,
@@ -199,55 +358,63 @@ export class PublicController {
 
   @Post('payment/notify')
   @HttpCode(200)
+  @RateLimit({ limit: 300, windowSeconds: 60, skipGlobal: true })
   handleNotify(
+    @Req() req: RawBodyRequest<ExpressRequest>,
+    @Headers() headers: Record<string, any>,
     @Body() body: any,
   ) {
     // For DOKU notifications, extract tenantId from order.invoice_number
     // Format: VC-TENANTID-TIMESTAMP or SUB-TENANTID-TIMESTAMP
-    const orderId = body.order?.invoice_number || body.order_id || '';
-    const parts = orderId.split('-');
+    const orderId = body?.order?.invoice_number || body?.order_id || '';
+    const parts = String(orderId).split('-');
 
-    console.log(`[PaymentNotify] Incoming: ${orderId}, Body: ${JSON.stringify(body)}`);
-
-    if (parts.length < 2) {
-      console.error(`[PaymentNotify] Invalid order_id format: ${orderId}`);
+    if (parts.length < 2 || !parts[1]) {
       throw new BadRequestException('Invalid order_id format');
     }
 
     const tenantId = parts[1].toLowerCase();
-    console.log(`[PaymentNotify] Extracted Tenant: ${tenantId}`);
+    const webhookContext = {
+      headers,
+      rawBody: req.rawBody ? req.rawBody.toString('utf8') : undefined,
+      requestTargetPath: req.originalUrl,
+    };
 
     if (parts[0] === 'SUB') {
-      return this.publicService.handleSubscriptionPaymentNotify(tenantId, body);
+      return this.publicService.handleSubscriptionPaymentNotify(tenantId, body, webhookContext);
     }
 
-    return this.publicService.handlePaymentNotify(tenantId, body);
+    return this.publicService.handlePaymentNotify(tenantId, body, webhookContext);
   }
 
   @Post('webhook/doku/payout')
+  @RateLimit({ limit: 300, windowSeconds: 60, skipGlobal: true })
   handlePayoutNotify(
+    @Req() req: RawBodyRequest<ExpressRequest>,
     @Body() body: any,
+    @Headers('client-id') clientId: string,
     @Headers('signature') signature: string,
     @Headers('request-id') requestId: string,
     @Headers('request-timestamp') timestamp: string,
   ) {
-    console.log(`[PayoutNotify] Incoming Body: ${JSON.stringify(body)}`);
-    // Assuming external_id format: WD-TENANTID-REQUESTID
-    // DOKU payload for payout notification structure usually has external_id in the root or transaction
-    const externalId = body.transaction?.external_id || body.payouts?.[0]?.external_id || body.external_id || '';
-    const parts = externalId.split('-');
+    const externalId = body?.transaction?.external_id || body?.payouts?.[0]?.external_id || body?.external_id || '';
+    const parts = String(externalId).split('-');
 
     if (parts.length < 3 || parts[0] !== 'WD') {
-      console.error(`[PayoutNotify] Invalid external_id format: ${externalId}`);
       throw new BadRequestException('Invalid external_id format');
     }
 
     const tenantId = parts[1].toLowerCase();
     const withdrawalRequestId = parts.slice(2).join('-');
-    console.log(`[PayoutNotify] Extracted Tenant: ${tenantId}, Request: ${withdrawalRequestId}`);
 
-    // Delegate to publicService to handle signature and logic
-    return this.publicService.handlePayoutNotify(tenantId, withdrawalRequestId, body, { signature, requestId, timestamp });
+    return this.publicService.handlePayoutNotify(tenantId, withdrawalRequestId, body, {
+      clientId,
+      signature,
+      requestId,
+      timestamp,
+      rawBody: req.rawBody ? req.rawBody.toString('utf8') : undefined,
+      requestTargetPath: req.originalUrl,
+    });
   }
 
   @Get('payment/status/:order_id')
@@ -259,8 +426,12 @@ export class PublicController {
 
     // 1. Try to extract from orderId (VC-TENANT-TIMESTAMP)
     const parts = orderId.split('-');
-    if (parts.length >= 2) {
+    if (parts.length >= 2 && parts[1]) {
       tenantId = parts[1].toLowerCase();
+      const exists = await this.verifyTenantExists(tenantId);
+      if (!exists) {
+        throw new BadRequestException('Pesanan atau tenant tidak valid');
+      }
     }
     else {
       // 2. Fallback to headers
@@ -282,6 +453,7 @@ export class PublicController {
   }
 
   @Get('voucher/:code')
+  @RateLimit({ limit: 20, windowSeconds: 60 })
   async getVoucher(
     @Headers() headers: any,
     @Param('code') code: string,
@@ -294,6 +466,7 @@ export class PublicController {
   }
 
   @Get('refund-calculator/:code')
+  @RateLimit({ limit: 20, windowSeconds: 60 })
   async calculateRefundByVoucher(
     @Headers() headers: any,
     @Param('code') code: string,
@@ -306,6 +479,7 @@ export class PublicController {
   }
 
   @Post('refund-calculator/:code/claim-promo')
+  @RateLimit({ limit: 10, windowSeconds: 60 })
   async claimRefundAsPromo(
     @Headers() headers: any,
     @Param('code') code: string,
@@ -319,6 +493,7 @@ export class PublicController {
   }
 
   @Post('refund-calculator/:code/reveal-promo')
+  @RateLimit({ limit: 15, windowSeconds: 60 })
   async revealRefundPromo(
     @Headers() headers: any,
     @Param('code') code: string,
@@ -332,6 +507,7 @@ export class PublicController {
   }
 
   @Post('voucher/redeem')
+  @RateLimit({ limit: 20, windowSeconds: 60 })
   async redeemVoucher(
     @Headers() headers: any,
     @Body() dto: RedeemVoucherDto,
@@ -344,6 +520,7 @@ export class PublicController {
   }
 
   @Get('email-access/:token')
+  @RateLimit({ limit: 30, windowSeconds: 60 })
   async getEmailAccess(
     @Headers() headers: any,
     @Param('token') token: string,
@@ -356,6 +533,7 @@ export class PublicController {
   }
 
   @Get('email-access/:token/netflix-token')
+  @RateLimit({ limit: 20, windowSeconds: 60 })
   async getNetflixTokenForBuyer(
     @Headers() headers: any,
     @Param('token') token: string,
@@ -422,6 +600,7 @@ export class PublicController {
   }
 
   @Get('purchases')
+  @RateLimit({ limit: 15, windowSeconds: 60 })
   async getPurchases(
     @Headers() headers: any,
     @Query('identifier') identifier: string,
@@ -438,21 +617,25 @@ export class PublicController {
   }
 
   @Post('tenant/register')
+  @RateLimit({ limit: 5, windowSeconds: 60 })
   async registerTenant(@Body() data: RegisterTenantDto) {
     return await this.publicService.registerTenant(data);
   }
 
   @Post('auth/forgot-password')
+  @RateLimit({ limit: 5, windowSeconds: 60 })
   async forgotPassword(@Body('email') email: string) {
     return await this.publicService.forgotPassword(email);
   }
 
   @Post('auth/reset-password')
+  @RateLimit({ limit: 10, windowSeconds: 60 })
   async resetPassword(@Body() data: any) {
     return await this.publicService.resetPassword(data.token, data.password);
   }
 
   @Post('reload/confirm-topup')
+  @RateLimit({ limit: 30, windowSeconds: 60 })
   async confirmTopup(
     @Headers() headers: any,
     @Body('account_id') accountId: string,
@@ -461,6 +644,7 @@ export class PublicController {
     const xTenantId = headers['x-tenant-id'];
     const xForwardedHost = headers['x-forwarded-host'];
     const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
+    await this.verifyBearerOrVcAuth(headers, tenantId);
     if (!accountId)
       throw new BadRequestException('account_id is required');
 
@@ -480,6 +664,7 @@ export class PublicController {
   }
 
   @Post('reload/cancel-topup')
+  @RateLimit({ limit: 30, windowSeconds: 60 })
   async cancelTopup(
     @Headers() headers: any,
     @Body('account_id') accountId: string,
@@ -488,6 +673,7 @@ export class PublicController {
     const xTenantId = headers['x-tenant-id'];
     const xForwardedHost = headers['x-forwarded-host'];
     const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
+    await this.verifyBearerOrVcAuth(headers, tenantId);
     if (!accountId)
       throw new BadRequestException('account_id is required');
 
@@ -507,9 +693,12 @@ export class PublicController {
   }
 
   @Post('short-url')
+  @RateLimit({ limit: 20, windowSeconds: 60 })
   async createShortUrl(
+    @Headers() headers: any,
     @Body('target_url') targetUrl: string,
   ) {
+    await this.verifyBearerOrVcAuth(headers);
     if (!targetUrl) throw new BadRequestException('target_url is required');
     return this.publicService.createShortUrl(targetUrl);
   }

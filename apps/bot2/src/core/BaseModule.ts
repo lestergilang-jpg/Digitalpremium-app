@@ -116,7 +116,7 @@ export abstract class BaseModule {
             const identifier = contextName;
             const response = await fetch(`${this.apiBaseUrl}/public/session/${this.instanceId}/${identifier}`, {
                 headers: { 
-                    'Authorization': `Bearer ${this.authCredentials.token}`,
+                    'Authorization': `VC ${this.authCredentials.token}`,
                     'x-tenant-id': this.authCredentials.tenantId
                 }
             });
