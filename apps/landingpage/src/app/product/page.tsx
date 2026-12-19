@@ -432,7 +432,7 @@ function ProductCatalogContent() {
                       href={`/product/${product.slug}`}
                       className="w-full py-5 bg-primary text-primary-foreground rounded-2xl text-[11px] font-black uppercase tracking-[0.2em] hover:bg-gradient-to-br hover:from-primary hover:to-primary/80 transition-all flex items-center justify-center gap-3 shadow-lg"
                     >
-                      Mulai Berlangganan
+                      Lihat Paket Lain
                       <ArrowRight className="size-4" />
                     </Link>
                   </div>
