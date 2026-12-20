@@ -17,9 +17,11 @@ import {
   Loader2,
   Megaphone,
   MessageSquareHeart,
+  Pencil,
   Phone,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   TrendingUp,
@@ -143,6 +145,71 @@ function getExpiryPresetRange(preset: string): { withinHours: number; includeExp
   return { withinHours: 72, includeExpiredHours: 0 }
 }
 
+const TEMPLATE_VARIABLES = [
+  { key: '$$nama', desc: 'Nama customer' },
+  { key: '$$produk', desc: 'Nama produk & varian' },
+  { key: '$$tanggal_expired', desc: 'Tanggal habis saja (20 Des 2026)' },
+  { key: '$$expired_at', desc: 'Tanggal + jam WIB' },
+  { key: '$$sisa_hari', desc: 'Sisa waktu (2 hari lagi)' },
+  { key: '$$promoLine', desc: 'Baris kode promo (jika ada)' },
+  { key: '$$total_orders', desc: 'Total order customer' },
+  { key: '$$offer_product', desc: 'Produk tawaran cross-sell' },
+]
+
+function renderPlaybookPreview(template: string, sample?: CrmQueueItem | null): string {
+  const nama = sample?.display_name && sample.display_name !== '-' ? sample.display_name : 'Bella'
+  const produk = sample?.sub_product_name
+    ? `${sample.sub_product_name}${sample.sub_variant_name ? ` ${sample.sub_variant_name}` : ''}`
+    : (sample?.last_product_name || 'Netflix Bulanan')
+
+  let tanggalExpired = '20 Des 2026'
+  let expiredAt = '20 Des 2026, 14.02 WIB'
+  let sisaHari = '2 hari lagi'
+  if (sample?.sub_expired_at) {
+    const exp = new Date(sample.sub_expired_at)
+    if (!Number.isNaN(exp.getTime())) {
+      tanggalExpired = exp.toLocaleDateString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      })
+      expiredAt = `${exp.toLocaleString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })} WIB`
+      const hoursLeft = (exp.getTime() - Date.now()) / (1000 * 60 * 60)
+      if (hoursLeft < 0) {
+        const absH = Math.abs(Math.round(hoursLeft))
+        sisaHari = absH < 24 ? `sudah berakhir ${Math.max(1, absH)} jam lalu` : `sudah berakhir ${Math.max(1, Math.round(absH / 24))} hari lalu`
+      }
+      else if (hoursLeft <= 24) {
+        sisaHari = `kurang dari ${Math.max(1, Math.ceil(hoursLeft))} jam lagi`
+      }
+      else {
+        sisaHari = `${Math.ceil(hoursLeft / 24)} hari lagi`
+      }
+    }
+  }
+
+  return template
+    .replace(/\$\$nama/g, nama)
+    .replace(/\$\$produk/g, produk)
+    .replace(/\$\$product/g, produk)
+    .replace(/\$\$tanggal_expired/g, tanggalExpired)
+    .replace(/\$\$expired_at/g, expiredAt)
+    .replace(/\$\$sisa_hari/g, sisaHari)
+    .replace(/\$\$total_orders/g, String(sample?.total_orders || 5))
+    .replace(/\$\$promoLine/g, '')
+    .replace(/\$\$promo/g, '-')
+    .replace(/\$\$offer_product/g, 'CAPCUT')
+    .trim()
+}
+
 function formatExpiryBadge(date?: string | null): { text: string; className: string } | null {
   if (!date) return null
   const exp = new Date(date)
@@ -213,8 +280,13 @@ function CrmDashboardPage() {
   const [campPromoId, setCampPromoId] = useState<string>('none')
   const [campCooldownDays, setCampCooldownDays] = useState<string>('7')
   const [campTemplate, setCampTemplate] = useState(
-    'Halo Kak $$nama,\n\nTerima kasih sudah order *$$produk* bersama kami!$$promoLine\n\nBalas chat ini kalau butuh dibantu proses order berikutnya ya Kak 😊',
+    'Halo Kak $$nama,\n\nTerima kasih sudah order *$$produk* bersama kami!$$promoLine\n\nBalas chat ini kalau butuh dibantu proses order berikutnya ya Kak.',
   )
+
+  // Playbook template editor state
+  const [templateDialogOpen, setTemplateDialogOpen] = useState(false)
+  const [editingTemplatePlaybook, setEditingTemplatePlaybook] = useState<CrmPlaybookType>('expiring_soon')
+  const [templateDraft, setTemplateDraft] = useState('')
 
   const debouncedSetSearch = useDebouncedCallback((val: string) => {
     setDirSearch(val)
@@ -243,6 +315,12 @@ function CrmDashboardPage() {
   const { data: promoOptions } = useQuery({
     queryKey: ['crmPromoOptions'],
     queryFn: ({ signal }) => crmService.getPromoOptions(signal),
+    enabled: canView,
+  })
+
+  const { data: playbookTemplates } = useQuery({
+    queryKey: ['crmPlaybookTemplates'],
+    queryFn: ({ signal }) => crmService.getPlaybookTemplates(signal),
     enabled: canView,
   })
 
@@ -415,6 +493,32 @@ function CrmDashboardPage() {
     },
     onError: (err: Error) => toast.error(err.message),
   })
+
+  const savePlaybookTemplateMutation = useMutation({
+    mutationFn: ({ playbook, template }: { playbook: CrmPlaybookType; template: string | null }) =>
+      crmService.updatePlaybookTemplate(playbook, template),
+    onSuccess: (res) => {
+      toast.success(
+        res.is_custom
+          ? 'Template custom berhasil disimpan.'
+          : 'Template dikembalikan ke default.',
+      )
+      queryClient.invalidateQueries({ queryKey: ['crmPlaybookTemplates'] })
+      queryClient.invalidateQueries({ queryKey: ['crmQueue'] })
+      setTemplateDialogOpen(false)
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+
+  const handleOpenTemplateEditor = (pb: CrmPlaybookType) => {
+    const info = (playbookTemplates || []).find(t => t.playbook === pb)
+    setEditingTemplatePlaybook(pb)
+    setTemplateDraft(info?.effective_template || '')
+    setTemplateDialogOpen(true)
+  }
+
+  const activePlaybookTemplateInfo = (playbookTemplates || []).find(t => t.playbook === selectedPlaybook)
+  const editingPlaybookTemplateInfo = (playbookTemplates || []).find(t => t.playbook === editingTemplatePlaybook)
 
   const handleOpenCreateCampaign = () => {
     setEditingCampaign(null)
@@ -807,7 +911,9 @@ function CrmDashboardPage() {
                         <SelectValue placeholder="Template Default" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="none">Template Default Playbook</SelectItem>
+                        <SelectItem value="none">
+                          {activePlaybookTemplateInfo?.is_custom ? 'Template Custom Playbook' : 'Template Default Playbook'}
+                        </SelectItem>
                         {(campaigns || []).map(c => (
                           <SelectItem key={c.id} value={c.id}>
                             {c.name} {c.promo_code?.code ? `(${c.promo_code.code})` : ''}
@@ -815,6 +921,24 @@ function CrmDashboardPage() {
                         ))}
                       </SelectContent>
                     </Select>
+
+                    {canFollowup && queueCampaignId === 'none' && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleOpenTemplateEditor(selectedPlaybook)}
+                        className="h-9 gap-1.5 text-xs cursor-pointer"
+                      >
+                        <Pencil className="size-3.5" />
+                        Edit Template
+                        {activePlaybookTemplateInfo?.is_custom && (
+                          <Badge variant="secondary" className="ml-0.5 px-1.5 py-0 text-[10px]">
+                            Custom
+                          </Badge>
+                        )}
+                      </Button>
+                    )}
 
                     <Select
                       value={String(queueExcludeDays)}
@@ -1506,7 +1630,7 @@ function CrmDashboardPage() {
                   className="text-xs font-mono"
                 />
                 <p className="text-[11px] text-muted-foreground">
-                  Variabel: <code>$$nama</code>, <code>$$produk</code>, <code>$$expired_at</code>, <code>$$sisa_hari</code>, <code>$$promoLine</code>, <code>$$promo</code>, <code>$$total_orders</code>
+                  Variabel: <code>$$nama</code>, <code>$$produk</code>, <code>$$tanggal_expired</code>, <code>$$expired_at</code>, <code>$$sisa_hari</code>, <code>$$promoLine</code>, <code>$$promo</code>, <code>$$total_orders</code>
                 </p>
               </div>
             </div>
@@ -1520,6 +1644,128 @@ function CrmDashboardPage() {
                 {saveCampaignMutation.isPending && <Loader2 className="size-4 mr-1.5 animate-spin" />}
                 Simpan Campaign
               </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Custom Playbook Template Editor Dialog */}
+        <Dialog open={templateDialogOpen} onOpenChange={setTemplateDialogOpen}>
+          <DialogContent className="sm:max-w-[640px]">
+            <DialogHeader>
+              <DialogTitle>Atur Template Pesan Follow-Up</DialogTitle>
+              <DialogDescription>
+                Sesuaikan kata-kata otomatis untuk setiap jenis follow-up. Kosongkan atau klik Reset ke Default jika ingin memakai template bawaan.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4 py-2">
+              <div className="space-y-1.5">
+                <Label className="text-xs">Jenis Follow-Up (Playbook)</Label>
+                <Select
+                  value={editingTemplatePlaybook}
+                  onValueChange={(v) => {
+                    const pb = v as CrmPlaybookType
+                    const info = (playbookTemplates || []).find(t => t.playbook === pb)
+                    setEditingTemplatePlaybook(pb)
+                    setTemplateDraft(info?.effective_template || '')
+                  }}
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PLAYBOOK_META.map((p) => {
+                      const isCustom = (playbookTemplates || []).find(t => t.playbook === p.id)?.is_custom
+                      return (
+                        <SelectItem key={p.id} value={p.id}>
+                          {p.label} {isCustom ? '(Custom)' : '(Default)'}
+                        </SelectItem>
+                      )
+                    })}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs">Isi Pesan WhatsApp</Label>
+                  {editingPlaybookTemplateInfo?.is_custom && (
+                    <Badge variant="outline" className="text-[10px] text-amber-400 border-amber-500/40">
+                      Menggunakan Custom Template
+                    </Badge>
+                  )}
+                </div>
+                <Textarea
+                  value={templateDraft}
+                  onChange={e => setTemplateDraft(e.target.value)}
+                  rows={6}
+                  className="text-xs font-mono"
+                  placeholder="Tulis template pesan WhatsApp di sini..."
+                />
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {TEMPLATE_VARIABLES.map(v => (
+                    <button
+                      key={v.key}
+                      type="button"
+                      title={v.desc}
+                      onClick={() => setTemplateDraft(prev => `${prev}${prev && !prev.endsWith(' ') && !prev.endsWith('\n') ? ' ' : ''}${v.key}`)}
+                      className="px-2 py-0.5 rounded bg-muted hover:bg-muted/80 text-[11px] font-mono border border-border cursor-pointer"
+                    >
+                      {v.key}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Klik variabel di atas untuk menambahkan ke pesan. <code>$$tanggal_expired</code> menampilkan tanggal saja (mis. <i>20 Des 2026</i>), sedangkan <code>$$expired_at</code> menampilkan tanggal & jam WIB.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs">Preview Hasil Pesan</Label>
+                <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs whitespace-pre-wrap leading-relaxed">
+                  {renderPlaybookPreview(
+                    templateDraft || editingPlaybookTemplateInfo?.default_template || '',
+                    queueData?.items?.[0] || null,
+                  )}
+                </div>
+              </div>
+            </div>
+            <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-between gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={savePlaybookTemplateMutation.isPending || !editingPlaybookTemplateInfo?.default_template}
+                onClick={() => {
+                  const defText = editingPlaybookTemplateInfo?.default_template || ''
+                  setTemplateDraft(defText)
+                  savePlaybookTemplateMutation.mutate({
+                    playbook: editingTemplatePlaybook,
+                    template: null,
+                  })
+                }}
+                className="gap-1.5 text-xs cursor-pointer"
+              >
+                <RotateCcw className="size-3.5" />
+                Reset ke Default
+              </Button>
+              <div className="flex gap-2 justify-end">
+                <Button type="button" variant="outline" onClick={() => setTemplateDialogOpen(false)}>
+                  Batal
+                </Button>
+                <Button
+                  type="button"
+                  disabled={savePlaybookTemplateMutation.isPending || !templateDraft.trim()}
+                  onClick={() =>
+                    savePlaybookTemplateMutation.mutate({
+                      playbook: editingTemplatePlaybook,
+                      template: templateDraft.trim(),
+                    })
+                  }
+                  className="cursor-pointer"
+                >
+                  {savePlaybookTemplateMutation.isPending && <Loader2 className="size-4 mr-1.5 animate-spin" />}
+                  Simpan Template Custom
+                </Button>
+              </div>
             </DialogFooter>
           </DialogContent>
         </Dialog>

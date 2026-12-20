@@ -232,6 +232,15 @@ export interface CrmPromoOption {
   end_date: string | null
 }
 
+export interface CrmPlaybookTemplateInfo {
+  playbook: CrmPlaybookType
+  goal: string
+  default_template: string
+  custom_template: string | null
+  effective_template: string
+  is_custom: boolean
+}
+
 export function CrmServiceGenerator(
   apiUrl: string,
   accessToken: string,
@@ -254,6 +263,32 @@ export function CrmServiceGenerator(
       const res = await generateApiFetch(apiUrl, accessToken, tenantId, '/crm/promo-options', undefined, { signal })
       const data = await parseApiResponse(res)
       if (!res.ok) throw new Error(data.message || 'Gagal memuat opsi promo')
+      return data
+    },
+    getPlaybookTemplates: async (signal?: AbortSignal): Promise<CrmPlaybookTemplateInfo[]> => {
+      const res = await generateApiFetch(apiUrl, accessToken, tenantId, '/crm/playbook-templates', undefined, { signal })
+      const data = await parseApiResponse(res)
+      if (!res.ok) throw new Error(data.message || 'Gagal memuat template playbook')
+      return data
+    },
+    updatePlaybookTemplate: async (
+      playbook: CrmPlaybookType,
+      template: string | null,
+    ): Promise<CrmPlaybookTemplateInfo> => {
+      const res = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/crm/playbook-templates/${playbook}`,
+        undefined,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ template }),
+        },
+      )
+      const data = await parseApiResponse(res)
+      if (!res.ok) throw new Error(data.message || 'Gagal menyimpan template playbook')
       return data
     },
     listCustomers: async (

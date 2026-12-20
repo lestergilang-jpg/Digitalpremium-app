@@ -37,6 +37,18 @@ export type CrmPlaybookType =
   | 'abandoned_checkout'
   | 'plan_upsell';
 
+const VALID_PLAYBOOKS: CrmPlaybookType[] = [
+  'expiring_soon',
+  'shopee_to_landing',
+  'winback_loyal',
+  'vip_churn_alert',
+  'cross_sell',
+  'abandoned_checkout',
+  'plan_upsell',
+];
+
+const CRM_PLAYBOOK_TEMPLATES_KEY = 'CRM_PLAYBOOK_TEMPLATES';
+
 const PLAYBOOK_DEFAULTS: Record<
   CrmPlaybookType,
   { goal: string; template: string }
@@ -44,37 +56,37 @@ const PLAYBOOK_DEFAULTS: Record<
   expiring_soon: {
     goal: 'renewal',
     template:
-      'Halo Kak $$nama 😊\n\nLangganan *$$produk* Kakak akan berakhir pada *$$expired_at* ($$sisa_hari). Biar nggak terputus aksesnya, yuk perpanjang sekarang sebelum masa aktif habis!$$promoLine\n\nBalas chat ini ya Kak kalau mau dibantu proses perpanjangannya 🙏',
+      'Halo Kak $$nama,\n\nLangganan *$$produk* Kakak akan berakhir pada *$$tanggal_expired*. Biar nggak terputus aksesnya, yuk perpanjang sekarang sebelum masa aktif habis!$$promoLine\n\nBalas chat ini ya Kak kalau mau dibantu proses perpanjangannya. Terima kasih!',
   },
   shopee_to_landing: {
     goal: 'shopee_to_landing',
     template:
-      'Halo Kak $$nama,\n\nTerima kasih ya sudah order *$$produk* di toko Shopee kami 😊\nUntuk perpanjangan berikutnya biar lebih cepat tanpa antri (plus lebih hemat tanpa biaya admin marketplace), Kakak bisa langsung order lewat web kami ya!$$promoLine\n\nBalas chat ini kalau mau dibantu link ordernya ya Kak 🙏',
+      'Halo Kak $$nama,\n\nTerima kasih ya sudah order *$$produk* di toko Shopee kami.\nUntuk perpanjangan berikutnya biar lebih cepat tanpa antri (plus lebih hemat tanpa biaya admin marketplace), Kakak bisa langsung order lewat web kami ya!$$promoLine\n\nBalas chat ini kalau mau dibantu link ordernya ya Kak. Terima kasih!',
   },
   winback_loyal: {
     goal: 'winback',
     template:
-      'Halo Kak $$nama, apa kabar? 😊\n\nKangen nih, sudah beberapa waktu belum lanjut langganan *$$produk*. Kebetulan stok akun lagi fresh & lancar!$$promoLine\n\nKalau mau aktifkan lagi hari ini, balas chat ini aja ya Kak biar langsung kami prioritaskan 🙌',
+      'Halo Kak $$nama, apa kabar?\n\nSudah beberapa waktu belum lanjut langganan *$$produk* nih. Kebetulan stok akun lagi fresh & lancar!$$promoLine\n\nKalau mau aktifkan lagi hari ini, balas chat ini aja ya Kak biar langsung kami prioritaskan.',
   },
   vip_churn_alert: {
     goal: 'vip_care',
     template:
-      'Halo Kak $$nama 😊\n\nTerima kasih sudah jadi pelanggan setia kami (*$$total_ordersx order*)! Kami perhatikan beberapa hari ini belum ada order *$$produk* lagi — apakah ada kendala di akun/sistem kami, atau lagi mau ambil paket baru?$$promoLine\n\nKabari kami ya Kak, siap bantu prioritas! 🙏',
+      'Halo Kak $$nama,\n\nTerima kasih sudah jadi pelanggan setia kami (*$$total_ordersx order*)! Kami perhatikan beberapa hari ini belum ada order *$$produk* lagi - apakah ada kendala di akun/sistem kami, atau lagi mau ambil paket baru?$$promoLine\n\nKabari kami ya Kak, siap bantu prioritas!',
   },
   cross_sell: {
     goal: 'cross_sell',
     template:
-      'Halo Kak $$nama 😊\n\nKarena Kakak langganan *$$produk*, sekalian mau infoin nih: kami juga ready *$$offer_product* dengan garansi penuh & proses instan!$$promoLine\n\nKalau tertarik coba atau mau tanya paketnya, balas pesan ini ya Kak ✨',
+      'Halo Kak $$nama,\n\nKarena Kakak langganan *$$produk*, sekalian mau infoin nih: kami juga ready *$$offer_product* dengan garansi penuh & proses instan!$$promoLine\n\nKalau tertarik coba atau mau tanya paketnya, balas pesan ini ya Kak.',
   },
   abandoned_checkout: {
     goal: 'abandoned_cart',
     template:
-      'Halo Kak $$nama 😊\n\nKami lihat sebelumnya Kakak sempat buat pesanan di web kami tapi pembayarannya belum selesai. Kalau masih butuh *$$produk*, sekarang stok sudah ready & bisa langsung diproses instan ya Kak!$$promoLine\n\nMau dibantu kirim link checkout barunya Kak?',
+      'Halo Kak $$nama,\n\nKami lihat sebelumnya Kakak sempat buat pesanan di web kami tapi pembayarannya belum selesai. Kalau masih butuh *$$produk*, sekarang stok sudah ready & bisa langsung diproses instan ya Kak!$$promoLine\n\nMau dibantu kirim link checkout barunya Kak?',
   },
   plan_upsell: {
     goal: 'renewal',
     template:
-      'Halo Kak $$nama 😊\n\nTerima kasih sudah sering langganan paket harian kami (*$$total_ordersx order*)! Biar lebih hemat dan nggak perlu ribet login ulang tiap hari, kami ada paket *Mingguan / Bulanan* lho.$$promoLine\n\nMau sekalian upgrade ke paket lebih lama Kak?',
+      'Halo Kak $$nama,\n\nTerima kasih sudah sering langganan paket harian kami (*$$total_ordersx order*)! Biar lebih hemat dan nggak perlu ribet login ulang tiap hari, kami ada paket *Mingguan / Bulanan* lho.$$promoLine\n\nMau sekalian upgrade ke paket lebih lama Kak?',
   },
 };
 
@@ -119,10 +131,17 @@ export class CrmService {
     const offerProduct = options?.offerProductName || 'Canva / CapCut / Streaming Lainnya';
 
     let expiredAtStr = '-';
+    let tanggalExpiredStr = '-';
     let sisaHariStr = 'segera berakhir';
     if (options?.expiredAt) {
       const expDate = new Date(options.expiredAt);
       if (!Number.isNaN(expDate.getTime())) {
+        tanggalExpiredStr = expDate.toLocaleDateString('id-ID', {
+          timeZone: 'Asia/Jakarta',
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        });
         expiredAtStr = expDate.toLocaleString('id-ID', {
           timeZone: 'Asia/Jakarta',
           day: '2-digit',
@@ -155,10 +174,43 @@ export class CrmService {
       .replace(/\$\$promoLine/g, promoLine)
       .replace(/\$\$promo/g, promo || '-')
       .replace(/\$\$offer_product/g, offerProduct)
+      .replace(/\$\$tanggal_expired/g, tanggalExpiredStr)
       .replace(/\$\$expired_at/g, expiredAtStr)
       .replace(/\$\$sisa_hari/g, sisaHariStr)
       .replace(/\$\$link/g, '')
       .trim();
+  }
+
+  private async readCustomPlaybookTemplates(
+    tx: any,
+  ): Promise<Partial<Record<CrmPlaybookType, string>>> {
+    try {
+      const rows = (await this.postgresProvider.rawQuery(
+        `SELECT value FROM tenant_setting WHERE key = :key LIMIT 1`,
+        {
+          replacements: { key: CRM_PLAYBOOK_TEMPLATES_KEY },
+          type: QueryTypes.SELECT,
+          transaction: tx,
+        },
+      )) as unknown as Array<{ value: string }>;
+
+      const raw = rows?.[0]?.value;
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return {};
+
+      const clean: Partial<Record<CrmPlaybookType, string>> = {};
+      for (const pb of VALID_PLAYBOOKS) {
+        const val = (parsed as Record<string, unknown>)[pb];
+        if (typeof val === 'string' && val.trim()) {
+          clean[pb] = val.trim();
+        }
+      }
+      return clean;
+    }
+    catch {
+      return {};
+    }
   }
 
   private buildNormWaSql(rawExpr: string): string {
@@ -1029,6 +1081,103 @@ export class CrmService {
   }
 
   /**
+   * Ambil daftar template default & custom untuk setiap playbook follow-up.
+   */
+  async getPlaybookTemplates(tenantId: string) {
+    await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+      const customMap = await this.readCustomPlaybookTemplates(tx);
+      await tx.commit();
+
+      return VALID_PLAYBOOKS.map((pb) => {
+        const def = PLAYBOOK_DEFAULTS[pb];
+        const custom = customMap[pb] || null;
+        return {
+          playbook: pb,
+          goal: def.goal,
+          default_template: def.template,
+          custom_template: custom,
+          effective_template: custom || def.template,
+          is_custom: Boolean(custom),
+        };
+      });
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  /**
+   * Simpan atau reset template pesan follow-up custom untuk playbook tertentu.
+   */
+  async updatePlaybookTemplate(
+    tenantId: string,
+    playbook: string,
+    template?: string | null,
+  ) {
+    await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
+
+    if (!VALID_PLAYBOOKS.includes(playbook as CrmPlaybookType)) {
+      throw new BadRequestException(
+        `Playbook tidak dikenali. Pilihan valid: ${VALID_PLAYBOOKS.join(', ')}`,
+      );
+    }
+
+    const pb = playbook as CrmPlaybookType;
+    const trimmed = typeof template === 'string' ? template.trim() : '';
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+      const customMap = await this.readCustomPlaybookTemplates(tx);
+
+      if (trimmed) {
+        customMap[pb] = trimmed;
+      }
+      else {
+        delete customMap[pb];
+      }
+
+      await this.postgresProvider.rawQuery(
+        `
+          INSERT INTO tenant_setting (key, value)
+          VALUES (:key, :val)
+          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+        `,
+        {
+          replacements: {
+            key: CRM_PLAYBOOK_TEMPLATES_KEY,
+            val: JSON.stringify(customMap),
+          },
+          type: QueryTypes.INSERT,
+          transaction: tx,
+        },
+      );
+
+      await tx.commit();
+
+      const def = PLAYBOOK_DEFAULTS[pb];
+      const custom = customMap[pb] || null;
+      return {
+        playbook: pb,
+        goal: def.goal,
+        default_template: def.template,
+        custom_template: custom,
+        effective_template: custom || def.template,
+        is_custom: Boolean(custom),
+      };
+    }
+    catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  /**
    * Antrian Follow-Up siap eksekusi per Playbook (Admin Dashboard & Muse).
    */
   async getPlaybookQueue(
@@ -1038,18 +1187,9 @@ export class CrmService {
   ) {
     await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
 
-    const validPlaybooks: CrmPlaybookType[] = [
-      'expiring_soon',
-      'shopee_to_landing',
-      'winback_loyal',
-      'vip_churn_alert',
-      'cross_sell',
-      'abandoned_checkout',
-      'plan_upsell',
-    ];
-    if (!validPlaybooks.includes(playbook as CrmPlaybookType)) {
+    if (!VALID_PLAYBOOKS.includes(playbook as CrmPlaybookType)) {
       throw new BadRequestException(
-        `Playbook tidak dikenali. Pilihan valid: ${validPlaybooks.join(', ')}`,
+        `Playbook tidak dikenali. Pilihan valid: ${VALID_PLAYBOOKS.join(', ')}`,
       );
     }
 
@@ -1080,6 +1220,8 @@ export class CrmService {
           promoCodeStr = campaign.promo_code.code;
         }
       }
+
+      const customTemplates = await this.readCustomPlaybookTemplates(tx);
 
       const replacements: Record<string, any> = { limit, offset };
 
@@ -1210,7 +1352,7 @@ export class CrmService {
         await tx.commit();
 
         const def = PLAYBOOK_DEFAULTS.expiring_soon;
-        const templateToUse = campaign?.message_template || def.template;
+        const templateToUse = campaign?.message_template || customTemplates.expiring_soon || def.template;
 
         return {
           playbook: pb,
@@ -1365,7 +1507,7 @@ export class CrmService {
       await tx.commit();
 
       const def = PLAYBOOK_DEFAULTS[pb];
-      const templateToUse = campaign?.message_template || def.template;
+      const templateToUse = campaign?.message_template || customTemplates[pb] || def.template;
       const offerLabel = query.exclude_product_slug?.trim()
         ? query.exclude_product_slug.trim().toUpperCase()
         : undefined;

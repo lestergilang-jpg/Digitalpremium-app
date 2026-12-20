@@ -20,6 +20,7 @@ import {
   CrmQueueQuery,
   UpdateCrmCampaignDto,
   UpdateCrmCustomerDto,
+  UpdateCrmPlaybookTemplateDto,
   UpdateCrmTouchpointStatusDto,
 } from './dto/crm.dto';
 
@@ -92,6 +93,22 @@ export class CrmController {
     }
 
     return this.crmService.updateCustomer(request.tenant_id!, id, body || {});
+  }
+
+  @Get('playbook-templates')
+  @RequirePermissions('crm.view')
+  getPlaybookTemplates(@Request() request: AppRequest) {
+    return this.crmService.getPlaybookTemplates(request.tenant_id!);
+  }
+
+  @Patch('playbook-templates/:playbook')
+  @RequirePermissions('crm.followup')
+  updatePlaybookTemplate(
+    @Param('playbook') playbook: string,
+    @Body() body: UpdateCrmPlaybookTemplateDto,
+    @Request() request: AppRequest,
+  ) {
+    return this.crmService.updatePlaybookTemplate(request.tenant_id!, playbook, body?.template);
   }
 
   @Get('queues/:playbook')

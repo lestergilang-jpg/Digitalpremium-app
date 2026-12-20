@@ -81,3 +81,7 @@ export interface UpdateCrmCampaignDto {
   message_template?: string;
   cooldown_days?: number;
 }
+
+export interface UpdateCrmPlaybookTemplateDto {
+  template?: string | null;
+}
