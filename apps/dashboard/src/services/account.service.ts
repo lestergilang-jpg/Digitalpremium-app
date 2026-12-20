@@ -366,6 +366,58 @@ export interface NetflixUpdateProfilesResponse {
   appliedAt: string
 }
 
+export interface NetflixTransferTarget {
+  id: string
+  email: string
+  label?: string | null
+  variantName: string
+  isMonthly: boolean
+  isNotExpired: boolean
+  isOnHold?: boolean
+  dbStatus: 'active' | 'ready' | 'freeze'
+  subscriptionExpiry: string | null
+  freezeUntil: string | null
+  activeUsersCount: number
+  maxUsersCapacity: number
+  hasSessionCookie: boolean
+  isRecommended: boolean
+}
+
+export interface NetflixDeleteProfileResponse {
+  status:
+    | 'OK'
+    | 'NO_SESSION'
+    | 'SESSION_EXPIRED'
+    | 'RATE_LIMITED'
+    | 'COOLDOWN'
+    | 'INELIGIBLE'
+    | 'ERROR'
+  message: string
+  profiles?: NetflixLiveProfile[]
+  appliedAt: string
+}
+
+export interface NetflixTransferProfileResponse {
+  status:
+    | 'OK'
+    | 'NO_SESSION'
+    | 'SESSION_EXPIRED'
+    | 'RATE_LIMITED'
+    | 'COOLDOWN'
+    | 'TARGET_FULL'
+    | 'TARGET_ON_HOLD'
+    | 'INELIGIBLE'
+    | 'INVALID_TARGET_CREDENTIALS'
+    | 'ERROR'
+  message: string
+  deletedSourcePin?: boolean
+  sourceSessionRestored?: boolean
+  sourceSessionExpired?: boolean
+  deletedTargetProfile?: string | null
+  targetProfiles?: NetflixLiveProfile[]
+  appliedAt: string
+}
+
 export interface NetflixUpdateProfilePinResponse {
   status: 'OK' | 'ERROR'
   message: string
@@ -1362,6 +1414,76 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
       if (!response.ok) {
         const msg = Array.isArray(data.message) ? data.message[0] : data.message
         throw new Error(msg || 'Gagal mencoba ulang pembayaran Netflix')
+      }
+      return data
+    },
+    getNetflixTransferTargets: async (
+      accountId: string,
+      search?: string,
+    ): Promise<NetflixTransferTarget[]> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account/${accountId}/netflix-transfer-targets`,
+        search?.trim() ? { search: search.trim() } : undefined,
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        throw new Error(data.message || 'Gagal memuat daftar akun tujuan transfer')
+      }
+      return data
+    },
+    deleteNetflixSingleProfile: async (
+      accountId: string,
+      profileGuid: string,
+    ): Promise<NetflixDeleteProfileResponse> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account/${accountId}/netflix-profile/delete`,
+        undefined,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ profileGuid }),
+        },
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        const msg = Array.isArray(data.message) ? data.message[0] : data.message
+        throw new Error(msg || 'Gagal menghapus profil Netflix')
+      }
+      return data
+    },
+    transferNetflixProfile: async (
+      accountId: string,
+      payload: {
+        profileGuid: string
+        profileName?: string
+        targetAccountId: string
+        deleteTargetProfileGuid?: string
+        skipTargetSlotPrecheck?: boolean
+        removeSourcePinFirst?: boolean
+      },
+    ): Promise<NetflixTransferProfileResponse> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account/${accountId}/netflix-transfer-profile`,
+        undefined,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        const msg = Array.isArray(data.message) ? data.message[0] : data.message
+        throw new Error(msg || 'Gagal memproses transfer profil Netflix')
       }
       return data
     },

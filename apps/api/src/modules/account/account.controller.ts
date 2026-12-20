@@ -24,6 +24,7 @@ import { CreateAccountDto } from './dto/create-account.dto';
 import { FreezeAccountDto } from './dto/freeze-account.dto';
 import { GetAllAccountQueryUrlDto } from './dto/get-all-account.dto';
 import { MoveAccountUserDto } from './dto/move-account-user.dto';
+import { TransferNetflixProfileDto } from './dto/transfer-netflix-profile.dto';
 import { UpdateAccountCapitalDto } from './dto/update-account-capital.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 
@@ -133,6 +134,48 @@ export class AccountController {
     @Request() request: AppRequest,
   ) {
     return this.accountService.retryNetflixPayment(request.tenant_id!, id);
+  }
+
+  @Get(':id/netflix-transfer-targets')
+  @RequirePermissions('account.view')
+  getNetflixTransferTargets(
+    @Param('id') id: string,
+    @Query('search') search: string,
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.getNetflixTransferTargets(
+      request.tenant_id!,
+      id,
+      search,
+    );
+  }
+
+  @Post(':id/netflix-profile/delete')
+  @RequirePermissions('account.edit')
+  deleteNetflixSingleProfile(
+    @Param('id') id: string,
+    @Body('profileGuid') profileGuid: string,
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.deleteNetflixSingleProfile(
+      request.tenant_id!,
+      id,
+      profileGuid,
+    );
+  }
+
+  @Post(':id/netflix-transfer-profile')
+  @RequirePermissions('account.edit')
+  transferNetflixProfile(
+    @Param('id') id: string,
+    @Body() body: TransferNetflixProfileDto,
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.transferNetflixProfile(
+      request.tenant_id!,
+      id,
+      body,
+    );
   }
 
   @Post(':id/import-netflix-cookies')

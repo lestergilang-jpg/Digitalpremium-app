@@ -50,6 +50,8 @@ const PROFILES_PQ_ID =
   process.env.NETFLIX_PROFILES_PQ_ID || '2d907549-08ae-495b-a2c8-6777d38e9e0f';
 const ADD_PROFILE_PQ_ID =
   process.env.NETFLIX_ADD_PROFILE_PQ_ID || '489e9257-27cd-4ae1-84c3-e5a63d3bb86f';
+const REMOVE_PROFILE_PQ_ID =
+  process.env.NETFLIX_REMOVE_PROFILE_PQ_ID || 'be35fe7f-2b59-4169-9c75-474474831d09';
 const LOCK_TEMPLATE_PQ_ID =
   process.env.NETFLIX_PQ_LOCK_TEMPLATE || 'd821963d-5bb5-43c7-a2d1-2cf7eab9f44e';
 const DEFAULT_WEB_ESN =
@@ -85,6 +87,41 @@ export interface NetflixUpdateProfilesResult {
     added: string[];
   };
   profiles?: NetflixProfileSummary[];
+  appliedAt: string;
+}
+
+export interface NetflixDeleteProfileResult {
+  status:
+    | 'OK'
+    | 'NO_SESSION'
+    | 'SESSION_EXPIRED'
+    | 'RATE_LIMITED'
+    | 'COOLDOWN'
+    | 'INELIGIBLE'
+    | 'ERROR';
+  message: string;
+  profiles?: NetflixProfileSummary[];
+  appliedAt: string;
+}
+
+export interface NetflixTransferProfileResult {
+  status:
+    | 'OK'
+    | 'NO_SESSION'
+    | 'SESSION_EXPIRED'
+    | 'RATE_LIMITED'
+    | 'COOLDOWN'
+    | 'TARGET_FULL'
+    | 'TARGET_ON_HOLD'
+    | 'INELIGIBLE'
+    | 'INVALID_TARGET_CREDENTIALS'
+    | 'ERROR';
+  message: string;
+  deletedSourcePin?: boolean;
+  sourceSessionRestored?: boolean;
+  sourceSessionExpired?: boolean;
+  deletedTargetProfile?: string | null;
+  targetProfiles?: NetflixProfileSummary[];
   appliedAt: string;
 }
 
@@ -556,6 +593,25 @@ function mergeCookieHeader(baseCookieHeader: string, extra: Record<string, strin
     .join('; ');
 }
 
+function extractSetCookiesMap(response: Response): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  const setCookies =
+    typeof response.headers.getSetCookie === 'function'
+      ? response.headers.getSetCookie()
+      : [];
+  for (const sc of setCookies) {
+    const pair = sc.split(';')[0]?.trim();
+    if (!pair) continue;
+    const eq = pair.indexOf('=');
+    if (eq > 0) {
+      const name = pair.slice(0, eq).trim();
+      const val = pair.slice(eq + 1).trim();
+      if (name) cookies[name] = val;
+    }
+  }
+  return cookies;
+}
+
 /**
  * Bagian 4 Langkah 1: GET /simplesetup/newprofiles
  * Ambil authURL segar, abAllocations, GUID existing, nama saat ini, dan cookie baru (profilesNewSession).
@@ -621,21 +677,7 @@ export async function fetchSimpleSetupPage(cookieHeader: string): Promise<Simple
     }
   }
 
-  const newCookies: Record<string, string> = {};
-  const setCookies =
-    typeof response.headers.getSetCookie === 'function'
-      ? response.headers.getSetCookie()
-      : [];
-  for (const sc of setCookies) {
-    const pair = sc.split(';')[0]?.trim();
-    if (!pair) continue;
-    const eq = pair.indexOf('=');
-    if (eq > 0) {
-      const name = pair.slice(0, eq).trim();
-      const val = pair.slice(eq + 1).trim();
-      if (name) newCookies[name] = val;
-    }
-  }
+  const newCookies = extractSetCookiesMap(response);
 
   return {
     ok: true,
@@ -833,4 +875,666 @@ export async function addNetflixProfile(
   } catch {
     return { ok: false, error: 'Invalid JSON response from Netflix' };
   }
+}
+
+/**
+ * Bagian 6: Hapus satu profil via GraphQL RemoveProfile (sesuai hapus profil single.har)
+ */
+export async function removeNetflixProfileHttp(
+  cookieHeader: string,
+  profileGuid: string,
+): Promise<{ ok: boolean; rateLimited?: boolean; expired?: boolean; error?: string }> {
+  const referer = `https://www.netflix.com/settings/${encodeURIComponent(profileGuid)}`;
+  const body = {
+    operationName: 'RemoveProfile',
+    variables: {
+      id: profileGuid,
+    },
+    extensions: {
+      persistedQuery: {
+        id: REMOVE_PROFILE_PQ_ID,
+        version: 102,
+      },
+    },
+  };
+
+  const response = await fetch('https://www.netflix.com/graphql', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: '*/*',
+      'User-Agent': DEFAULT_UA,
+      Origin: 'https://www.netflix.com',
+      Referer: referer,
+      'x-netflix.context.app-version': APP_VERSION,
+      'x-netflix.context.hawkins-version': HAWKINS_VERSION,
+      'x-netflix.context.locales': 'en-id',
+      'x-netflix.context.operation-name': 'RemoveProfile',
+      'x-netflix.context.ui-flavor': 'akira',
+      'x-netflix.request.attempt': '1',
+      'x-netflix.request.client.context': '{"appstate":"foreground"}',
+      'x-netflix.request.id': crypto.randomUUID().replace(/-/g, ''),
+      'x-netflix.request.originating.url': referer,
+      'x-netflix.request.toplevel.uuid': crypto.randomUUID(),
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (response.status === 429 || response.status === 403) {
+    return { ok: false, rateLimited: true, error: 'Rate limited by Netflix' };
+  }
+  if (response.status === 401) {
+    return { ok: false, expired: true, error: 'Unauthorized (cookie kedaluwarsa)' };
+  }
+
+  const text = await response.text();
+  if (!response.ok) {
+    return { ok: false, error: `HTTP ${response.status}` };
+  }
+
+  try {
+    const json = JSON.parse(text);
+    if (Array.isArray(json?.errors) && json.errors.length > 0) {
+      const msg = String(json.errors[0]?.message || 'GraphQL error');
+      if (/unauth|not logged|login|session/i.test(msg)) {
+        return { ok: false, expired: true, error: msg };
+      }
+      return { ok: false, error: msg };
+    }
+
+    const resData = json?.data?.removeProfile;
+    if (!resData) {
+      return { ok: false, error: 'Respon RemoveProfile dari Netflix tidak ditemukan.' };
+    }
+    if (resData.errors) {
+      const errMsg = Array.isArray(resData.errors)
+        ? resData.errors.map((e: any) => e?.message || JSON.stringify(e)).join(', ')
+        : String(resData.errors?.message || JSON.stringify(resData.errors));
+      return { ok: false, error: errMsg || 'Netflix menolak penghapusan profil.' };
+    }
+    if (resData.__typename && resData.__typename !== 'RemoveProfileResult') {
+      return { ok: false, error: `Status penghapusan tidak terduga (${resData.__typename}).` };
+    }
+
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Invalid JSON response from Netflix' };
+  }
+}
+
+interface MoneyballStepResponse {
+  ok: boolean;
+  rateLimited?: boolean;
+  unauthorized?: boolean;
+  result?: any;
+  userContext?: any;
+  nextAuthUrl?: string;
+  cookieJar: string;
+  rawPreview?: string;
+}
+
+async function callTransferMoneyballNext(options: {
+  cookieJar: string;
+  landingPath: string;
+  refererPath: string;
+  allocations: Record<string, number>;
+  tracingId: string;
+  esn: string;
+  authURL: string;
+  param: Record<string, any>;
+}): Promise<MoneyballStepResponse> {
+  const {
+    cookieJar,
+    landingPath,
+    refererPath,
+    allocations,
+    tracingId,
+    esn,
+    authURL,
+    param,
+  } = options;
+
+  const qs = new URLSearchParams({
+    landingURL: landingPath,
+    landingOrigin: 'https://www.netflix.com',
+    inapp: 'false',
+    isConsumptionOnly: 'false',
+    logConsumptionOnly: 'false',
+    languages: 'en-ID',
+    netflixClientPlatform: 'browser',
+    supportCategory: 'innovation',
+    method: 'call',
+    callPath: JSON.stringify(['aui', 'moneyball', 'next']),
+    falcor_server: '0.1.0',
+  });
+
+  const url = `https://www.netflix.com/api/aui/pathEvaluator/web/%5E2.0.0?${qs.toString()}`;
+  const body = new URLSearchParams({
+    allocations: JSON.stringify(allocations),
+    tracingId,
+    tracingGroupId: 'www.netflix.com',
+    authURL,
+    param: JSON.stringify(param),
+  });
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: '*/*',
+      'User-Agent': DEFAULT_UA,
+      Origin: 'https://www.netflix.com',
+      Referer: `https://www.netflix.com${refererPath}`,
+      'x-netflix.request.id': crypto.randomUUID().replace(/-/g, ''),
+      'x-netflix.request.client.context': '{"appstate":"foreground"}',
+      'x-netflix.clienttype': 'akira',
+      'x-netflix.uiversion': tracingId,
+      'x-netflix.esn': esn,
+      'x-netflix.esnprefix': 'NFCDCH-02-',
+      'x-netflix.nq.stack': 'prod',
+      'x-netflix.request.routing':
+        '{"path":"/nq/aui/endpoint/%5E1.0.0-web/pathEvaluator","control_tag":"auinqweb"}',
+      'x-netflix.request.attempt': '1',
+      'x-netflix.osname': 'Windows',
+      'x-netflix.browsername': 'Chrome',
+      'x-netflix.browserversion': '159',
+      'x-netflix.osversion': '10.0',
+      'x-netflix.osfullname': 'Windows 10',
+      Cookie: cookieJar,
+    },
+    body: body.toString(),
+    signal: AbortSignal.timeout(25000),
+  });
+
+  const updatedJar = mergeCookieHeader(cookieJar, extractSetCookiesMap(response));
+
+  if (response.status === 429 || response.status === 403) {
+    return { ok: false, rateLimited: true, cookieJar: updatedJar };
+  }
+  if (response.status === 401) {
+    return { ok: false, unauthorized: true, cookieJar: updatedJar };
+  }
+
+  const text = await response.text();
+  if (text.includes('"code":"Unauthorized"')) {
+    return { ok: false, unauthorized: true, cookieJar: updatedJar, rawPreview: text.slice(0, 300) };
+  }
+
+  try {
+    const json = JSON.parse(text);
+    const value = json?.jsonGraph?.aui?.moneyball?.next?.value;
+    const result = value?.result;
+    const userContext = value?.userContext;
+    const rawNextAuth = userContext?.authURL || result?.authURL || authURL;
+    const nextAuthUrl = rawNextAuth ? decodeNetflixAuthUrl(String(rawNextAuth)) : authURL;
+
+    return {
+      ok: Boolean(result),
+      result,
+      userContext,
+      nextAuthUrl,
+      cookieJar: updatedJar,
+      rawPreview: text.slice(0, 400),
+    };
+  } catch {
+    return { ok: false, cookieJar: updatedJar, rawPreview: text.slice(0, 400) };
+  }
+}
+
+export interface SecondarySessionMintResult {
+  ok: boolean;
+  cookieHeader?: string;
+  cookiesMap?: Record<string, string>;
+  reason?: string;
+}
+
+/**
+ * Buat sesi login sekunder yang independen lewat nftoken sebelum proses transfer/salin,
+ * sehingga jika Netflix menonaktifkan sesi yang dipakai transfer, sesi utama di DB tetap hidup
+ * (atau sesi sekunder dapat di-import kembali ke DB).
+ */
+export async function mintSecondaryNetflixSessionViaNftoken(
+  sourceCookies: any[],
+  ownerGuid?: string | null,
+): Promise<SecondarySessionMintResult> {
+  if (!Array.isArray(sourceCookies) || sourceCookies.length === 0) {
+    return { ok: false, reason: 'no_source_cookies' };
+  }
+
+  const netflixIdCookie = sourceCookies.find((c: any) => c?.name === 'NetflixId');
+  const secureNetflixIdCookie = sourceCookies.find((c: any) => c?.name === 'SecureNetflixId');
+  const nfvdidCookie = sourceCookies.find((c: any) => c?.name === 'nfvdid');
+
+  if (!netflixIdCookie?.value) {
+    return { ok: false, reason: 'missing_netflix_id' };
+  }
+
+  const ftlCookieParts = [`NetflixId=${netflixIdCookie.value}`];
+  if (secureNetflixIdCookie?.value) ftlCookieParts.push(`SecureNetflixId=${secureNetflixIdCookie.value}`);
+  if (nfvdidCookie?.value) ftlCookieParts.push(`nfvdid=${nfvdidCookie.value}`);
+
+  const profileGuid = ownerGuid || 'A4CS633D7VCBPE2GPK2HL4EKOE';
+  const queryParams: Record<string, string> = {
+    appVersion: '15.48.1',
+    config:
+      '{"gamesInTrailersEnabled":"false","isTrailersEvidenceEnabled":"false","cdsMyListSortEnabled":"true","kidsBillboardEnabled":"true","addHorizontalBoxArtToVideoSummariesEnabled":"false","skOverlayTestEnabled":"false","homeFeedTestTVMovieListsEnabled":"false","baselineOnIpadEnabled":"true","trailersVideoIdLoggingFixEnabled":"true","postPlayPreviewsEnabled":"false","bypassContextualAssetsEnabled":"false","roarEnabled":"false","useSeason1AltLabelEnabled":"false","disableCDSSearchPaginationSectionKinds":["searchVideoCarousel"],"cdsSearchHorizontalPaginationEnabled":"true","searchPreQueryGamesEnabled":"true","kidsMyListEnabled":"true","billboardEnabled":"true","useCDSGalleryEnabled":"true","contentWarningEnabled":"true","videosInPopularGamesEnabled":"true","avifFormatEnabled":"false","sharksEnabled":"true"}',
+    device_type: 'NFAPPL-02-',
+    esn: 'NFAPPL-02-IPHONE8=1-PXA-02026U9VV5O8AUKEAEO8PUJETCGDD4PQRI9DEB3MDLEMD0EACM4CS78LMD334MN3MQ3NMJ8SU9O9MVGS6BJCURM1PH1MUTGDPF4S4200',
+    idiom: 'phone',
+    iosVersion: '15.8.5',
+    isTablet: 'false',
+    languages: 'en-US',
+    locale: 'en-US',
+    maxDeviceWidth: '375',
+    model: 'saget',
+    modelType: 'IPHONE8-1',
+    odpAware: 'true',
+    path: '["account","token","default"]',
+    pathFormat: 'graph',
+    pixelDensity: '2.0',
+    progressive: 'false',
+    responseFormat: 'json',
+  };
+
+  try {
+    const urlObj = new URL('https://ios.prod.ftl.netflix.com/iosui/user/15.48');
+    for (const [k, v] of Object.entries(queryParams)) {
+      urlObj.searchParams.set(k, v);
+    }
+
+    const tokenResp = await fetch(urlObj.toString(), {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'Argo/15.48.1 (iPhone; iOS 15.8.5; Scale/2.00)',
+        'x-netflix.request.attempt': '1',
+        'x-netflix.request.client.user.guid': profileGuid,
+        'x-netflix.context.profile-guid': profileGuid,
+        'x-netflix.request.routing': '{"path":"/nq/mobile/nqios/~15.48.0/user","control_tag":"iosui_argo"}',
+        'x-netflix.context.app-version': '15.48.1',
+        'x-netflix.argo.translated': 'true',
+        'x-netflix.context.form-factor': 'phone',
+        'x-netflix.context.sdk-version': '2012.4',
+        'x-netflix.client.appversion': '15.48.1',
+        'x-netflix.context.max-device-width': '375',
+        'x-netflix.context.ab-tests': '',
+        'x-netflix.tracing.cl.useractionid': crypto.randomUUID().toUpperCase(),
+        'x-netflix.client.type': 'argo',
+        'x-netflix.client.ftl.esn':
+          'NFAPPL-02-IPHONE8=1-PXA-02026U9VV5O8AUKEAEO8PUJETCGDD4PQRI9DEB3MDLEMD0EACM4CS78LMD334MN3MQ3NMJ8SU9O9MVGS6BJCURM1PH1MUTGDPF4S4200',
+        'x-netflix.context.locales': 'en-US',
+        'x-netflix.context.top-level-uuid': crypto.randomUUID().toUpperCase(),
+        'x-netflix.client.iosversion': '15.8.5',
+        'accept-language': 'en-US;q=1',
+        'x-netflix.argo.abtests': '',
+        'x-netflix.context.os-version': '15.8.5',
+        'x-netflix.request.client.context': '{"appState":"foreground"}',
+        'x-netflix.context.ui-flavor': 'argo',
+        'x-netflix.argo.nfnsm': '9',
+        'x-netflix.context.pixel-density': '2.0',
+        'x-netflix.request.toplevel.uuid': crypto.randomUUID().toUpperCase(),
+        'x-netflix.request.client.timezoneid': 'Asia/Jakarta',
+        Cookie: ftlCookieParts.join('; '),
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+
+    if (!tokenResp.ok) {
+      return { ok: false, reason: `ftl_http_${tokenResp.status}` };
+    }
+
+    const tokenJson: any = await tokenResp.json();
+    const nftoken: string | undefined = tokenJson?.value?.account?.token?.default?.token;
+    if (!nftoken) {
+      return { ok: false, reason: 'missing_nftoken' };
+    }
+
+    // Redeem nftoken dalam cookie jar kosong agar menghasilkan NetflixId baru yang terpisah
+    let jarMap: Record<string, string> = {};
+    let currentUrl = `https://www.netflix.com/login?nftoken=${encodeURIComponent(nftoken)}`;
+
+    for (let hop = 0; hop < 6; hop++) {
+      const cookieStr = Object.entries(jarMap)
+        .map(([k, v]) => `${k}=${v}`)
+        .join('; ');
+      const resp = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          'User-Agent': DEFAULT_UA,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+          ...(cookieStr ? { Cookie: cookieStr } : {}),
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+
+      const setMap = extractSetCookiesMap(resp);
+      if (Object.keys(setMap).length > 0) {
+        jarMap = { ...jarMap, ...setMap };
+      }
+
+      const loc = resp.headers.get('location');
+      if (!loc || resp.status < 300 || resp.status >= 400) {
+        break;
+      }
+
+      const nextUrl = loc.startsWith('http') ? loc : `https://www.netflix.com${loc}`;
+      if (!nextUrl.includes('netflix.com')) {
+        break;
+      }
+      currentUrl = nextUrl;
+    }
+
+    if (!jarMap.NetflixId) {
+      return { ok: false, reason: 'nftoken_no_netflix_id' };
+    }
+
+    const newCookieHeader = Object.entries(jarMap)
+      .filter(([, v]) => v !== undefined && v !== '')
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ');
+
+    const verify = await fetchNetflixProfilesSummary(newCookieHeader);
+    if (!verify.ok || verify.expired) {
+      return { ok: false, reason: 'secondary_session_verify_failed' };
+    }
+
+    return {
+      ok: true,
+      cookieHeader: newCookieHeader,
+      cookiesMap: jarMap,
+    };
+  } catch (err: any) {
+    return { ok: false, reason: err?.message || 'nftoken_exception' };
+  }
+}
+
+export interface TransferNetflixProfileHttpResult {
+  ok: boolean;
+  expired?: boolean;
+  rateLimited?: boolean;
+  ineligible?: boolean;
+  invalidTargetCredentials?: boolean;
+  targetFull?: boolean;
+  targetOnHold?: boolean;
+  errorMessage?: string;
+}
+
+/**
+ * Transfer profil Slot 2–5 dari Akun A (sourceCookieHeader) ke Akun B (targetEmail + targetPassword)
+ * sesuai flow HTTP Moneyball pada transfer profil.har.
+ * Menggunakan cookie jar terpisah di memori agar sesi Akun A di DB tidak berubah.
+ */
+export async function transferNetflixProfileHttp(
+  sourceCookieHeader: string,
+  profileGuid: string,
+  targetEmail: string,
+  targetPassword: string,
+): Promise<TransferNetflixProfileHttpResult> {
+  let cookieJar = sourceCookieHeader;
+
+  // Step 1: GET /account/profile/transfer/{guid} (manual redirect untuk menangkap Set-Cookie 302)
+  const initResp = await fetch(
+    `https://www.netflix.com/account/profile/transfer/${encodeURIComponent(profileGuid)}`,
+    {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        'User-Agent': DEFAULT_UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9,id;q=0.8',
+        Referer: `https://www.netflix.com/settings/${encodeURIComponent(profileGuid)}`,
+        Cookie: cookieJar,
+      },
+      signal: AbortSignal.timeout(20000),
+    },
+  );
+
+  cookieJar = mergeCookieHeader(cookieJar, extractSetCookiesMap(initResp));
+
+  if (initResp.status === 429 || initResp.status === 403) {
+    return { ok: false, rateLimited: true, errorMessage: 'Netflix membatasi request sementara (403/429).' };
+  }
+
+  let contextUrl = 'https://www.netflix.com/account/profile/transfercontext';
+  const loc = initResp.headers.get('location');
+  if (loc) {
+    if (loc.includes('/login')) {
+      return { ok: false, expired: true, errorMessage: 'Cookie sesi akun sumber sudah kedaluwarsa.' };
+    }
+    if (!loc.includes('/account/profile/transfer')) {
+      return {
+        ok: false,
+        ineligible: true,
+        errorMessage: 'Profil ini tidak memenuhi syarat untuk ditransfer/disalin di Netflix (kemungkinan Profil Anak, masih terkunci PIN, atau akun baru).',
+      };
+    }
+    contextUrl = loc.startsWith('http') ? loc : `https://www.netflix.com${loc}`;
+  } else if (initResp.url?.includes('/login')) {
+    return { ok: false, expired: true, errorMessage: 'Cookie sesi akun sumber sudah kedaluwarsa.' };
+  }
+
+  // Step 2: GET /account/profile/transfercontext
+  const ctxResp = await fetch(contextUrl, {
+    method: 'GET',
+    redirect: 'follow',
+    headers: {
+      'User-Agent': DEFAULT_UA,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9,id;q=0.8',
+      Referer: `https://www.netflix.com/settings/${encodeURIComponent(profileGuid)}`,
+      Cookie: cookieJar,
+    },
+    signal: AbortSignal.timeout(20000),
+  });
+
+  cookieJar = mergeCookieHeader(cookieJar, extractSetCookiesMap(ctxResp));
+
+  if (ctxResp.status === 429 || ctxResp.status === 403) {
+    return { ok: false, rateLimited: true, errorMessage: 'Netflix membatasi akses halaman transfercontext (403/429).' };
+  }
+
+  const finalCtxUrl = ctxResp.url || '';
+  const html = await ctxResp.text();
+
+  if (finalCtxUrl.includes('/login') || finalCtxUrl.includes('/id/login')) {
+    return { ok: false, expired: true, errorMessage: 'Cookie sesi akun sumber kedaluwarsa (redirect ke login).' };
+  }
+
+  const authMatch = html.match(/"authURL":"([^"]+)"/);
+  if (!authMatch) {
+    return {
+      ok: false,
+      ineligible: true,
+      errorMessage: 'Halaman transfer profil Netflix tidak memuat authURL (profil kemungkinan tidak memenuhi syarat transfer).',
+    };
+  }
+
+  const authURL = decodeNetflixAuthUrl(authMatch[1]);
+  let allocations = ALLOC_FALLBACK;
+  const allocMatch = html.match(/"abAllocations":(\{[^}]*\})/);
+  if (allocMatch) {
+    try {
+      allocations = JSON.parse(allocMatch[1]);
+    } catch {
+      // gunakan fallback
+    }
+  }
+
+  const tracingId =
+    html.match(/"appVersion"\s*:\s*"([^"]+)"/)?.[1] ||
+    html.match(/"tracingId"\s*:\s*"([^"]+)"/)?.[1] ||
+    APP_VERSION;
+  const esn =
+    html.match(/"esn"\s*:\s*"(NFCDCH-02-[A-Z0-9]+)"/)?.[1] ||
+    DEFAULT_WEB_ESN;
+
+  // Step 3: profileTransferContext -> nextAction
+  const step3 = await callTransferMoneyballNext({
+    cookieJar,
+    landingPath: '/account/profile/transfercontext',
+    refererPath: '/account/profile/transfercontext',
+    allocations,
+    tracingId,
+    esn,
+    authURL,
+    param: {
+      flow: 'memberSimplicity',
+      mode: 'profileTransferContext',
+      action: 'nextAction',
+      fields: { previousMode: '' },
+    },
+  });
+
+  if (step3.rateLimited) {
+    return { ok: false, rateLimited: true, errorMessage: 'Rate limit Netflix pada langkah transferContext.' };
+  }
+  if (step3.unauthorized) {
+    return { ok: false, expired: true, errorMessage: 'Sesi transferContext ditolak (Unauthorized).' };
+  }
+  if (!step3.ok || step3.result?.mode !== 'profileTransferSelectAccountType') {
+    const errCode = step3.result?.fields?.errorCode?.value || step3.result?.mode || 'UNKNOWN';
+    return {
+      ok: false,
+      ineligible: true,
+      errorMessage: `Gagal masuk pemilihan tipe akun transfer (status Netflix: ${errCode}).`,
+    };
+  }
+
+  // Step 4: profileTransferSelectAccountType -> existingAccount
+  const step4 = await callTransferMoneyballNext({
+    cookieJar: step3.cookieJar,
+    landingPath: '/account/profile/transferselect',
+    refererPath: '/account/profile/transferselect',
+    allocations,
+    tracingId,
+    esn,
+    authURL: step3.nextAuthUrl || authURL,
+    param: {
+      flow: 'memberSimplicity',
+      mode: 'profileTransferSelectAccountType',
+      action: 'nextAction',
+      fields: {
+        accountType: { value: 'existingAccount' },
+        previousMode: 'profileTransferContext',
+      },
+    },
+  });
+
+  if (step4.rateLimited) {
+    return { ok: false, rateLimited: true, errorMessage: 'Rate limit Netflix pada langkah pemilihan akun.' };
+  }
+  if (step4.unauthorized) {
+    return { ok: false, expired: true, errorMessage: 'Sesi pemilihan akun transfer ditolak (Unauthorized).' };
+  }
+  if (!step4.ok || step4.result?.mode !== 'profileTransferLogin') {
+    return {
+      ok: false,
+      errorMessage: `Langkah pilih Existing Account tidak mengarah ke login (${step4.result?.mode || 'unknown'}).`,
+    };
+  }
+
+  // Step 5: profileTransferLogin -> loginAction ke Akun B
+  const step5 = await callTransferMoneyballNext({
+    cookieJar: step4.cookieJar,
+    landingPath: '/account/profile/transferlogin',
+    refererPath: '/account/profile/transferlogin',
+    allocations,
+    tracingId,
+    esn,
+    authURL: step4.nextAuthUrl || step3.nextAuthUrl || authURL,
+    param: {
+      flow: 'memberSimplicity',
+      mode: 'profileTransferLogin',
+      action: 'loginAction',
+      fields: {
+        userLoginId: { value: targetEmail },
+        password: { value: targetPassword },
+        countryCode: { value: '+62' },
+        countryIsoCode: { value: 'ID' },
+        previousMode: 'profileTransferSelectAccountType',
+      },
+    },
+  });
+
+  if (step5.rateLimited) {
+    return { ok: false, rateLimited: true, errorMessage: 'Rate limit Netflix saat login akun tujuan.' };
+  }
+  if (step5.unauthorized) {
+    return { ok: false, expired: true, errorMessage: 'Sesi login transfer ditolak (Unauthorized).' };
+  }
+  if (!step5.ok || step5.result?.mode !== 'profileTransferConfirm') {
+    const errCode = String(
+      step5.result?.fields?.errorCode?.value ||
+      step5.result?.fields?.errorMessage?.value ||
+      step5.result?.mode ||
+      '',
+    );
+    const lowerErr = errCode.toLowerCase();
+    if (lowerErr.includes('password') || lowerErr.includes('credential') || lowerErr.includes('login')) {
+      return {
+        ok: false,
+        invalidTargetCredentials: true,
+        errorMessage: `Login ke akun tujuan (${targetEmail}) ditolak Netflix (${errCode}). Pastikan password di database sesuai.`,
+      };
+    }
+    if (lowerErr.includes('max_profile') || lowerErr.includes('full') || lowerErr.includes('slot')) {
+      return {
+        ok: false,
+        targetFull: true,
+        errorMessage: `Akun tujuan (${targetEmail}) penuh (5 profil). Hapus 1 profil di akun tujuan terlebih dahulu.`,
+      };
+    }
+    if (lowerErr.includes('on_hold') || lowerErr.includes('hold')) {
+      return {
+        ok: false,
+        targetOnHold: true,
+        errorMessage: `Akun tujuan (${targetEmail}) sedang ditangguhkan (On Hold) di Netflix dan tidak dapat menerima profil baru. Silakan cari email lain.`,
+      };
+    }
+    return {
+      ok: false,
+      errorMessage: `Gagal memverifikasi akun tujuan di Netflix (${errCode || 'respon tidak dikenal'}).`,
+    };
+  }
+
+  // Step 6: profileTransferConfirm -> confirmProfileTransferAction
+  const step6 = await callTransferMoneyballNext({
+    cookieJar: step5.cookieJar,
+    landingPath: '/account/profile/transferconfirm',
+    refererPath: '/account/profile/transferconfirm',
+    allocations,
+    tracingId,
+    esn,
+    authURL: step5.nextAuthUrl || step4.nextAuthUrl || authURL,
+    param: {
+      flow: 'memberSimplicity',
+      mode: 'profileTransferConfirm',
+      action: 'confirmProfileTransferAction',
+      fields: { previousMode: 'profileTransferLogin' },
+    },
+  });
+
+  if (step6.rateLimited) {
+    return { ok: false, rateLimited: true, errorMessage: 'Rate limit Netflix saat konfirmasi transfer.' };
+  }
+  if (step6.unauthorized) {
+    return { ok: false, expired: true, errorMessage: 'Sesi konfirmasi transfer ditolak (Unauthorized).' };
+  }
+
+  const completed =
+    step6.result?.fields?.profileTransferComplete?.value === true ||
+    step6.result?.mode === 'preMemberHomeWait';
+
+  if (!completed) {
+    const errCode = step6.result?.fields?.errorCode?.value || step6.result?.mode || 'unknown';
+    return {
+      ok: false,
+      errorMessage: `Konfirmasi transfer profil tidak berhasil diselesaikan (${errCode}).`,
+    };
+  }
+
+  return { ok: true };
 }

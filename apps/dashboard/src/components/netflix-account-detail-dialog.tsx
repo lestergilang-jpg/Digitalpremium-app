@@ -1,6 +1,7 @@
-import type { NetflixLiveDetails } from '@/dashboard/services/account.service'
+import type { NetflixLiveDetails, NetflixLiveProfile } from '@/dashboard/services/account.service'
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Calendar,
   Check,
   CheckCircle2,
@@ -44,6 +45,7 @@ interface NetflixAccountDetailDialogProps {
   onSaveProfiles: (names: string[]) => Promise<boolean>
   onSaveProfilePin?: (profileGuid: string, pin: string) => Promise<boolean>
   onRetryPayment?: () => Promise<boolean>
+  onTransferProfile?: (profile: NetflixLiveProfile) => void
 }
 
 type FiveSlots = [string, string, string, string, string]
@@ -73,6 +75,7 @@ export function NetflixAccountDetailDialog({
   onSaveProfiles,
   onSaveProfilePin,
   onRetryPayment,
+  onTransferProfile,
 }: NetflixAccountDetailDialogProps) {
   const [isEditingProfiles, setIsEditingProfiles] = useState(false)
   const [draftNames, setDraftNames] = useState<FiveSlots>(['', '', '', '', ''])
@@ -389,7 +392,9 @@ export function NetflixAccountDetailDialog({
                               data.profiles && data.profiles.length > 0
                                 ? (
                                     <div className="rounded-md border divide-y">
-                                      {data.profiles.map((prof) => {
+                                      {data.profiles.map((prof, idx) => {
+                                        const isOwnerProfile = Boolean(prof.isOwner || idx === 0)
+                                        const canTransferThisProfile = Boolean(onTransferProfile)
                                         const isEditingThisPin = editingPinGuid === prof.guid
                                         const isSavingThisPin = savingPinGuid === prof.guid
                                         const isDeletingPin = draftPin.length === 0 && prof.isPinLocked
@@ -428,6 +433,24 @@ export function NetflixAccountDetailDialog({
                                                 )}
                                               </div>
                                               <div className="flex items-center gap-1.5">
+                                                {canTransferThisProfile && (
+                                                  <PermissionGate permission="account.edit">
+                                                    <button
+                                                      type="button"
+                                                      disabled={isSavingAnyPin || isSavingProfiles}
+                                                      onClick={() => onTransferProfile!(prof)}
+                                                      title={
+                                                        isOwnerProfile
+                                                          ? `Salin profil utama ${prof.name} ke akun Netflix lain (profil di akun ini tetap ada)`
+                                                          : `Transfer profil ${prof.name} ke akun Netflix lain`
+                                                      }
+                                                      className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/60 px-2 py-1 text-[11px] text-muted-foreground hover:bg-primary/10 hover:text-primary hover:border-primary/40 transition-colors cursor-pointer"
+                                                    >
+                                                      <ArrowRightLeft className="size-3" />
+                                                      <span>{isOwnerProfile ? 'Salin' : 'Transfer'}</span>
+                                                    </button>
+                                                  </PermissionGate>
+                                                )}
                                                 {onSaveProfilePin
                                                   ? (
                                                       <PermissionGate

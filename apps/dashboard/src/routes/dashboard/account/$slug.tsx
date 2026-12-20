@@ -14,6 +14,7 @@ import type {
   CreateAccountUserPayload,
   FreezeAccountPayload,
   NetflixLiveDetails,
+  NetflixLiveProfile,
   UpdateAccountPayload,
   UpdateAccountProfilePayload,
   UpdateAccountUserPayload,
@@ -72,6 +73,7 @@ import { AccountMoveHistoryModal } from '@/dashboard/components/account-move-his
 import { AccountStatus } from '@/dashboard/components/account-status'
 import { FinancialDetailDialog } from '@/dashboard/components/financial-detail-dialog'
 import { NetflixAccountDetailDialog } from '@/dashboard/components/netflix-account-detail-dialog'
+import { NetflixTransferProfileDialog } from '@/dashboard/components/netflix-transfer-profile-dialog'
 import { AccountUserOrderDetailDialog } from '@/dashboard/components/account-user-order-detail-dialog'
 import { AccountEditForm } from '@/dashboard/components/forms/account-edit.form'
 import { AccountFreezeForm } from '@/dashboard/components/forms/account-freeze.form'
@@ -203,6 +205,8 @@ function RouteComponent() {
   const [dialogNetflixDetailOpen, setDialogNetflixDetailOpen] = useState<boolean>(false)
   const [netflixDetailAccount, setNetflixDetailAccount] = useState<Account | null>(null)
   const [netflixLiveDetail, setNetflixLiveDetail] = useState<NetflixLiveDetails | null>(null)
+  const [dialogTransferProfileOpen, setDialogTransferProfileOpen] = useState<boolean>(false)
+  const [transferProfileTarget, setTransferProfileTarget] = useState<NetflixLiveProfile | null>(null)
   const [orderDetailUserId, setOrderDetailUserId] = useState<string | null>(null)
   const [dialogResetHttpOpen, setDialogResetHttpOpen] = useState<boolean>(false)
   const [resetHttpAccount, setResetHttpAccount] = useState<Account | null>(null)
@@ -2977,6 +2981,43 @@ function RouteComponent() {
         onSaveProfiles={handleSaveNetflixProfiles}
         onSaveProfilePin={handleSaveNetflixProfilePin}
         onRetryPayment={handleRetryNetflixPayment}
+        onTransferProfile={(prof) => {
+          setTransferProfileTarget(prof)
+          setDialogTransferProfileOpen(true)
+        }}
+      />
+
+      <NetflixTransferProfileDialog
+        open={dialogTransferProfileOpen}
+        onOpenChange={(open) => {
+          setDialogTransferProfileOpen(open)
+          if (!open) setTransferProfileTarget(null)
+        }}
+        sourceAccountId={netflixDetailAccount?.id || null}
+        sourceEmail={netflixDetailAccount?.email?.email}
+        profile={transferProfileTarget}
+        onSourcePinRemoved={(guid) => {
+          setTransferProfileTarget((prev) =>
+            prev && prev.guid === guid ? { ...prev, isPinLocked: false, pin: null } : prev,
+          )
+          setNetflixLiveDetail((prev) => {
+            if (!prev?.profiles) return prev
+            return {
+              ...prev,
+              profiles: prev.profiles.map((p) =>
+                p.guid === guid ? { ...p, isPinLocked: false, pin: null } : p,
+              ),
+            }
+          })
+        }}
+        onTransferSuccess={() => {
+          if (netflixDetailAccount) {
+            fetchNetflixDetailMutation.mutate({
+              accountId: netflixDetailAccount.id,
+              refresh: true,
+            })
+          }
+        }}
       />
 
       <Dialog open={dialogResetHttpOpen} onOpenChange={setDialogResetHttpOpen}>

@@ -52,6 +52,7 @@ import { BaseGetAllUrlQuery } from '../utility/types/base-get-all-url-query.type
 import { CreateAccountDto } from './dto/create-account.dto';
 import { BulkCreateAccountDto } from './dto/bulk-create-account.dto';
 import { FreezeAccountDto } from './dto/freeze-account.dto';
+import { TransferNetflixProfileDto } from './dto/transfer-netflix-profile.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { IAccountGetFilter } from './filter/account-get.filter';
 import { NetflixResetPasswordMetadata } from './types/netflix-reset-password-metadata.type';
@@ -65,11 +66,16 @@ import {
   fetchNetflixProfilesSummary,
   fetchNetflixSettingsDetail,
   fetchSimpleSetupPage,
+  mintSecondaryNetflixSessionViaNftoken,
+  NetflixDeleteProfileResult,
   NetflixLiveDetailsResult,
   NetflixProfileSummary,
+  NetflixTransferProfileResult,
   NetflixUpdateProfilesResult,
+  removeNetflixProfileHttp,
   resolveNetflixPlanName,
   submitSimpleSetupProfiles,
+  transferNetflixProfileHttp,
 } from './netflix-http.helper';
 import {
   calculateReloadExpiryDate,
@@ -140,6 +146,27 @@ export class AccountService {
   private readonly NETFLIX_RESET_HTTP_COOLDOWN_MS = 30 * 1000;
   private netflixPinInFlight: Set<string> = new Set();
   private netflixRetryPayInFlight: Set<string> = new Set();
+  private netflixTransferInFlight: Set<string> = new Set();
+  private netflixOnHoldCache: Map<string, number> = new Map();
+  private readonly NETFLIX_ON_HOLD_CACHE_TTL_MS = 30 * 60 * 1000;
+
+  private isKnownNetflixOnHold(key: string): boolean {
+    const detectedAt = this.netflixOnHoldCache.get(key);
+    if (!detectedAt) return false;
+    if (Date.now() - detectedAt > this.NETFLIX_ON_HOLD_CACHE_TTL_MS) {
+      this.netflixOnHoldCache.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  private markNetflixOnHold(key: string, onHold: boolean): void {
+    if (onHold) {
+      this.netflixOnHoldCache.set(key, Date.now());
+    } else {
+      this.netflixOnHoldCache.delete(key);
+    }
+  }
 
   constructor(
     private readonly paginationProvider: PaginationProvider,
@@ -2695,6 +2722,9 @@ export class AccountService {
 
       if (result.status === 'OK') {
         this.netflixDetailsCache.set(cacheKey, { data: result, cachedAt: now });
+        const detectedOnHold =
+          result.isMembershipActive === false || Boolean(result.paymentRetry?.available);
+        this.markNetflixOnHold(cacheKey, detectedOnHold);
       }
 
       return result;
@@ -2936,6 +2966,738 @@ export class AccountService {
         message: `Gagal menghubungi Netflix: ${err.message}`,
         appliedAt: new Date().toISOString(),
       };
+    }
+  }
+
+  private async loadNetflixAccountWithSession(
+    tenantId: string,
+    accountId: string,
+  ): Promise<{
+    account: Account;
+    email: string;
+    password: string;
+    status: string;
+    cookieHeader: string | null;
+    rawCookies: any[];
+    sessionData: any;
+  }> {
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+      const account = await this.accountRepository.findByPk(accountId, {
+        include: [{ model: Email, as: 'email' }],
+        transaction: tx,
+      });
+      if (!account) {
+        throw new NotFoundException('Account not found');
+      }
+      const email = account.email?.email || '';
+      const emailIdentifier = email.toLowerCase().replace(/[.@]/g, '_');
+      const session = emailIdentifier
+        ? await this.accountSessionRepository.findOne({
+            where: { platform: 'netflix', identifier: emailIdentifier },
+            transaction: tx,
+          })
+        : null;
+      await tx.commit();
+
+      const sessionData = session?.session_data || null;
+      const rawCookies: any[] = Array.isArray(sessionData?.cookies) ? sessionData.cookies : [];
+      const cookieHeader = buildNetflixWebCookieHeader(rawCookies);
+      return {
+        account,
+        email,
+        password: account.account_password || '',
+        status: account.status || 'active',
+        cookieHeader,
+        rawCookies,
+        sessionData,
+      };
+    } catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  async getNetflixTransferTargets(
+    tenantId: string,
+    sourceAccountId: string,
+    search?: string,
+  ) {
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+
+      const sourceAccount = await this.accountRepository.findByPk(sourceAccountId, {
+        include: [{ model: ProductVariant, as: 'product_variant' }],
+        transaction: tx,
+      });
+      if (!sourceAccount) {
+        throw new NotFoundException('Akun sumber tidak ditemukan');
+      }
+      const productId = sourceAccount.product_variant?.product_id;
+      if (!productId) {
+        await tx.commit();
+        return [];
+      }
+
+      const trimmedSearch = search?.trim() || '';
+      const searchClause = trimmedSearch
+        ? `AND (
+            e.email ILIKE :searchLike
+            OR COALESCE(a.label, '') ILIKE :searchLike
+            OR COALESCE(pv.name, '') ILIKE :searchLike
+          )`
+        : '';
+
+      const rows = (await this.postgresProvider.rawQuery(
+        `
+          SELECT
+            a.id,
+            e.email,
+            a.label,
+            a.status,
+            a.freeze_until,
+            a.subscription_expiry,
+            pv.name AS variant_name,
+            COALESCE((
+              SELECT COUNT(*)::integer
+              FROM account_user au
+              WHERE au.account_id = a.id
+                AND LOWER(COALESCE(au.status, '')) = 'active'
+            ), 0) AS active_users_count,
+            COALESCE((
+              SELECT SUM(ap.max_user)::integer
+              FROM account_profile ap
+              WHERE ap.account_id = a.id
+            ), 5) AS max_users_capacity,
+            EXISTS (
+              SELECT 1
+              FROM account_session sess
+              WHERE sess.platform = 'netflix'
+                AND sess.identifier = REPLACE(REPLACE(LOWER(e.email), '.', '_'), '@', '_')
+            ) AS has_session_cookie,
+            (LOWER(COALESCE(pv.name, '')) LIKE '%bulanan%') AS is_monthly,
+            (a.subscription_expiry >= NOW()) AS is_not_expired
+          FROM account a
+          JOIN email e ON e.id = a.email_id
+          JOIN product_variant pv ON pv.id = a.product_variant_id
+          WHERE pv.product_id = :productId
+            AND a.id <> :sourceAccountId
+            AND LOWER(COALESCE(a.status, 'active')) NOT IN ('disable', 'banned')
+            AND NULLIF(TRIM(COALESCE(a.account_password, '')), '') IS NOT NULL
+            ${searchClause}
+          ORDER BY
+            (LOWER(COALESCE(pv.name, '')) LIKE '%bulanan%' AND a.subscription_expiry >= NOW()) DESC,
+            (LOWER(COALESCE(pv.name, '')) LIKE '%bulanan%') DESC,
+            (a.subscription_expiry >= NOW()) DESC,
+            (a.freeze_until IS NULL) DESC,
+            active_users_count ASC,
+            a.subscription_expiry DESC NULLS LAST,
+            a.id DESC
+          LIMIT 50
+        `,
+        {
+          replacements: {
+            productId,
+            sourceAccountId,
+            ...(trimmedSearch ? { searchLike: `%${trimmedSearch}%` } : {}),
+          },
+          type: QueryTypes.SELECT,
+          transaction: tx,
+        },
+      )) as unknown as any[];
+
+      await tx.commit();
+
+      const mappedTargets = rows.map((r) => {
+        const key = `${tenantId}:${r.id}`;
+        const cached = this.netflixDetailsCache.get(key);
+        const cachedOnHold =
+          cached?.data?.status === 'OK' &&
+          (cached.data.isMembershipActive === false || Boolean(cached.data.paymentRetry?.available));
+        const isOnHold = this.isKnownNetflixOnHold(key) || cachedOnHold;
+        const isFreeze = Boolean(r.freeze_until) || String(r.status || '').toLowerCase() === 'freeze';
+        const activeCount = Number(r.active_users_count || 0);
+        const dbStatus: 'active' | 'ready' | 'freeze' = isFreeze
+          ? 'freeze'
+          : activeCount > 0
+            ? 'active'
+            : 'ready';
+        const isMonthly = Boolean(r.is_monthly);
+        const isNotExpired = Boolean(r.is_not_expired);
+        return {
+          id: String(r.id),
+          email: r.email,
+          label: r.label || null,
+          variantName: r.variant_name || '-',
+          isMonthly,
+          isNotExpired,
+          isOnHold,
+          dbStatus,
+          subscriptionExpiry: r.subscription_expiry || null,
+          freezeUntil: r.freeze_until || null,
+          activeUsersCount: activeCount,
+          maxUsersCapacity: Number(r.max_users_capacity || 5),
+          hasSessionCookie: Boolean(r.has_session_cookie),
+          isRecommended: isMonthly && isNotExpired && !isOnHold,
+        };
+      });
+
+      return mappedTargets.sort((a, b) => Number(a.isOnHold) - Number(b.isOnHold));
+    } catch (error) {
+      if (!(tx as any).finished) await tx.rollback();
+      throw error;
+    }
+  }
+
+  async deleteNetflixSingleProfile(
+    tenantId: string,
+    accountId: string,
+    profileGuid: string,
+  ): Promise<NetflixDeleteProfileResult> {
+    const cleanGuid = String(profileGuid || '').trim();
+    if (!cleanGuid) {
+      throw new BadRequestException('profileGuid wajib diisi.');
+    }
+
+    const lockKey = `${tenantId}:${accountId}`;
+    const ctx = await this.loadNetflixAccountWithSession(tenantId, accountId);
+
+    if (!ctx.cookieHeader) {
+      return {
+        status: 'NO_SESSION',
+        message: `Cookie sesi Netflix belum tersedia untuk akun ${ctx.email}.`,
+        appliedAt: new Date().toISOString(),
+      };
+    }
+
+    const beforeRes = await fetchNetflixProfilesSummary(ctx.cookieHeader);
+    if (beforeRes.rateLimited) {
+      return {
+        status: 'RATE_LIMITED',
+        message: 'Netflix membatasi request sementara (403/429). Tunggu beberapa menit sebelum mencoba lagi.',
+        appliedAt: new Date().toISOString(),
+      };
+    }
+    if (beforeRes.expired) {
+      return {
+        status: 'SESSION_EXPIRED',
+        message: `Cookie sesi Netflix (${ctx.email}) sudah kedaluwarsa. Silakan perbarui cookie terlebih dahulu.`,
+        appliedAt: new Date().toISOString(),
+      };
+    }
+
+    const targetProfile = beforeRes.profiles.find((p) => p.guid === cleanGuid);
+    if (!targetProfile) {
+      return {
+        status: 'ERROR',
+        message: 'Profil yang dipilih tidak ditemukan di Netflix (kemungkinan sudah terhapus).',
+        profiles: beforeRes.profiles,
+        appliedAt: new Date().toISOString(),
+      };
+    }
+
+    if (targetProfile.isOwner || (beforeRes.ownerGuid && cleanGuid === beforeRes.ownerGuid)) {
+      return {
+        status: 'INELIGIBLE',
+        message: 'Profil utama (Owner) tidak dapat dihapus.',
+        profiles: beforeRes.profiles,
+        appliedAt: new Date().toISOString(),
+      };
+    }
+
+    this.logger.log(
+      `[NetflixDeleteProfile] Deleting single profile "${targetProfile.name}" (${cleanGuid}) on ${ctx.email} via GraphQL RemoveProfile...`,
+      'AccountService',
+    );
+
+    const delRes = await removeNetflixProfileHttp(ctx.cookieHeader, cleanGuid);
+    if (delRes.rateLimited) {
+      return {
+        status: 'RATE_LIMITED',
+        message: 'Netflix membatasi request saat menghapus profil (403/429).',
+        appliedAt: new Date().toISOString(),
+      };
+    }
+    if (delRes.expired) {
+      return {
+        status: 'SESSION_EXPIRED',
+        message: `Cookie sesi akun ${ctx.email} kedaluwarsa saat menghapus profil.`,
+        appliedAt: new Date().toISOString(),
+      };
+    }
+    if (!delRes.ok) {
+      return {
+        status: 'ERROR',
+        message: `Gagal menghapus profil "${targetProfile.name}" di Netflix: ${delRes.error || 'error tidak diketahui'}.`,
+        appliedAt: new Date().toISOString(),
+      };
+    }
+
+    this.netflixDetailsCache.delete(lockKey);
+    await new Promise((r) => setTimeout(r, 700));
+
+    // Verifikasi live bahwa profil benar-benar terhapus
+    const afterRes = await fetchNetflixProfilesSummary(ctx.cookieHeader);
+    if (afterRes.ok && !afterRes.expired && !afterRes.rateLimited) {
+      const stillExists = afterRes.profiles.some((p) => p.guid === cleanGuid);
+      if (stillExists) {
+        return {
+          status: 'ERROR',
+          message: `Permintaan hapus terkirim, tetapi profil "${targetProfile.name}" masih muncul di Netflix. Silakan coba ulang atau cek langsung akun.`,
+          profiles: afterRes.profiles,
+          appliedAt: new Date().toISOString(),
+        };
+      }
+      return {
+        status: 'OK',
+        message: `Profil "${targetProfile.name}" di ${ctx.email} berhasil dihapus (${afterRes.profiles.length}/5 profil tersisa).`,
+        profiles: afterRes.profiles,
+        appliedAt: new Date().toISOString(),
+      };
+    }
+
+    const optimisticRemaining = beforeRes.profiles.filter((p) => p.guid !== cleanGuid);
+    return {
+      status: 'OK',
+      message: `Profil "${targetProfile.name}" di ${ctx.email} berhasil dihapus (${optimisticRemaining.length}/5 profil tersisa).`,
+      profiles: optimisticRemaining,
+      appliedAt: new Date().toISOString(),
+    };
+  }
+
+  async transferNetflixProfile(
+    tenantId: string,
+    sourceAccountId: string,
+    dto: TransferNetflixProfileDto,
+  ): Promise<NetflixTransferProfileResult> {
+    if (sourceAccountId === dto.targetAccountId) {
+      throw new BadRequestException('Akun tujuan tidak boleh sama dengan akun sumber.');
+    }
+
+    const lockKey = `${tenantId}:${sourceAccountId}`;
+    if (this.netflixTransferInFlight.has(lockKey)) {
+      return {
+        status: 'COOLDOWN',
+        message: 'Proses transfer profil pada akun ini sedang berjalan. Mohon tunggu selesai.',
+        appliedAt: new Date().toISOString(),
+      };
+    }
+
+    const lastMutate = this.netflixProfileMutateCooldown.get(lockKey) || 0;
+    const elapsed = Date.now() - lastMutate;
+    if (elapsed < this.NETFLIX_PROFILE_MUTATE_COOLDOWN_MS) {
+      const waitSec = Math.ceil((this.NETFLIX_PROFILE_MUTATE_COOLDOWN_MS - elapsed) / 1000);
+      return {
+        status: 'COOLDOWN',
+        message: `Tunggu ${waitSec} detik sebelum memproses perubahan profil lagi (proteksi anti-spam Netflix).`,
+        appliedAt: new Date().toISOString(),
+      };
+    }
+
+    this.netflixTransferInFlight.add(lockKey);
+    try {
+      const [sourceCtx, targetCtx] = await Promise.all([
+        this.loadNetflixAccountWithSession(tenantId, sourceAccountId),
+        this.loadNetflixAccountWithSession(tenantId, dto.targetAccountId),
+      ]);
+
+      if (!sourceCtx.cookieHeader) {
+        return {
+          status: 'NO_SESSION',
+          message: `Cookie sesi Netflix belum tersedia untuk akun sumber (${sourceCtx.email}).`,
+          appliedAt: new Date().toISOString(),
+        };
+      }
+      if (!targetCtx.password.trim()) {
+        return {
+          status: 'INVALID_TARGET_CREDENTIALS',
+          message: `Password akun tujuan (${targetCtx.email}) kosong di database.`,
+          appliedAt: new Date().toISOString(),
+        };
+      }
+      if (['disable', 'banned'].includes(targetCtx.status.toLowerCase())) {
+        throw new BadRequestException('Akun tujuan berstatus disable/banned dan tidak dapat menerima transfer.');
+      }
+
+      const targetCacheKey = `${tenantId}:${dto.targetAccountId}`;
+      if (this.isKnownNetflixOnHold(targetCacheKey)) {
+        return {
+          status: 'TARGET_ON_HOLD',
+          message: `Akun tujuan (${targetCtx.email}) sedang ditangguhkan (On Hold) di Netflix dan tidak dapat menerima profil baru. Silakan cari email lain.`,
+          appliedAt: new Date().toISOString(),
+        };
+      }
+
+      // 1. Validasi sesi akun sumber & cek apakah profil sumber adalah Owner (Salin) serta status PIN
+      const sourceSetup = await fetchSimpleSetupPage(sourceCtx.cookieHeader);
+      if (sourceSetup.rateLimited) {
+        return {
+          status: 'RATE_LIMITED',
+          message: 'Netflix membatasi akses sementara pada akun sumber (403/429).',
+          appliedAt: new Date().toISOString(),
+        };
+      }
+      if (!sourceSetup.ok || sourceSetup.expired) {
+        return {
+          status: 'SESSION_EXPIRED',
+          message: `Cookie sesi akun sumber (${sourceCtx.email}) sudah kedaluwarsa. Silakan perbarui cookie terlebih dahulu.`,
+          appliedAt: new Date().toISOString(),
+        };
+      }
+
+      const isSourceOwner = Boolean(
+        sourceSetup.guids.ownerGuid && dto.profileGuid === sourceSetup.guids.ownerGuid,
+      );
+
+      const sourcePinMap = await fetchNetflixProfilePins(
+        sourceCtx.cookieHeader,
+        sourceSetup.guids.ownerGuid,
+      );
+      const sourceProfilePin = sourcePinMap.get(dto.profileGuid) ?? null;
+      if (sourceProfilePin && !dto.removeSourcePinFirst) {
+        return {
+          status: 'INELIGIBLE',
+          message: `Profil "${dto.profileName || 'terpilih'}" masih terkunci PIN (${sourceProfilePin}). Pilih "Hapus PIN & Transfer Profil Sekarang" agar PIN dihapus dulu sebelum ditransfer.`,
+          appliedAt: new Date().toISOString(),
+        };
+      }
+
+      // 2. Cek kapasitas & status keanggotaan live di Akun Tujuan (< 5 slot & tidak On Hold)
+      let deletedTargetProfileName: string | null = null;
+      if (targetCtx.cookieHeader) {
+        const [targetSummary, targetSettings, targetPaymentRetry] = await Promise.all([
+          fetchNetflixProfilesSummary(targetCtx.cookieHeader),
+          fetchNetflixSettingsDetail(targetCtx.cookieHeader),
+          fetchNetflixPaymentRetryInfo(targetCtx.cookieHeader, (msg) =>
+            this.logger.log(`[${targetCtx.email}] ${msg}`, 'AccountService'),
+          ),
+        ]);
+        if (targetSummary.rateLimited || targetSettings.rateLimited) {
+          return {
+            status: 'RATE_LIMITED',
+            message: `Netflix membatasi akses sementara pada akun tujuan (${targetCtx.email}).`,
+            appliedAt: new Date().toISOString(),
+          };
+        }
+
+        if (
+          (targetSettings.ok && !targetSettings.isMembershipActive) ||
+          targetPaymentRetry.available
+        ) {
+          this.markNetflixOnHold(targetCacheKey, true);
+          return {
+            status: 'TARGET_ON_HOLD',
+            message: `Akun tujuan (${targetCtx.email}) sedang ditangguhkan (On Hold) di Netflix dan tidak dapat menerima profil baru. Silakan cari email lain.`,
+            appliedAt: new Date().toISOString(),
+          };
+        }
+
+        if (targetSettings.ok && targetSettings.isMembershipActive && !targetPaymentRetry.available) {
+          this.markNetflixOnHold(targetCacheKey, false);
+        }
+
+        if (targetSummary.ok && !targetSummary.expired) {
+          const targetProfiles = targetSummary.profiles;
+          if (targetProfiles.length >= 5) {
+            if (!dto.deleteTargetProfileGuid) {
+              return {
+                status: 'TARGET_FULL',
+                message: `Akun tujuan (${targetCtx.email}) penuh (5/5 profil). Hapus 1 profil (Slot 2–5) terlebih dahulu.`,
+                targetProfiles,
+                appliedAt: new Date().toISOString(),
+              };
+            }
+
+            if (
+              targetSummary.ownerGuid &&
+              dto.deleteTargetProfileGuid === targetSummary.ownerGuid
+            ) {
+              return {
+                status: 'INELIGIBLE',
+                message: 'Profil utama (Owner) di akun tujuan tidak boleh dihapus. Pilih profil Slot 2–5.',
+                targetProfiles,
+                appliedAt: new Date().toISOString(),
+              };
+            }
+
+            const slotToDelete = targetProfiles.find(
+              (p, idx) => !p.isOwner && idx > 0 && p.guid === dto.deleteTargetProfileGuid,
+            );
+            if (!slotToDelete) {
+              return {
+                status: 'ERROR',
+                message: 'Profil akun tujuan yang dipilih untuk dihapus tidak ditemukan. Silakan refresh detail akun tujuan.',
+                targetProfiles,
+                appliedAt: new Date().toISOString(),
+              };
+            }
+
+            const delRes = await removeNetflixProfileHttp(
+              targetCtx.cookieHeader,
+              slotToDelete.guid,
+            );
+            if (delRes.rateLimited) {
+              return {
+                status: 'RATE_LIMITED',
+                message: 'Netflix membatasi request saat menghapus profil di akun tujuan (403/429).',
+                appliedAt: new Date().toISOString(),
+              };
+            }
+            if (delRes.expired) {
+              return {
+                status: 'ERROR',
+                message: `Gagal menghapus profil di akun tujuan (${targetCtx.email}): sesi ditolak Netflix.`,
+                appliedAt: new Date().toISOString(),
+              };
+            }
+            if (!delRes.ok) {
+              return {
+                status: 'ERROR',
+                message: `Gagal menghapus profil "${slotToDelete.name}" di akun tujuan sebelum transfer${delRes.error ? `: ${delRes.error}` : '.'}`,
+                appliedAt: new Date().toISOString(),
+              };
+            }
+
+            deletedTargetProfileName = slotToDelete.name;
+            this.netflixProfileMutateCooldown.set(`${tenantId}:${dto.targetAccountId}`, Date.now());
+            // Beri jeda singkat agar penghapusan slot tersinkron di server Netflix
+            await new Promise((r) => setTimeout(r, 1200));
+          }
+        } else if (!dto.skipTargetSlotPrecheck) {
+          return {
+            status: 'ERROR',
+            message: `Cookie akun tujuan (${targetCtx.email}) sudah kedaluwarsa sehingga jumlah profil belum bisa dicek. Perbarui cookie atau centang opsi konfirmasi manual.`,
+            appliedAt: new Date().toISOString(),
+          };
+        }
+      } else if (!dto.skipTargetSlotPrecheck) {
+        return {
+          status: 'ERROR',
+          message: `Cookie akun tujuan (${targetCtx.email}) belum tersedia sehingga jumlah profil belum bisa dicek. Perbarui cookie atau centang opsi konfirmasi manual.`,
+          appliedAt: new Date().toISOString(),
+        };
+      }
+
+      // 2B. Jika profil sumber masih terkunci PIN & diminta hapus PIN lebih dulu, jalankan RemoveProfileAccessPin
+      let deletedSourcePin = false;
+      if (sourceProfilePin && dto.removeSourcePinFirst) {
+        this.logger.log(
+          `[NetflixTransferProfile] Profil sumber "${dto.profileName || dto.profileGuid}" terkunci PIN (${sourceProfilePin}), menghapus PIN terlebih dahulu sebelum transfer...`,
+          'AccountService',
+        );
+        try {
+          await this.updateNetflixProfilePin(tenantId, sourceAccountId, {
+            profileGuid: dto.profileGuid,
+            pin: '',
+          });
+          deletedSourcePin = true;
+          await new Promise((r) => setTimeout(r, 1200));
+        } catch (pinErr: any) {
+          return {
+            status: 'ERROR',
+            message: `Gagal menghapus PIN profil sebelum transfer: ${pinErr?.message || 'error tidak diketahui'}.`,
+            deletedTargetProfile: deletedTargetProfileName,
+            appliedAt: new Date().toISOString(),
+          };
+        }
+      }
+
+      // 2C. Backup cookies akun asal sebelum transfer & buat sesi sekunder terpisah via nftoken
+      // agar sesi akun asal di DB tidak ikut ter-logout oleh langkah confirmProfileTransferAction
+      const sourceBackupSessionData = sourceCtx.sessionData
+        ? JSON.parse(JSON.stringify(sourceCtx.sessionData))
+        : { cookies: [...sourceCtx.rawCookies] };
+
+      const secondarySession = await mintSecondaryNetflixSessionViaNftoken(
+        sourceCtx.rawCookies,
+        sourceSetup.guids.ownerGuid,
+      );
+      if (secondarySession.ok) {
+        this.logger.log(
+          `[NetflixTransferProfile] Sesi sekunder via nftoken berhasil disiapkan untuk ${sourceCtx.email} agar sesi utama tetap aman.`,
+          'AccountService',
+        );
+      } else {
+        this.logger.warn(
+          `[NetflixTransferProfile] Gagal membuat sesi sekunder via nftoken untuk ${sourceCtx.email} (${secondarySession.reason || 'unknown'}), menggunakan sesi utama.`,
+          'AccountService',
+        );
+      }
+
+      // 3. Jalankan flow HTTP Transfer Profil dari Akun Sumber -> Akun Tujuan
+      this.netflixProfileMutateCooldown.set(lockKey, Date.now());
+
+      const transferCookieToUse =
+        secondarySession.ok && secondarySession.cookieHeader
+          ? secondarySession.cookieHeader
+          : sourceCtx.cookieHeader;
+
+      const transferRes = await transferNetflixProfileHttp(
+        transferCookieToUse,
+        dto.profileGuid,
+        targetCtx.email,
+        targetCtx.password,
+      );
+
+      if (!transferRes.ok) {
+        if (transferRes.rateLimited) {
+          return {
+            status: 'RATE_LIMITED',
+            message: transferRes.errorMessage || 'Netflix membatasi request sementara (403/429).',
+            deletedTargetProfile: deletedTargetProfileName,
+            appliedAt: new Date().toISOString(),
+          };
+        }
+        if (transferRes.expired) {
+          return {
+            status: 'SESSION_EXPIRED',
+            message: transferRes.errorMessage || 'Cookie sesi akun sumber sudah kedaluwarsa.',
+            deletedTargetProfile: deletedTargetProfileName,
+            appliedAt: new Date().toISOString(),
+          };
+        }
+        if (transferRes.ineligible) {
+          return {
+            status: 'INELIGIBLE',
+            message: transferRes.errorMessage || 'Profil ini tidak memenuhi syarat untuk ditransfer.',
+            deletedTargetProfile: deletedTargetProfileName,
+            appliedAt: new Date().toISOString(),
+          };
+        }
+        if (transferRes.invalidTargetCredentials) {
+          return {
+            status: 'INVALID_TARGET_CREDENTIALS',
+            message: transferRes.errorMessage || 'Kredensial akun tujuan ditolak oleh Netflix.',
+            deletedTargetProfile: deletedTargetProfileName,
+            appliedAt: new Date().toISOString(),
+          };
+        }
+        if (transferRes.targetFull) {
+          return {
+            status: 'TARGET_FULL',
+            message: transferRes.errorMessage || 'Akun tujuan penuh (5 profil). Hapus 1 profil dulu.',
+            deletedTargetProfile: deletedTargetProfileName,
+            appliedAt: new Date().toISOString(),
+          };
+        }
+        if (transferRes.targetOnHold) {
+          this.markNetflixOnHold(targetCacheKey, true);
+          return {
+            status: 'TARGET_ON_HOLD',
+            message:
+              transferRes.errorMessage ||
+              `Akun tujuan (${targetCtx.email}) sedang ditangguhkan (On Hold) di Netflix dan tidak dapat menerima profil baru. Silakan cari email lain.`,
+            deletedTargetProfile: deletedTargetProfileName,
+            appliedAt: new Date().toISOString(),
+          };
+        }
+        return {
+          status: 'ERROR',
+          message: transferRes.errorMessage || 'Transfer profil gagal diproses oleh Netflix.',
+          deletedTargetProfile: deletedTargetProfileName,
+          appliedAt: new Date().toISOString(),
+        };
+      }
+
+      this.netflixDetailsCache.delete(`${tenantId}:${sourceAccountId}`);
+      this.netflixDetailsCache.delete(`${tenantId}:${dto.targetAccountId}`);
+
+      // 4. Verifikasi & auto-restore/import ulang cookies akun asal setelah transfer berhasil
+      let sourceSessionRestored = false;
+      let sourceSessionExpired = false;
+      await new Promise((r) => setTimeout(r, 600));
+
+      const origAliveCheck = await fetchNetflixProfilesSummary(sourceCtx.cookieHeader);
+      if (origAliveCheck.ok && !origAliveCheck.expired) {
+        try {
+          await this.importNetflixCookies(tenantId, sourceAccountId, sourceBackupSessionData);
+          sourceSessionRestored = true;
+          this.logger.log(
+            `[NetflixTransferProfile] Sesi utama ${sourceCtx.email} tetap aktif & backup cookie dipulihkan ke DB.`,
+            'AccountService',
+          );
+        } catch (restoreErr: any) {
+          this.logger.warn(
+            `[NetflixTransferProfile] Gagal menulis ulang backup cookie untuk ${sourceCtx.email}: ${restoreErr?.message}`,
+            'AccountService',
+          );
+        }
+      } else if (
+        secondarySession.ok &&
+        secondarySession.cookieHeader &&
+        secondarySession.cookiesMap &&
+        transferCookieToUse !== secondarySession.cookieHeader
+      ) {
+        const secAliveCheck = await fetchNetflixProfilesSummary(secondarySession.cookieHeader);
+        if (secAliveCheck.ok && !secAliveCheck.expired) {
+          try {
+            const restoredCookies = mergeUpdatedCookiesIntoArray(
+              sourceCtx.rawCookies,
+              secondarySession.cookiesMap,
+            );
+            await this.importNetflixCookies(tenantId, sourceAccountId, {
+              ...sourceBackupSessionData,
+              cookies: restoredCookies,
+            });
+            sourceSessionRestored = true;
+          } catch {
+            sourceSessionExpired = true;
+          }
+        } else {
+          sourceSessionExpired = true;
+        }
+      } else {
+        sourceSessionExpired = true;
+        this.logger.warn(
+          `[NetflixTransferProfile] Sesi akun asal ${sourceCtx.email} tercatat logout di server Netflix setelah transfer/salin.`,
+          'AccountService',
+        );
+      }
+
+      const profileLabel = dto.profileName ? `"${dto.profileName}"` : 'terpilih';
+      const notes: string[] = [];
+      if (deletedSourcePin) {
+        notes.push('PIN profil lama dihapus terlebih dahulu');
+      }
+      if (deletedTargetProfileName) {
+        notes.push(`profil "${deletedTargetProfileName}" di akun tujuan dihapus terlebih dahulu`);
+      }
+      if (sourceSessionRestored) {
+        notes.push('cookies akun asal tetap aktif & dipulihkan');
+      } else if (sourceSessionExpired) {
+        notes.push('namun sesi akun asal ter-logout oleh Netflix — silakan import cookie baru');
+      }
+      const deletedNote = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+
+      return {
+        status: 'OK',
+        message: isSourceOwner
+          ? `Profil utama ${profileLabel} berhasil disalin dari ${sourceCtx.email} ke ${targetCtx.email}${deletedNote} (profil utama di akun asal tetap ada).`
+          : `Profil ${profileLabel} berhasil ditransfer dari ${sourceCtx.email} ke ${targetCtx.email}${deletedNote}.`,
+        deletedSourcePin,
+        sourceSessionRestored,
+        sourceSessionExpired,
+        deletedTargetProfile: deletedTargetProfileName,
+        appliedAt: new Date().toISOString(),
+      };
+    } catch (err: any) {
+      if (err instanceof BadRequestException || err instanceof NotFoundException) {
+        throw err;
+      }
+      this.logger.error(
+        `[NetflixTransferProfile] Error transferring profile from ${sourceAccountId} to ${dto.targetAccountId}: ${err.message}`,
+        err.stack,
+        'AccountService',
+      );
+      return {
+        status: 'ERROR',
+        message: `Gagal memproses transfer profil: ${err.message}`,
+        appliedAt: new Date().toISOString(),
+      };
+    } finally {
+      this.netflixTransferInFlight.delete(lockKey);
     }
   }
 
@@ -3957,6 +4719,7 @@ export class AccountService {
 
       // Hapus cache Detail Akun agar auto-refresh langsung mengambil tanggal tagihan terbaru tanpa cooldown
       this.netflixDetailsCache.delete(lockKey);
+      this.markNetflixOnHold(lockKey, false);
 
       return {
         status: 'OK',
