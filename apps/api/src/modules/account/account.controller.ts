@@ -27,6 +27,7 @@ import { MoveAccountUserDto } from './dto/move-account-user.dto';
 import { TransferNetflixProfileDto } from './dto/transfer-netflix-profile.dto';
 import { UpdateAccountCapitalDto } from './dto/update-account-capital.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
+import { UpdateNetflixProfileLanguageDto } from './dto/update-netflix-profile-language.dto';
 
 @Controller('account')
 export class AccountController {
@@ -121,6 +122,20 @@ export class AccountController {
     @Request() request: AppRequest,
   ) {
     return this.accountService.updateNetflixProfilePin(
+      request.tenant_id!,
+      id,
+      body,
+    );
+  }
+
+  @Post(':id/netflix-profile-language')
+  @RequirePermissions('account.edit')
+  updateNetflixProfileLanguage(
+    @Param('id') id: string,
+    @Body() body: UpdateNetflixProfileLanguageDto,
+    @Request() request: AppRequest,
+  ) {
+    return this.accountService.updateNetflixProfileLanguage(
       request.tenant_id!,
       id,
       body,

@@ -288,6 +288,8 @@ export interface NetflixLiveProfile {
   isPinLocked: boolean
   isOwner: boolean
   pin?: string | null
+  primaryLanguage?: string | null
+  secondaryLanguages?: string[]
 }
 
 export interface NetflixLiveDetails {
@@ -425,6 +427,15 @@ export interface NetflixUpdateProfilePinResponse {
   isPinLocked: boolean
   pin?: string | null
   mfaMethod?: 'passport_reused' | 'password' | 'otp_email'
+}
+
+export interface NetflixUpdateProfileLanguageResponse {
+  status: 'OK' | 'NO_SESSION' | 'SESSION_EXPIRED' | 'RATE_LIMITED' | 'COOLDOWN' | 'ERROR'
+  message: string
+  profileGuid?: string
+  primaryLanguage?: string
+  secondaryLanguages?: string[]
+  appliedAt: string
 }
 
 export function AccountServiceGenerator(apiUrl: string, accessToken: string, tenantId: string) {
@@ -1393,6 +1404,33 @@ export function AccountServiceGenerator(apiUrl: string, accessToken: string, ten
       if (!response.ok) {
         const msg = Array.isArray(data.message) ? data.message[0] : data.message
         throw new Error(msg || 'Gagal mengubah PIN profil Netflix')
+      }
+      return data
+    },
+    updateNetflixProfileLanguage: async (
+      accountId: string,
+      payload: {
+        profileGuid: string
+        primaryLanguage: string
+        secondaryLanguages?: string[]
+      },
+    ): Promise<NetflixUpdateProfileLanguageResponse> => {
+      const response = await generateApiFetch(
+        apiUrl,
+        accessToken,
+        tenantId,
+        `/account/${accountId}/netflix-profile-language`,
+        undefined,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+      )
+      const data = await parseApiResponse(response)
+      if (!response.ok) {
+        const msg = Array.isArray(data.message) ? data.message[0] : data.message
+        throw new Error(msg || 'Gagal mengubah bahasa profil Netflix')
       }
       return data
     },

@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   CreditCard,
+  Globe,
   Info,
   Loader2,
   Lock,
@@ -40,12 +41,74 @@ interface NetflixAccountDetailDialogProps {
   isLoading: boolean
   isSavingProfiles: boolean
   savingPinGuid?: string | null
+  savingLanguageGuid?: string | null
   isRetryingPayment?: boolean
   onRefresh: () => void
   onSaveProfiles: (names: string[]) => Promise<boolean>
   onSaveProfilePin?: (profileGuid: string, pin: string) => Promise<boolean>
+  onSaveProfileLanguage?: (payload: {
+    profileGuid: string
+    primaryLanguage: string
+    secondaryLanguages: string[]
+  }) => Promise<boolean>
   onRetryPayment?: () => Promise<boolean>
   onTransferProfile?: (profile: NetflixLiveProfile) => void
+}
+
+const NETFLIX_DISPLAY_LANGUAGES: Array<{ code: string; label: string }> = [
+  { code: 'id-ID', label: 'Bahasa Indonesia' },
+  { code: 'en-ID', label: 'English' },
+  { code: 'ms-ID', label: 'Melayu' },
+  { code: 'ja-ID', label: '日本語 (Jepang)' },
+  { code: 'ko-ID', label: '한국어 (Korea)' },
+  { code: 'zh-ID', label: '中文 (Mandarin)' },
+  { code: 'th-ID', label: 'ไทย (Thai)' },
+  { code: 'vi-ID', label: 'Tiếng Việt' },
+  { code: 'ar-ID', label: 'العربية (Arab)' },
+  { code: 'hi-ID', label: 'हिन्दी (Hindi)' },
+  { code: 'fil-ID', label: 'Filipino' },
+  { code: 'es-ID', label: 'Español' },
+  { code: 'pt-ID', label: 'Português' },
+  { code: 'fr-ID', label: 'Français' },
+  { code: 'de-ID', label: 'Deutsch' },
+  { code: 'it-ID', label: 'Italiano' },
+  { code: 'nl-ID', label: 'Nederlands' },
+  { code: 'ru-ID', label: 'Русский' },
+  { code: 'tr-ID', label: 'Türkçe' },
+  { code: 'pl-ID', label: 'Polski' },
+  { code: 'sv-ID', label: 'Svenska' },
+  { code: 'nb-ID', label: 'Norsk bokmål' },
+  { code: 'da-ID', label: 'Dansk' },
+  { code: 'fi-ID', label: 'Suomi' },
+  { code: 'cs-ID', label: 'Čeština' },
+  { code: 'hu-ID', label: 'Magyar' },
+  { code: 'ro-ID', label: 'Română' },
+  { code: 'el-ID', label: 'Ελληνικά' },
+  { code: 'he-ID', label: 'עברית' },
+  { code: 'hr-ID', label: 'Hrvatski' },
+  { code: 'uk-ID', label: 'Українська' },
+]
+
+const NETFLIX_SECONDARY_LANGUAGES: Array<{ code: string; label: string }> = [
+  { code: 'id', label: 'Indonesia' },
+  { code: 'en', label: 'English' },
+  { code: 'en-GB', label: 'English (UK)' },
+  { code: 'ms', label: 'Melayu' },
+  { code: 'ja', label: '日本語' },
+  { code: 'ko', label: '한국어' },
+  { code: 'zh', label: '中文' },
+  { code: 'yue', label: '粵語' },
+  { code: 'th', label: 'ไทย' },
+  { code: 'vi', label: 'Tiếng Việt' },
+  { code: 'ar', label: 'العربية' },
+  { code: 'es', label: 'Español' },
+  { code: 'fr', label: 'Français' },
+  { code: 'de', label: 'Deutsch' },
+]
+
+function formatLangShort(lang?: string | null): string {
+  if (!lang) return ''
+  return lang.split('-')[0]?.toUpperCase() || lang.toUpperCase()
 }
 
 type FiveSlots = [string, string, string, string, string]
@@ -70,10 +133,12 @@ export function NetflixAccountDetailDialog({
   isLoading,
   isSavingProfiles,
   savingPinGuid = null,
+  savingLanguageGuid = null,
   isRetryingPayment = false,
   onRefresh,
   onSaveProfiles,
   onSaveProfilePin,
+  onSaveProfileLanguage,
   onRetryPayment,
   onTransferProfile,
 }: NetflixAccountDetailDialogProps) {
@@ -81,8 +146,12 @@ export function NetflixAccountDetailDialog({
   const [draftNames, setDraftNames] = useState<FiveSlots>(['', '', '', '', ''])
   const [editingPinGuid, setEditingPinGuid] = useState<string | null>(null)
   const [draftPin, setDraftPin] = useState('')
+  const [editingLangGuid, setEditingLangGuid] = useState<string | null>(null)
+  const [draftPrimaryLang, setDraftPrimaryLang] = useState('id-ID')
+  const [draftSecondaryLangs, setDraftSecondaryLangs] = useState<string[]>(['id', 'en'])
 
   const isSavingAnyPin = Boolean(savingPinGuid)
+  const isSavingAnyLanguage = Boolean(savingLanguageGuid)
 
   const initialSlots = useMemo(() => buildSlotsFromProfiles(data), [data])
 
@@ -92,18 +161,21 @@ export function NetflixAccountDetailDialog({
       setIsEditingProfiles(false)
       setEditingPinGuid(null)
       setDraftPin('')
+      setEditingLangGuid(null)
     }
   }, [open, email])
 
   const handleEnterEdit = () => {
     setEditingPinGuid(null)
     setDraftPin('')
+    setEditingLangGuid(null)
     setDraftNames(buildSlotsFromProfiles(data))
     setIsEditingProfiles(true)
   }
 
   const handleTogglePinEditor = (guid: string) => {
     if (isSavingAnyPin) return
+    setEditingLangGuid(null)
     if (editingPinGuid === guid) {
       setEditingPinGuid(null)
       setDraftPin('')
@@ -111,6 +183,37 @@ export function NetflixAccountDetailDialog({
     }
     setEditingPinGuid(guid)
     setDraftPin('')
+  }
+
+  const handleToggleLangEditor = (prof: NetflixLiveProfile) => {
+    if (isSavingAnyLanguage) return
+    setEditingPinGuid(null)
+    setDraftPin('')
+    if (editingLangGuid === prof.guid) {
+      setEditingLangGuid(null)
+      return
+    }
+    const primary = prof.primaryLanguage || 'id-ID'
+    const secondary = Array.isArray(prof.secondaryLanguages) && prof.secondaryLanguages.length > 0
+      ? prof.secondaryLanguages
+      : primary.startsWith('en')
+        ? ['en']
+        : ['id', 'en']
+    setDraftPrimaryLang(primary)
+    setDraftSecondaryLangs(secondary)
+    setEditingLangGuid(prof.guid)
+  }
+
+  const handleSubmitLanguage = async (guid: string) => {
+    if (!onSaveProfileLanguage || isSavingAnyLanguage) return
+    const ok = await onSaveProfileLanguage({
+      profileGuid: guid,
+      primaryLanguage: draftPrimaryLang,
+      secondaryLanguages: draftSecondaryLangs,
+    })
+    if (ok) {
+      setEditingLangGuid(null)
+    }
   }
 
   const handleSubmitPin = async (guid: string, currentlyLocked: boolean) => {
@@ -170,11 +273,12 @@ export function NetflixAccountDetailDialog({
             <Button
               variant="outline"
               size="sm"
-              disabled={isLoading || isSavingProfiles || isSavingAnyPin}
+              disabled={isLoading || isSavingProfiles || isSavingAnyPin || isSavingAnyLanguage}
               onClick={() => {
                 setIsEditingProfiles(false)
                 setEditingPinGuid(null)
                 setDraftPin('')
+                setEditingLangGuid(null)
                 onRefresh()
               }}
               className="cursor-pointer"
@@ -397,6 +501,9 @@ export function NetflixAccountDetailDialog({
                                         const canTransferThisProfile = Boolean(onTransferProfile)
                                         const isEditingThisPin = editingPinGuid === prof.guid
                                         const isSavingThisPin = savingPinGuid === prof.guid
+                                        const isEditingThisLang = editingLangGuid === prof.guid
+                                        const isSavingThisLang = savingLanguageGuid === prof.guid
+                                        const shortLang = formatLangShort(prof.primaryLanguage)
                                         const isDeletingPin = draftPin.length === 0 && prof.isPinLocked
                                         const canSubmitPin =
                                           !isSavingAnyPin &&
@@ -432,7 +539,27 @@ export function NetflixAccountDetailDialog({
                                                   </Badge>
                                                 )}
                                               </div>
-                                              <div className="flex items-center gap-1.5">
+                                              <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                                                {onSaveProfileLanguage && (
+                                                  <PermissionGate permission="account.edit">
+                                                    <button
+                                                      type="button"
+                                                      disabled={isSavingAnyPin || isSavingProfiles || isSavingAnyLanguage}
+                                                      onClick={() => handleToggleLangEditor(prof)}
+                                                      title={`Ganti bahasa profil ${prof.name}${prof.primaryLanguage ? ` (Saat ini: ${prof.primaryLanguage})` : ''}`}
+                                                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors cursor-pointer ${
+                                                        isEditingThisLang
+                                                          ? 'border-primary ring-1 ring-primary text-primary bg-primary/10'
+                                                          : 'border-border/70 bg-background/60 text-muted-foreground hover:bg-muted hover:text-foreground'
+                                                      }`}
+                                                    >
+                                                      {isSavingThisLang
+                                                        ? <Loader2 className="size-3 animate-spin" />
+                                                        : <Globe className="size-3" />}
+                                                      <span>{shortLang || 'Bahasa'}</span>
+                                                    </button>
+                                                  </PermissionGate>
+                                                )}
                                                 {canTransferThisProfile && (
                                                   <PermissionGate permission="account.edit">
                                                     <button
@@ -558,6 +685,117 @@ export function NetflixAccountDetailDialog({
                                                         ? 'Isi 4 digit untuk ganti PIN, atau biarkan kosong lalu klik Hapus PIN.'
                                                         : 'Isi 4 digit angka untuk mengunci profil ini dengan PIN.'}
                                                 </p>
+                                              </div>
+                                            )}
+
+                                            {isEditingThisLang && (
+                                              <div className="rounded-md bg-muted/40 border p-2.5 space-y-2.5">
+                                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                                  <span className="text-[11px] font-medium text-foreground">
+                                                    Bahasa Profil ({prof.name})
+                                                  </span>
+                                                  <div className="flex items-center gap-1.5">
+                                                    <Button
+                                                      type="button"
+                                                      size="sm"
+                                                      variant={draftPrimaryLang === 'id-ID' ? 'default' : 'outline'}
+                                                      disabled={isSavingAnyLanguage}
+                                                      onClick={() => {
+                                                        setDraftPrimaryLang('id-ID')
+                                                        setDraftSecondaryLangs(['id', 'en'])
+                                                      }}
+                                                      className="h-6 px-2 text-[10px] cursor-pointer"
+                                                    >
+                                                      Indonesia (id-ID)
+                                                    </Button>
+                                                    <Button
+                                                      type="button"
+                                                      size="sm"
+                                                      variant={draftPrimaryLang === 'en-ID' ? 'default' : 'outline'}
+                                                      disabled={isSavingAnyLanguage}
+                                                      onClick={() => {
+                                                        setDraftPrimaryLang('en-ID')
+                                                        setDraftSecondaryLangs(['en'])
+                                                      }}
+                                                      className="h-6 px-2 text-[10px] cursor-pointer"
+                                                    >
+                                                      English (en-ID)
+                                                    </Button>
+                                                  </div>
+                                                </div>
+
+                                                <div className="flex items-center gap-2">
+                                                  <select
+                                                    value={draftPrimaryLang}
+                                                    disabled={isSavingAnyLanguage}
+                                                    onChange={e => setDraftPrimaryLang(e.target.value)}
+                                                    className="h-8 flex-1 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                                                  >
+                                                    {NETFLIX_DISPLAY_LANGUAGES.map(opt => (
+                                                      <option key={opt.code} value={opt.code}>
+                                                        {opt.label} ({opt.code})
+                                                      </option>
+                                                    ))}
+                                                  </select>
+                                                  <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    disabled={isSavingAnyLanguage}
+                                                    onClick={() => handleSubmitLanguage(prof.guid)}
+                                                    className="h-8 px-3 text-xs shrink-0 cursor-pointer"
+                                                  >
+                                                    {isSavingThisLang
+                                                      ? (
+                                                          <>
+                                                            <Loader2 className="size-3 mr-1 animate-spin" />
+                                                            Simpan...
+                                                          </>
+                                                        )
+                                                      : 'Simpan Bahasa'}
+                                                  </Button>
+                                                  <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="ghost"
+                                                    disabled={isSavingAnyLanguage}
+                                                    onClick={() => setEditingLangGuid(null)}
+                                                    className="h-8 px-2 text-xs shrink-0 cursor-pointer"
+                                                  >
+                                                    Batal
+                                                  </Button>
+                                                </div>
+
+                                                <div className="space-y-1">
+                                                  <p className="text-[10px] text-muted-foreground">
+                                                    Bahasa Audio &amp; Subtitle Tambahan (opsional):
+                                                  </p>
+                                                  <div className="flex flex-wrap gap-1">
+                                                    {NETFLIX_SECONDARY_LANGUAGES.map((sec) => {
+                                                      const active = draftSecondaryLangs.includes(sec.code)
+                                                      return (
+                                                        <button
+                                                          key={sec.code}
+                                                          type="button"
+                                                          disabled={isSavingAnyLanguage}
+                                                          onClick={() => {
+                                                            setDraftSecondaryLangs(prev =>
+                                                              prev.includes(sec.code)
+                                                                ? prev.filter(c => c !== sec.code)
+                                                                : [...prev, sec.code],
+                                                            )
+                                                          }}
+                                                          className={`px-2 py-0.5 rounded border text-[10px] transition-colors cursor-pointer ${
+                                                            active
+                                                              ? 'border-primary bg-primary/15 text-primary font-medium'
+                                                              : 'border-border/60 bg-background/50 text-muted-foreground hover:text-foreground'
+                                                          }`}
+                                                        >
+                                                          {sec.label}
+                                                        </button>
+                                                      )
+                                                    })}
+                                                  </div>
+                                                </div>
                                               </div>
                                             )}
                                           </div>

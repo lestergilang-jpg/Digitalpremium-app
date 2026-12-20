@@ -53,6 +53,7 @@ import { CreateAccountDto } from './dto/create-account.dto';
 import { BulkCreateAccountDto } from './dto/bulk-create-account.dto';
 import { FreezeAccountDto } from './dto/freeze-account.dto';
 import { TransferNetflixProfileDto } from './dto/transfer-netflix-profile.dto';
+import { UpdateNetflixProfileLanguageDto } from './dto/update-netflix-profile-language.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { IAccountGetFilter } from './filter/account-get.filter';
 import { NetflixResetPasswordMetadata } from './types/netflix-reset-password-metadata.type';
@@ -62,6 +63,7 @@ import { SocketGateway } from '../socket/socket.gateway';
 import {
   addNetflixProfile,
   buildNetflixWebCookieHeader,
+  fetchNetflixProfileLanguages,
   fetchNetflixProfilePins,
   fetchNetflixProfilesSummary,
   fetchNetflixSettingsDetail,
@@ -71,11 +73,13 @@ import {
   NetflixLiveDetailsResult,
   NetflixProfileSummary,
   NetflixTransferProfileResult,
+  NetflixUpdateProfileLanguageResult,
   NetflixUpdateProfilesResult,
   removeNetflixProfileHttp,
   resolveNetflixPlanName,
   submitSimpleSetupProfiles,
   transferNetflixProfileHttp,
+  updateNetflixProfileLanguageHttp,
 } from './netflix-http.helper';
 import {
   calculateReloadExpiryDate,
@@ -145,6 +149,7 @@ export class AccountService {
   private netflixResetHttpCooldown: Map<string, number> = new Map();
   private readonly NETFLIX_RESET_HTTP_COOLDOWN_MS = 30 * 1000;
   private netflixPinInFlight: Set<string> = new Set();
+  private netflixLanguageInFlight: Set<string> = new Set();
   private netflixRetryPayInFlight: Set<string> = new Set();
   private netflixTransferInFlight: Set<string> = new Set();
   private netflixOnHoldCache: Map<string, number> = new Map();
@@ -2645,10 +2650,11 @@ export class AccountService {
         };
       }
 
-      // 4. Langkah 2: GET /settings/{GUID_OWNER} + ambil lockPin + cek gagal bayar paralel
-      const [initialSettingsRes, pinMap, paymentRetryInfo] = await Promise.all([
+      // 4. Langkah 2: GET /settings/{GUID_OWNER} + ambil lockPin + bahasa profil + cek gagal bayar paralel
+      const [initialSettingsRes, pinMap, languageMap, paymentRetryInfo] = await Promise.all([
         fetchNetflixSettingsDetail(cookieHeader, profileRes.ownerGuid),
         fetchNetflixProfilePins(cookieHeader, profileRes.ownerGuid),
+        fetchNetflixProfileLanguages(cookieHeader, profileRes.ownerGuid),
         fetchNetflixPaymentRetryInfo(cookieHeader, (msg) =>
           this.logger.log(`[${email}] ${msg}`, 'AccountService'),
         ),
@@ -2701,10 +2707,13 @@ export class AccountService {
         isMembershipActive: settingsRes.isMembershipActive,
         profiles: profileRes.profiles.map((p) => {
           const pin = pinMap.has(p.guid) ? (pinMap.get(p.guid) ?? null) : null;
+          const lang = languageMap.get(p.guid);
           return {
             ...p,
             isPinLocked: pin ? true : p.isPinLocked,
             pin,
+            primaryLanguage: lang?.primaryLanguage ?? null,
+            secondaryLanguages: lang?.secondaryLanguages ?? [],
           };
         }),
         paymentRetry: paymentRetryInfo.available
@@ -4413,6 +4422,101 @@ export class AccountService {
     options?: { auto_fallback_bot?: boolean; target_bot?: string; plan_id?: string },
   ) {
     return this.changePlanViaHttp(tenantId, accountId, 'downgrade', options);
+  }
+
+  async updateNetflixProfileLanguage(
+    tenantId: string,
+    accountId: string,
+    dto: UpdateNetflixProfileLanguageDto,
+  ): Promise<NetflixUpdateProfileLanguageResult> {
+    const profileGuid = String(dto?.profileGuid || '').trim();
+    const primaryLanguage = String(dto?.primaryLanguage || '').trim();
+    const secondaryLanguages = Array.from(
+      new Set(
+        (Array.isArray(dto?.secondaryLanguages) ? dto.secondaryLanguages : [])
+          .map((s) => String(s || '').trim())
+          .filter(Boolean),
+      ),
+    );
+
+    if (!profileGuid || !primaryLanguage) {
+      throw new BadRequestException('profileGuid dan primaryLanguage wajib diisi.');
+    }
+
+    const lockKey = `${tenantId}:${accountId}`;
+    if (this.netflixLanguageInFlight.has(lockKey)) {
+      return {
+        status: 'COOLDOWN',
+        message: 'Proses ubah bahasa profil untuk akun ini masih berjalan. Tunggu sampai selesai.',
+        appliedAt: new Date().toISOString(),
+      };
+    }
+
+    this.netflixLanguageInFlight.add(lockKey);
+    try {
+      const ctx = await this.loadNetflixAccountWithSession(tenantId, accountId);
+      if (!ctx.cookieHeader) {
+        return {
+          status: 'NO_SESSION',
+          message: `Cookie sesi Netflix belum tersedia untuk akun ${ctx.email}.`,
+          appliedAt: new Date().toISOString(),
+        };
+      }
+
+      this.logger.log(
+        `[LanguageHttp] Updating language for ${ctx.email} (guid=${profileGuid.slice(0, 8)}..., primary=${primaryLanguage}, secondary=${JSON.stringify(secondaryLanguages)})`,
+        'AccountService',
+      );
+
+      const res = await updateNetflixProfileLanguageHttp(ctx.cookieHeader, {
+        profileGuid,
+        primaryLanguage,
+        secondaryLanguages,
+      });
+
+      if (res.rateLimited) {
+        return {
+          status: 'RATE_LIMITED',
+          message: res.error || 'Netflix membatasi permintaan ubah bahasa (403/429).',
+          appliedAt: new Date().toISOString(),
+        };
+      }
+      if (res.expired) {
+        return {
+          status: 'SESSION_EXPIRED',
+          message: `Cookie sesi Netflix (${ctx.email}) kedaluwarsa. Silakan import cookie baru.`,
+          appliedAt: new Date().toISOString(),
+        };
+      }
+      if (!res.ok) {
+        return {
+          status: 'ERROR',
+          message: res.error || 'Gagal menyimpan bahasa profil ke Netflix.',
+          appliedAt: new Date().toISOString(),
+        };
+      }
+
+      // Optimistic update cache Detail Akun agar tampilan bahasa langsung konsisten
+      const cached = this.netflixDetailsCache.get(lockKey);
+      if (cached?.data?.profiles) {
+        cached.data.profiles = cached.data.profiles.map((p) =>
+          p.guid === profileGuid
+            ? { ...p, primaryLanguage, secondaryLanguages }
+            : p,
+        );
+      }
+
+      return {
+        status: 'OK',
+        message: `Bahasa profil berhasil diubah ke ${primaryLanguage}.`,
+        profileGuid,
+        primaryLanguage,
+        secondaryLanguages,
+        appliedAt: new Date().toISOString(),
+      };
+    } finally {
+      this.netflixLanguageInFlight.delete(lockKey);
+    }
   }
 
   private async getLatestEmailMessageId(tenantId: string, email: string): Promise<number> {

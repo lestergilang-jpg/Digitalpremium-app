@@ -1346,6 +1346,73 @@ function RouteComponent() {
     }
   }
 
+  const updateNetflixProfileLanguageMutation = useMutation({
+    mutationFn: async ({
+      accountId,
+      profileGuid,
+      primaryLanguage,
+      secondaryLanguages,
+    }: {
+      accountId: string
+      profileGuid: string
+      primaryLanguage: string
+      secondaryLanguages: string[]
+    }) => {
+      return accountService.updateNetflixProfileLanguage(accountId, {
+        profileGuid,
+        primaryLanguage,
+        secondaryLanguages,
+      })
+    },
+    onError: (err: Error) => {
+      toast.error(err.message || 'Gagal mengubah bahasa profil Netflix')
+    },
+  })
+
+  const handleSaveNetflixProfileLanguage = async ({
+    profileGuid,
+    primaryLanguage,
+    secondaryLanguages,
+  }: {
+    profileGuid: string
+    primaryLanguage: string
+    secondaryLanguages: string[]
+  }): Promise<boolean> => {
+    if (!netflixDetailAccount) return false
+    try {
+      const res = await updateNetflixProfileLanguageMutation.mutateAsync({
+        accountId: netflixDetailAccount.id,
+        profileGuid,
+        primaryLanguage,
+        secondaryLanguages,
+      })
+      if (res.status !== 'OK') {
+        toast.error(res.message)
+        return false
+      }
+      toast.success(res.message, { duration: 5000 })
+      setNetflixLiveDetail((prev) => {
+        if (!prev) return prev
+        return {
+          ...prev,
+          profiles: (prev.profiles || []).map(p =>
+            p.guid === profileGuid
+              ? {
+                  ...p,
+                  primaryLanguage: res.primaryLanguage ?? primaryLanguage,
+                  secondaryLanguages: res.secondaryLanguages ?? secondaryLanguages,
+                }
+              : p,
+          ),
+        }
+      })
+      return true
+    }
+    catch {
+      return false
+    }
+  }
+
   const retryNetflixPaymentMutation = useMutation({
     mutationFn: async (accountId: string) => {
       return accountService.retryNetflixPayment(accountId)
@@ -2969,6 +3036,11 @@ function RouteComponent() {
             ? updateNetflixProfilePinMutation.variables?.profileGuid || null
             : null
         }
+        savingLanguageGuid={
+          updateNetflixProfileLanguageMutation.isPending
+            ? updateNetflixProfileLanguageMutation.variables?.profileGuid || null
+            : null
+        }
         isRetryingPayment={retryNetflixPaymentMutation.isPending}
         onRefresh={() => {
           if (netflixDetailAccount) {
@@ -2980,6 +3052,7 @@ function RouteComponent() {
         }}
         onSaveProfiles={handleSaveNetflixProfiles}
         onSaveProfilePin={handleSaveNetflixProfilePin}
+        onSaveProfileLanguage={handleSaveNetflixProfileLanguage}
         onRetryPayment={handleRetryNetflixPayment}
         onTransferProfile={(prof) => {
           setTransferProfileTarget(prof)

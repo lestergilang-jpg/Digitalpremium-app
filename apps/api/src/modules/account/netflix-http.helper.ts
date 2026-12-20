@@ -6,6 +6,8 @@ export interface NetflixProfileSummary {
   isPinLocked: boolean;
   isOwner: boolean;
   pin?: string | null;
+  primaryLanguage?: string | null;
+  secondaryLanguages?: string[];
 }
 
 export interface NetflixPendingPlanChange {
@@ -54,6 +56,10 @@ const REMOVE_PROFILE_PQ_ID =
   process.env.NETFLIX_REMOVE_PROFILE_PQ_ID || 'be35fe7f-2b59-4169-9c75-474474831d09';
 const LOCK_TEMPLATE_PQ_ID =
   process.env.NETFLIX_PQ_LOCK_TEMPLATE || 'd821963d-5bb5-43c7-a2d1-2cf7eab9f44e';
+const PROFILE_SETTINGS_PQ_ID =
+  process.env.NETFLIX_PROFILE_SETTINGS_PQ_ID || '19c921c1-a3ea-4894-aeba-128e26fdc619';
+const SAVE_PROFILE_LANGUAGE_PQ_ID =
+  process.env.NETFLIX_SAVE_LANGUAGE_PQ_ID || 'f56540ec-347c-406f-8685-4d79f5c25055';
 const DEFAULT_WEB_ESN =
   process.env.NETFLIX_WEB_ESN || 'NFCDCH-02-NHRU5E5GFVAJXQ9FYX71002G4AWJPJ';
 const ALLOC_FALLBACK: Record<string, number> = {
@@ -101,6 +107,15 @@ export interface NetflixDeleteProfileResult {
     | 'ERROR';
   message: string;
   profiles?: NetflixProfileSummary[];
+  appliedAt: string;
+}
+
+export interface NetflixUpdateProfileLanguageResult {
+  status: 'OK' | 'NO_SESSION' | 'SESSION_EXPIRED' | 'RATE_LIMITED' | 'COOLDOWN' | 'ERROR';
+  message: string;
+  profileGuid?: string;
+  primaryLanguage?: string;
+  secondaryLanguages?: string[];
   appliedAt: string;
 }
 
@@ -468,6 +483,188 @@ export async function fetchNetflixProfilePins(
     // Non-fatal: jangan gagalkan Detail Akun jika ProfileLockTemplate gagal
   }
   return pinMap;
+}
+
+export interface NetflixProfileLanguageInfo {
+  primaryLanguage: string | null;
+  secondaryLanguages: string[];
+}
+
+/**
+ * Ambil bahasa tampilan (primaryLanguage) & bahasa tambahan (secondaryLanguages) tiap profil
+ * lewat GraphQL ProfileSettings (non-fatal).
+ */
+export async function fetchNetflixProfileLanguages(
+  cookieHeader: string,
+  profileGuid?: string | null,
+): Promise<Map<string, NetflixProfileLanguageInfo>> {
+  const langMap = new Map<string, NetflixProfileLanguageInfo>();
+  if (!profileGuid) return langMap;
+
+  try {
+    const referer = `https://www.netflix.com/settings/${encodeURIComponent(profileGuid)}`;
+    const response = await fetch('https://www.netflix.com/graphql', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: '*/*',
+        'User-Agent': DEFAULT_UA,
+        Origin: 'https://www.netflix.com',
+        Referer: referer,
+        'x-netflix.context.app-version': APP_VERSION,
+        'x-netflix.context.hawkins-version': HAWKINS_VERSION,
+        'x-netflix.context.locales': 'id-id',
+        'x-netflix.context.operation-name': 'ProfileSettings',
+        'x-netflix.context.ui-flavor': 'akira',
+        'x-netflix.request.attempt': '1',
+        'x-netflix.request.client.context': '{"appstate":"foreground"}',
+        'x-netflix.request.id': crypto.randomUUID().replace(/-/g, ''),
+        'x-netflix.request.originating.url': referer,
+        'x-netflix.request.toplevel.uuid': crypto.randomUUID(),
+        Cookie: cookieHeader,
+      },
+      body: JSON.stringify({
+        operationName: 'ProfileSettings',
+        variables: {
+          includeTf1ContentStatus: true,
+          profileGuid,
+          localeOverride: 'id-ID',
+        },
+        extensions: {
+          persistedQuery: {
+            id: PROFILE_SETTINGS_PQ_ID,
+            version: 102,
+          },
+        },
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+
+    if (!response.ok) return langMap;
+    const json = await response.json();
+    const list: any[] = json?.data?.growthAccount?.profiles || [];
+    for (const p of list) {
+      if (p?.guid) {
+        langMap.set(String(p.guid), {
+          primaryLanguage: p.primaryLanguage ? String(p.primaryLanguage) : null,
+          secondaryLanguages: Array.isArray(p.secondaryLanguages)
+            ? p.secondaryLanguages.map((s: any) => String(s)).filter(Boolean)
+            : [],
+        });
+      }
+    }
+  } catch {
+    // Non-fatal: jangan gagalkan Detail Akun jika ProfileSettings gagal
+  }
+  return langMap;
+}
+
+/**
+ * Ubah bahasa tampilan & bahasa audio/subtitle profil lewat GraphQL LanguageSettingsTemplateSaveLanguages
+ * (sesuai flow HAR ganti bahasa profil.har — 1 request tanpa MFA/OTP).
+ */
+export async function updateNetflixProfileLanguageHttp(
+  cookieHeader: string,
+  options: {
+    profileGuid: string;
+    primaryLanguage: string;
+    secondaryLanguages?: string[];
+  },
+): Promise<{ ok: boolean; rateLimited?: boolean; expired?: boolean; error?: string }> {
+  const profileGuid = String(options.profileGuid || '').trim();
+  const primaryLanguage = String(options.primaryLanguage || '').trim();
+  const secondaryLanguages = Array.from(
+    new Set(
+      (Array.isArray(options.secondaryLanguages) ? options.secondaryLanguages : [])
+        .map((s) => String(s || '').trim())
+        .filter(Boolean),
+    ),
+  );
+
+  if (!profileGuid || !primaryLanguage) {
+    return { ok: false, error: 'profileGuid dan primaryLanguage wajib diisi.' };
+  }
+
+  const referer = `https://www.netflix.com/settings/language/${encodeURIComponent(profileGuid)}`;
+  const body = {
+    operationName: 'LanguageSettingsTemplateSaveLanguages',
+    variables: {
+      primaryLanguage,
+      profileGuid,
+      secondaryLanguages,
+    },
+    extensions: {
+      persistedQuery: {
+        id: SAVE_PROFILE_LANGUAGE_PQ_ID,
+        version: 102,
+      },
+    },
+  };
+
+  const response = await fetch('https://www.netflix.com/graphql', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: '*/*',
+      'User-Agent': DEFAULT_UA,
+      Origin: 'https://www.netflix.com',
+      Referer: referer,
+      'x-netflix.context.app-version': APP_VERSION,
+      'x-netflix.context.hawkins-version': HAWKINS_VERSION,
+      'x-netflix.context.locales': 'id-id',
+      'x-netflix.context.operation-name': 'LanguageSettingsTemplateSaveLanguages',
+      'x-netflix.context.ui-flavor': 'akira',
+      'x-netflix.request.attempt': '1',
+      'x-netflix.request.client.context': '{"appstate":"foreground"}',
+      'x-netflix.request.id': crypto.randomUUID().replace(/-/g, ''),
+      'x-netflix.request.originating.url': referer,
+      'x-netflix.request.toplevel.uuid': crypto.randomUUID(),
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (response.status === 429 || response.status === 403) {
+    return { ok: false, rateLimited: true, error: 'Rate limited by Netflix (403/429).' };
+  }
+  if (response.status === 401) {
+    return { ok: false, expired: true, error: 'Unauthorized (cookie kedaluwarsa).' };
+  }
+
+  const text = await response.text();
+  if (!response.ok) {
+    return { ok: false, error: `HTTP ${response.status}` };
+  }
+
+  try {
+    const json = JSON.parse(text);
+    if (Array.isArray(json?.errors) && json.errors.length > 0) {
+      const msg = String(json.errors[0]?.message || 'GraphQL error');
+      if (/unauth|not logged|login|session/i.test(msg)) {
+        return { ok: false, expired: true, error: msg };
+      }
+      return { ok: false, error: msg };
+    }
+
+    const editRes = json?.data?.editProfile;
+    if (!editRes) {
+      return { ok: false, error: 'Respon editProfile dari Netflix tidak ditemukan.' };
+    }
+    if (editRes.errors) {
+      const errMsg = Array.isArray(editRes.errors)
+        ? editRes.errors.map((e: any) => e?.message || JSON.stringify(e)).join(', ')
+        : String(editRes.errors?.message || JSON.stringify(editRes.errors));
+      return { ok: false, error: errMsg || 'Netflix menolak perubahan bahasa profil.' };
+    }
+    if (editRes.__typename && editRes.__typename !== 'EditProfileResult') {
+      return { ok: false, error: `Status simpan bahasa tidak terduga (${editRes.__typename}).` };
+    }
+
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Invalid JSON response from Netflix' };
+  }
 }
 
 /**
