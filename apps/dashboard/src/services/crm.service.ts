@@ -4,6 +4,7 @@ export type CrmLoyaltyTier = 'ONE_TIME' | 'REPEAT' | 'LOYAL' | 'VIP'
 export type CrmLifecycleStatus = 'ACTIVE' | 'WARM' | 'DORMANT' | 'LOST'
 export type CrmChannelProfile = 'shopee_only' | 'landing_only' | 'migrated' | 'manual_only'
 export type CrmPlaybookType =
+  | 'expiring_soon'
   | 'shopee_to_landing'
   | 'winback_loyal'
   | 'vip_churn_alert'
@@ -56,6 +57,11 @@ export interface CrmCustomer {
   do_not_contact_reason?: string | null
   tags: string[]
   notes?: string | null
+  next_expiring_user_id?: string | null
+  next_expiring_at?: string | null
+  next_expiring_product?: string | null
+  next_expiring_variant?: string | null
+  next_expiring_followup_sent_at?: string | null
 }
 
 export interface CrmOverviewResponse {
@@ -69,6 +75,7 @@ export interface CrmOverviewResponse {
     pending_checkout_count: number
     shopee_only_count: number
     winback_loyal_count: number
+    expiring_soon_count: number
     opted_out_count: number
     total_customer_ltv: number
     total_all_time_crm_rev: number
@@ -101,6 +108,10 @@ export interface CrmOverviewResponse {
     id: string
     name: string
     slug: string
+    variants?: Array<{
+      id: string
+      name: string
+    }>
   }>
 }
 
@@ -155,6 +166,7 @@ export interface CrmCustomerDetailResponse {
 
 export interface CrmQueueItem {
   customer_id: string
+  account_user_id?: string | null
   wa_e164: string
   display_name: string
   email: string | null
@@ -174,6 +186,12 @@ export interface CrmQueueItem {
   last_variant_name: string | null
   last_contacted_at: string | null
   total_touchpoints: number
+  sub_product_name?: string | null
+  sub_variant_name?: string | null
+  sub_account_email?: string | null
+  sub_profile_name?: string | null
+  sub_expired_at?: string | null
+  sub_followup_sent_at?: string | null
   suggested_message: string
   wa_url: string
 }
@@ -245,7 +263,9 @@ export function CrmServiceGenerator(
         lifecycle_status?: string
         channel_profile?: string
         product_slug?: string
+        product_variant_id?: string
         exclude_product_slug?: string
+        expiring_days?: string
         is_vip_churn_risk?: string
         has_pending_checkout?: string
         do_not_contact?: string
@@ -316,8 +336,11 @@ export function CrmServiceGenerator(
       params: {
         campaign_id?: string
         product_slug?: string
+        product_variant_id?: string
         exclude_product_slug?: string
         exclude_contacted_days?: number
+        within_hours?: number
+        include_expired_hours?: number
         page?: number
         limit?: number
       },
@@ -344,6 +367,7 @@ export function CrmServiceGenerator(
       customer_id?: string
       wa_e164?: string
       campaign_id?: string
+      account_user_id?: string
       goal?: string
       actor?: string
       channel?: string

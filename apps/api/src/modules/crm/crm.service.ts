@@ -29,6 +29,7 @@ import {
 } from './dto/crm.dto';
 
 export type CrmPlaybookType =
+  | 'expiring_soon'
   | 'shopee_to_landing'
   | 'winback_loyal'
   | 'vip_churn_alert'
@@ -40,6 +41,11 @@ const PLAYBOOK_DEFAULTS: Record<
   CrmPlaybookType,
   { goal: string; template: string }
 > = {
+  expiring_soon: {
+    goal: 'renewal',
+    template:
+      'Halo Kak $$nama 😊\n\nLangganan *$$produk* Kakak akan berakhir pada *$$expired_at* ($$sisa_hari). Biar nggak terputus aksesnya, yuk perpanjang sekarang sebelum masa aktif habis!$$promoLine\n\nBalas chat ini ya Kak kalau mau dibantu proses perpanjangannya 🙏',
+  },
   shopee_to_landing: {
     goal: 'shopee_to_landing',
     template:
@@ -102,13 +108,44 @@ export class CrmService {
     options?: {
       promoCode?: string | null;
       offerProductName?: string | null;
+      productNameOverride?: string | null;
+      expiredAt?: Date | string | null;
     },
   ): string {
     const nama = customer.display_name && customer.display_name !== '-' ? customer.display_name : 'Kak';
-    const produk = customer.last_product_name || 'Akun Premium';
+    const produk = options?.productNameOverride || customer.last_product_name || 'Akun Premium';
     const promo = options?.promoCode || '';
     const promoLine = promo ? `\nPakai kode promo khusus: *${promo}*` : '';
     const offerProduct = options?.offerProductName || 'Canva / CapCut / Streaming Lainnya';
+
+    let expiredAtStr = '-';
+    let sisaHariStr = 'segera berakhir';
+    if (options?.expiredAt) {
+      const expDate = new Date(options.expiredAt);
+      if (!Number.isNaN(expDate.getTime())) {
+        expiredAtStr = expDate.toLocaleString('id-ID', {
+          timeZone: 'Asia/Jakarta',
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        }) + ' WIB';
+        const hoursLeft = (expDate.getTime() - Date.now()) / (1000 * 60 * 60);
+        if (hoursLeft < 0) {
+          const absHours = Math.abs(Math.round(hoursLeft));
+          sisaHariStr = absHours < 24
+            ? `sudah berakhir ${Math.max(1, absHours)} jam lalu`
+            : `sudah berakhir ${Math.max(1, Math.round(absHours / 24))} hari lalu`;
+        }
+        else if (hoursLeft <= 24) {
+          sisaHariStr = `kurang dari ${Math.max(1, Math.ceil(hoursLeft))} jam lagi`;
+        }
+        else {
+          sisaHariStr = `${Math.ceil(hoursLeft / 24)} hari lagi`;
+        }
+      }
+    }
 
     return template
       .replace(/\$\$nama/g, nama)
@@ -118,8 +155,37 @@ export class CrmService {
       .replace(/\$\$promoLine/g, promoLine)
       .replace(/\$\$promo/g, promo || '-')
       .replace(/\$\$offer_product/g, offerProduct)
+      .replace(/\$\$expired_at/g, expiredAtStr)
+      .replace(/\$\$sisa_hari/g, sisaHariStr)
       .replace(/\$\$link/g, '')
       .trim();
+  }
+
+  private buildNormWaSql(rawExpr: string): string {
+    return `CASE
+      WHEN REGEXP_REPLACE(${rawExpr}, '[^0-9]', '', 'g') LIKE '0%'
+        THEN '62' || SUBSTRING(REGEXP_REPLACE(${rawExpr}, '[^0-9]', '', 'g') FROM 2)
+      WHEN REGEXP_REPLACE(${rawExpr}, '[^0-9]', '', 'g') LIKE '8%'
+        THEN '62' || REGEXP_REPLACE(${rawExpr}, '[^0-9]', '', 'g')
+      ELSE REGEXP_REPLACE(${rawExpr}, '[^0-9]', '', 'g')
+    END`;
+  }
+
+  private expandWaVariants(waE164: string): string[] {
+    return Array.from(
+      new Set([
+        waE164,
+        waE164.startsWith('62') ? `0${waE164.slice(2)}` : waE164,
+        waE164.startsWith('62') ? waE164.slice(2) : waE164,
+      ]),
+    );
+  }
+
+  private normalizeWaDigits(rawDigits: string): string {
+    const digits = rawDigits.replace(/\D/g, '');
+    if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+    if (digits.startsWith('8')) return `62${digits}`;
+    return digits;
   }
 
   /**
@@ -132,7 +198,7 @@ export class CrmService {
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
 
-      const [summaryRows, matrixRows, channelRows, roiRows, productRows] = await Promise.all([
+      const [summaryRows, matrixRows, channelRows, roiRows, productRows, variantRows, expiringRows] = await Promise.all([
         this.postgresProvider.rawQuery(
           `
             SELECT
@@ -206,6 +272,46 @@ export class CrmService {
           `,
           { type: QueryTypes.SELECT, transaction: tx },
         ) as unknown as Promise<any[]>,
+
+        this.postgresProvider.rawQuery(
+          `
+            SELECT id, product_id, name
+            FROM product_variant
+            ORDER BY sort_order ASC, duration ASC, name ASC
+          `,
+          { type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+
+        this.postgresProvider.rawQuery(
+          `
+            SELECT COUNT(DISTINCT au.id)::integer AS expiring_soon_count
+            FROM account_user au
+            LEFT JOIN LATERAL (
+              SELECT ti.id, ti.transaction_id
+              FROM transaction_item ti
+              WHERE ti.account_user_id = au.id
+              ORDER BY ti.id DESC
+              LIMIT 1
+            ) ti ON TRUE
+            LEFT JOIN transaction t ON t.id = ti.transaction_id
+            LEFT JOIN LATERAL (
+              SELECT v.buyer_whatsapp
+              FROM voucher v
+              WHERE v.transaction_item_id = ti.id
+              ORDER BY v.created_at DESC
+              LIMIT 1
+            ) v ON TRUE
+            JOIN customer c
+              ON c.wa_e164 = ${this.buildNormWaSql("COALESCE(NULLIF(TRIM(v.buyer_whatsapp), ''), NULLIF(TRIM(t.buyer_whatsapp), ''), '')")}
+             AND c.do_not_contact = FALSE
+            WHERE LOWER(au.status) = 'active'
+              AND au.expired_at IS NOT NULL
+              AND au.expired_at >= NOW()
+              AND au.expired_at <= NOW() + INTERVAL '3 days'
+              AND (au.followup_sent_at IS NULL OR au.followup_sent_at < NOW() - INTERVAL '7 days')
+          `,
+          { type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
       ]);
 
       await tx.commit();
@@ -215,9 +321,18 @@ export class CrmService {
       const sent30 = Number(roi.sent_30d || 0);
       const conv30 = Number(roi.converted_30d || 0);
 
+      const variantsByProduct = new Map<string, Array<{ id: string; name: string }>>();
+      for (const v of variantRows || []) {
+        const pid = String(v.product_id);
+        const list = variantsByProduct.get(pid) || [];
+        list.push({ id: String(v.id), name: v.name });
+        variantsByProduct.set(pid, list);
+      }
+
       return {
         summary: {
           ...summary,
+          expiring_soon_count: Number(expiringRows?.[0]?.expiring_soon_count || 0),
           total_customer_ltv: Number(summary.total_customer_ltv || 0),
           total_all_time_crm_rev: Number(summary.total_all_time_crm_rev || 0),
         },
@@ -244,6 +359,7 @@ export class CrmService {
           id: String(p.id),
           name: p.name,
           slug: p.slug,
+          variants: variantsByProduct.get(String(p.id)) || [],
         })),
       };
     }
@@ -363,6 +479,70 @@ export class CrmService {
       replacements.tagJson = JSON.stringify([query.tag.trim()]);
     }
 
+    const expiringMode = query.expiring_days?.trim();
+    const rawVariantId = query.product_variant_id?.trim();
+    const validVariantId = rawVariantId && rawVariantId !== 'ALL' && /^\d+$/.test(rawVariantId)
+      ? rawVariantId
+      : null;
+
+    if ((expiringMode && expiringMode !== 'ALL') || validVariantId) {
+      const productSubClause = query.product_slug?.trim()
+        ? `AND (LOWER(COALESCE(p.slug, '')) = LOWER(:productSlug) OR LOWER(COALESCE(p.name, '')) ILIKE :productNameLike)`
+        : '';
+      const variantSubClause = validVariantId
+        ? `AND pv.id = :dirVariantId`
+        : '';
+      if (validVariantId) {
+        replacements.dirVariantId = validVariantId;
+      }
+
+      let expiryRangeClause = '';
+      if (!expiringMode || expiringMode === 'ALL' || expiringMode === 'active') {
+        expiryRangeClause = '';
+      }
+      else if (expiringMode === 'expired_3d') {
+        expiryRangeClause = `AND au.expired_at IS NOT NULL AND au.expired_at >= NOW() - INTERVAL '3 days' AND au.expired_at < NOW()`;
+      }
+      else {
+        const daysNum = Number(expiringMode);
+        if (Number.isFinite(daysNum) && daysNum > 0) {
+          replacements.expiringDays = Math.min(Math.floor(daysNum), 90);
+          expiryRangeClause = `AND au.expired_at IS NOT NULL AND au.expired_at >= NOW() AND au.expired_at <= NOW() + (:expiringDays * INTERVAL '1 day')`;
+        }
+      }
+
+      if (!expiringMode || expiringMode === 'ALL' || expiringMode === 'active' || expiryRangeClause) {
+        const waExpr = `COALESCE(NULLIF(TRIM(v.buyer_whatsapp), ''), NULLIF(TRIM(t.buyer_whatsapp), ''), '')`;
+        clauses.push(`c.wa_e164 IN (
+          SELECT ${this.buildNormWaSql(waExpr)}
+          FROM account_user au
+          JOIN account a ON a.id = au.account_id
+          JOIN product_variant pv ON pv.id = a.product_variant_id
+          JOIN product p ON p.id = pv.product_id
+          LEFT JOIN LATERAL (
+            SELECT ti.id, ti.transaction_id
+            FROM transaction_item ti
+            WHERE ti.account_user_id = au.id
+            ORDER BY ti.id DESC
+            LIMIT 1
+          ) ti ON TRUE
+          LEFT JOIN transaction t ON t.id = ti.transaction_id
+          LEFT JOIN LATERAL (
+            SELECT v.buyer_whatsapp
+            FROM voucher v
+            WHERE v.transaction_item_id = ti.id
+            ORDER BY v.created_at DESC
+            LIMIT 1
+          ) v ON TRUE
+          WHERE LOWER(au.status) = 'active'
+            ${expiryRangeClause}
+            ${productSubClause}
+            ${variantSubClause}
+            AND LENGTH(REGEXP_REPLACE(${waExpr}, '[^0-9]', '', 'g')) >= 8
+        )`);
+      }
+    }
+
     return {
       whereSql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '',
       replacements,
@@ -422,6 +602,74 @@ export class CrmService {
         { replacements, type: QueryTypes.SELECT, transaction: tx },
       )) as unknown as any[];
 
+      const activeSubByWa = new Map<string, any>();
+      if (rows.length > 0) {
+        const pageWaVariants = Array.from(
+          new Set(rows.flatMap(r => this.expandWaVariants(String(r.wa_e164)))),
+        );
+        const productFilterSql = query.product_slug?.trim()
+          ? `AND (LOWER(COALESCE(p.slug, '')) = LOWER(:subProdSlug) OR LOWER(COALESCE(p.name, '')) ILIKE :subProdLike)`
+          : '';
+        const subVariantId = query.product_variant_id?.trim() && query.product_variant_id.trim() !== 'ALL' && /^\d+$/.test(query.product_variant_id.trim())
+          ? query.product_variant_id.trim()
+          : null;
+        const variantFilterSql = subVariantId ? `AND pv.id = :subVariantId` : '';
+        const subRows = (await this.postgresProvider.rawQuery(
+          `
+            SELECT
+              au.id AS user_id,
+              au.expired_at,
+              au.followup_sent_at,
+              p.name AS product_name,
+              pv.name AS variant_name,
+              COALESCE(NULLIF(TRIM(v.buyer_whatsapp), ''), NULLIF(TRIM(t.buyer_whatsapp), '')) AS buyer_whatsapp
+            FROM transaction_item ti
+            JOIN account_user au ON au.id = ti.account_user_id
+            JOIN account a ON a.id = au.account_id
+            JOIN product_variant pv ON pv.id = a.product_variant_id
+            JOIN product p ON p.id = pv.product_id
+            LEFT JOIN transaction t ON t.id = ti.transaction_id
+            LEFT JOIN LATERAL (
+              SELECT v.buyer_whatsapp
+              FROM voucher v
+              WHERE v.transaction_item_id = ti.id
+              ORDER BY v.created_at DESC
+              LIMIT 1
+            ) v ON TRUE
+            WHERE LOWER(au.status) = 'active'
+              ${productFilterSql}
+              ${variantFilterSql}
+              AND (
+                (t.buyer_whatsapp IS NOT NULL AND REGEXP_REPLACE(t.buyer_whatsapp, '[^0-9]', '', 'g') IN (:pageWaVariants))
+                OR
+                (v.buyer_whatsapp IS NOT NULL AND REGEXP_REPLACE(v.buyer_whatsapp, '[^0-9]', '', 'g') IN (:pageWaVariants))
+              )
+            ORDER BY au.expired_at ASC NULLS LAST
+          `,
+          {
+            replacements: {
+              pageWaVariants,
+              ...(query.product_slug?.trim()
+                ? {
+                    subProdSlug: query.product_slug.trim(),
+                    subProdLike: `%${query.product_slug.trim()}%`,
+                  }
+                : {}),
+              ...(subVariantId ? { subVariantId } : {}),
+            },
+            type: QueryTypes.SELECT,
+            transaction: tx,
+          },
+        )) as unknown as any[];
+
+        for (const sr of subRows) {
+          if (!sr.buyer_whatsapp) continue;
+          const norm = this.normalizeWaDigits(String(sr.buyer_whatsapp));
+          if (!norm || activeSubByWa.has(norm)) continue;
+          activeSubByWa.set(norm, sr);
+        }
+      }
+
       await tx.commit();
 
       return {
@@ -431,14 +679,22 @@ export class CrmService {
           total,
           total_pages: Math.ceil(total / limit),
         },
-        items: rows.map(r => ({
-          ...r,
-          id: String(r.id),
-          total_spent: Number(r.total_spent || 0),
-          total_converted_rev: Number(r.total_converted_rev || 0),
-          avg_repeat_days: r.avg_repeat_days !== null && r.avg_repeat_days !== undefined ? Number(r.avg_repeat_days) : null,
-          days_since_last_order: r.days_since_last_order !== null ? Number(r.days_since_last_order) : null,
-        })),
+        items: rows.map((r) => {
+          const nextSub = activeSubByWa.get(String(r.wa_e164));
+          return {
+            ...r,
+            id: String(r.id),
+            total_spent: Number(r.total_spent || 0),
+            total_converted_rev: Number(r.total_converted_rev || 0),
+            avg_repeat_days: r.avg_repeat_days !== null && r.avg_repeat_days !== undefined ? Number(r.avg_repeat_days) : null,
+            days_since_last_order: r.days_since_last_order !== null ? Number(r.days_since_last_order) : null,
+            next_expiring_user_id: nextSub ? String(nextSub.user_id) : null,
+            next_expiring_at: nextSub?.expired_at || null,
+            next_expiring_product: nextSub?.product_name || null,
+            next_expiring_variant: nextSub?.variant_name || null,
+            next_expiring_followup_sent_at: nextSub?.followup_sent_at || null,
+          };
+        }),
       };
     }
     catch (error) {
@@ -783,6 +1039,7 @@ export class CrmService {
     await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
 
     const validPlaybooks: CrmPlaybookType[] = [
+      'expiring_soon',
       'shopee_to_landing',
       'winback_loyal',
       'vip_churn_alert',
@@ -824,8 +1081,198 @@ export class CrmService {
         }
       }
 
-      const clauses: string[] = [`c.do_not_contact = FALSE`];
       const replacements: Record<string, any> = { limit, offset };
+
+      if (pb === 'expiring_soon') {
+        const withinRaw = Number(query.within_hours ?? 72);
+        const withinHours = Number.isFinite(withinRaw)
+          ? Math.min(Math.max(Math.floor(withinRaw), 0), 720)
+          : 72;
+        const inclExpiredRaw = Number(query.include_expired_hours ?? 0);
+        const includeExpiredHours = Number.isFinite(inclExpiredRaw)
+          ? Math.min(Math.max(Math.floor(inclExpiredRaw), 0), 168)
+          : 0;
+
+        let expiryWindowClause = '';
+        if (withinHours === 0 && includeExpiredHours > 0) {
+          expiryWindowClause = `AND au.expired_at >= NOW() - (:includeExpiredHours * INTERVAL '1 hour') AND au.expired_at < NOW()`;
+          replacements.includeExpiredHours = includeExpiredHours;
+        }
+        else {
+          const effWithin = withinHours > 0 ? withinHours : 72;
+          expiryWindowClause = `AND au.expired_at >= NOW() - (:includeExpiredHours * INTERVAL '1 hour') AND au.expired_at <= NOW() + (:withinHours * INTERVAL '1 hour')`;
+          replacements.withinHours = effWithin;
+          replacements.includeExpiredHours = includeExpiredHours;
+        }
+
+        const followupCooldownClause = excludeDays > 0
+          ? `AND (au.followup_sent_at IS NULL OR au.followup_sent_at < NOW() - (:excludeDays * INTERVAL '1 day'))`
+          : '';
+        if (excludeDays > 0) {
+          replacements.excludeDays = excludeDays;
+        }
+
+        let productClause = '';
+        if (query.product_slug?.trim() && query.product_slug.trim().toUpperCase() !== 'ALL') {
+          const slug = query.product_slug.trim();
+          productClause = `AND (LOWER(COALESCE(p.slug, '')) = LOWER(:expProdSlug) OR LOWER(COALESCE(p.name, '')) ILIKE :expProdLike)`;
+          replacements.expProdSlug = slug;
+          replacements.expProdLike = `%${slug}%`;
+        }
+
+        const rawExpVariantId = query.product_variant_id?.trim();
+        let variantClause = '';
+        if (rawExpVariantId && rawExpVariantId.toUpperCase() !== 'ALL' && /^\d+$/.test(rawExpVariantId)) {
+          variantClause = `AND pv.id = :expVariantId`;
+          replacements.expVariantId = rawExpVariantId;
+        }
+
+        const waExpr = `COALESCE(NULLIF(TRIM(v.buyer_whatsapp), ''), NULLIF(TRIM(t.buyer_whatsapp), ''), '')`;
+        const expiringCte = `
+          WITH expiring_subs AS (
+            SELECT
+              au.id AS account_user_id,
+              au.expired_at AS sub_expired_at,
+              au.followup_sent_at AS sub_followup_sent_at,
+              au.followup_count AS sub_followup_count,
+              e.email AS sub_account_email,
+              ap.name AS sub_profile_name,
+              p.name AS sub_product_name,
+              pv.name AS sub_variant_name,
+              ${this.buildNormWaSql(waExpr)} AS norm_wa
+            FROM account_user au
+            JOIN account a ON a.id = au.account_id
+            LEFT JOIN email e ON e.id = a.email_id
+            LEFT JOIN account_profile ap ON ap.id = au.account_profile_id
+            JOIN product_variant pv ON pv.id = a.product_variant_id
+            JOIN product p ON p.id = pv.product_id
+            LEFT JOIN LATERAL (
+              SELECT ti.id, ti.transaction_id
+              FROM transaction_item ti
+              WHERE ti.account_user_id = au.id
+              ORDER BY ti.id DESC
+              LIMIT 1
+            ) ti ON TRUE
+            LEFT JOIN transaction t ON t.id = ti.transaction_id
+            LEFT JOIN LATERAL (
+              SELECT v.buyer_whatsapp
+              FROM voucher v
+              WHERE v.transaction_item_id = ti.id
+              ORDER BY v.created_at DESC
+              LIMIT 1
+            ) v ON TRUE
+            WHERE LOWER(au.status) = 'active'
+              AND au.expired_at IS NOT NULL
+              ${expiryWindowClause}
+              ${followupCooldownClause}
+              ${productClause}
+              ${variantClause}
+              AND LENGTH(REGEXP_REPLACE(${waExpr}, '[^0-9]', '', 'g')) >= 8
+          )
+        `;
+
+        const countRows = (await this.postgresProvider.rawQuery(
+          `
+            ${expiringCte}
+            SELECT COUNT(*)::integer AS total
+            FROM expiring_subs es
+            JOIN customer c ON c.wa_e164 = es.norm_wa
+            WHERE c.do_not_contact = FALSE
+          `,
+          { replacements, type: QueryTypes.SELECT, transaction: tx },
+        )) as unknown as Array<{ total: number }>;
+
+        const total = Number(countRows?.[0]?.total || 0);
+
+        const rows = (await this.postgresProvider.rawQuery(
+          `
+            ${expiringCte}
+            SELECT
+              c.*,
+              ROUND(EXTRACT(EPOCH FROM (NOW() - c.last_order_at)) / 86400.0, 1) AS days_since_last_order,
+              es.account_user_id,
+              es.sub_expired_at,
+              es.sub_followup_sent_at,
+              es.sub_followup_count,
+              es.sub_account_email,
+              es.sub_profile_name,
+              es.sub_product_name,
+              es.sub_variant_name
+            FROM expiring_subs es
+            JOIN customer c ON c.wa_e164 = es.norm_wa
+            WHERE c.do_not_contact = FALSE
+            ORDER BY es.sub_expired_at ASC, c.total_spent DESC
+            LIMIT :limit OFFSET :offset
+          `,
+          { replacements, type: QueryTypes.SELECT, transaction: tx },
+        )) as unknown as any[];
+
+        await tx.commit();
+
+        const def = PLAYBOOK_DEFAULTS.expiring_soon;
+        const templateToUse = campaign?.message_template || def.template;
+
+        return {
+          playbook: pb,
+          goal: campaign?.goal || def.goal,
+          campaign: campaign
+            ? {
+                id: String(campaign.id),
+                name: campaign.name,
+                promo_code: promoCodeStr,
+              }
+            : null,
+          pagination: {
+            page,
+            limit,
+            total,
+            total_pages: Math.ceil(total / limit),
+          },
+          items: rows.map((row) => {
+            const subLabel = row.sub_product_name
+              ? `${row.sub_product_name}${row.sub_variant_name ? ` ${row.sub_variant_name}` : ''}`
+              : null;
+            const suggestedMessage = this.renderTemplate(templateToUse, row, {
+              promoCode: promoCodeStr,
+              productNameOverride: subLabel,
+              expiredAt: row.sub_expired_at,
+            });
+            return {
+              customer_id: String(row.id),
+              account_user_id: String(row.account_user_id),
+              wa_e164: row.wa_e164,
+              display_name: row.display_name,
+              email: row.email,
+              shopee_usernames: row.shopee_usernames || [],
+              loyalty_tier: row.loyalty_tier,
+              lifecycle_status: row.lifecycle_status,
+              channel_profile: row.channel_profile,
+              total_orders: Number(row.total_orders || 0),
+              total_spent: Number(row.total_spent || 0),
+              avg_repeat_days: row.avg_repeat_days !== null && row.avg_repeat_days !== undefined ? Number(row.avg_repeat_days) : null,
+              days_since_last_order: row.days_since_last_order !== null ? Number(row.days_since_last_order) : null,
+              is_vip_churn_risk: Boolean(row.is_vip_churn_risk),
+              has_pending_checkout: Boolean(row.has_pending_checkout),
+              last_order_at: row.last_order_at,
+              last_pending_at: row.last_pending_at,
+              last_product_name: row.last_product_name,
+              last_variant_name: row.last_variant_name,
+              last_contacted_at: row.last_contacted_at,
+              total_touchpoints: Number(row.total_touchpoints || 0),
+              sub_product_name: row.sub_product_name || null,
+              sub_variant_name: row.sub_variant_name || null,
+              sub_account_email: row.sub_account_email || null,
+              sub_profile_name: row.sub_profile_name || null,
+              sub_expired_at: row.sub_expired_at || null,
+              sub_followup_sent_at: row.sub_followup_sent_at || null,
+              suggested_message: suggestedMessage,
+              wa_url: `https://wa.me/${row.wa_e164}?text=${encodeURIComponent(suggestedMessage)}`,
+            };
+          }),
+        };
+      }
+
+      const clauses: string[] = [`c.do_not_contact = FALSE`];
 
       if (excludeDays > 0) {
         clauses.push(
@@ -1101,6 +1548,27 @@ export class CrmService {
           `,
           {
             replacements: { campaignId: campaign.id },
+            type: QueryTypes.UPDATE,
+            transaction: tx,
+          },
+        );
+      }
+
+      if (dto.account_user_id && status === 'SENT') {
+        await this.postgresProvider.rawQuery(
+          `
+            UPDATE account_user
+            SET
+              followup_sent_at = NOW(),
+              followup_count = COALESCE(followup_count, 0) + 1,
+              followup_channel = :channel
+            WHERE id = :accountUserId
+          `,
+          {
+            replacements: {
+              accountUserId: dto.account_user_id,
+              channel,
+            },
             type: QueryTypes.UPDATE,
             transaction: tx,
           },

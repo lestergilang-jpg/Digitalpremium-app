@@ -4,7 +4,9 @@ export interface CrmCustomerListQuery {
   lifecycle_status?: string;
   channel_profile?: string;
   product_slug?: string;
+  product_variant_id?: string;
   exclude_product_slug?: string;
+  expiring_days?: string;
   is_vip_churn_risk?: boolean | string;
   has_pending_checkout?: boolean | string;
   do_not_contact?: boolean | string;
@@ -28,8 +30,11 @@ export interface UpdateCrmCustomerDto {
 export interface CrmQueueQuery {
   campaign_id?: string;
   product_slug?: string;
+  product_variant_id?: string;
   exclude_product_slug?: string;
   exclude_contacted_days?: number | string;
+  within_hours?: number | string;
+  include_expired_hours?: number | string;
   page?: number | string;
   limit?: number | string;
 }

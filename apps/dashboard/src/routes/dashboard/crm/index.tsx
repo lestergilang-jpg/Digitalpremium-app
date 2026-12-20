@@ -9,6 +9,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import {
   AlertTriangle,
   BarChart3,
+  Clock,
   Crown,
   Download,
   ExternalLink,
@@ -86,6 +87,11 @@ const PLAYBOOK_META: Array<{
   description: string
 }> = [
   {
+    id: 'expiring_soon',
+    label: 'Langganan Mau Habis (Expiry)',
+    description: 'Pelanggan dengan langganan aktif yang akan berakhir dalam waktu dekat (filter per produk seperti Netflix).',
+  },
+  {
     id: 'vip_churn_alert',
     label: 'VIP Churn Alert',
     description: 'Pelanggan VIP/Loyal yang mulai melewati ritme order normalnya.',
@@ -129,6 +135,36 @@ function formatDateShort(date?: string | null): string {
   })
 }
 
+function getExpiryPresetRange(preset: string): { withinHours: number; includeExpiredHours: number } {
+  if (preset === '24h') return { withinHours: 24, includeExpiredHours: 0 }
+  if (preset === '7d') return { withinHours: 168, includeExpiredHours: 0 }
+  if (preset === 'due_3d') return { withinHours: 72, includeExpiredHours: 72 }
+  if (preset === 'expired_3d') return { withinHours: 0, includeExpiredHours: 72 }
+  return { withinHours: 72, includeExpiredHours: 0 }
+}
+
+function formatExpiryBadge(date?: string | null): { text: string; className: string } | null {
+  if (!date) return null
+  const exp = new Date(date)
+  if (Number.isNaN(exp.getTime())) return null
+  const hoursLeft = (exp.getTime() - Date.now()) / (1000 * 60 * 60)
+  if (hoursLeft < 0) {
+    const absHours = Math.abs(Math.round(hoursLeft))
+    const label = absHours < 24 ? `Lewat ${Math.max(1, absHours)} jam` : `Lewat ${Math.max(1, Math.round(absHours / 24))} hari`
+    return { text: label, className: 'text-red-400 border-red-500/40 bg-red-500/10' }
+  }
+  if (hoursLeft <= 24) {
+    return {
+      text: `${Math.max(1, Math.ceil(hoursLeft))} jam lagi`,
+      className: 'text-amber-400 border-amber-500/40 bg-amber-500/10',
+    }
+  }
+  return {
+    text: `${Math.ceil(hoursLeft / 24)} hari lagi`,
+    className: 'text-sky-400 border-sky-500/40 bg-sky-500/10',
+  }
+}
+
 function CrmDashboardPage() {
   const auth = useAuth()
   const queryClient = useQueryClient()
@@ -146,10 +182,13 @@ function CrmDashboardPage() {
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null)
 
   // Queue state
-  const [selectedPlaybook, setSelectedPlaybook] = useState<CrmPlaybookType>('vip_churn_alert')
+  const [selectedPlaybook, setSelectedPlaybook] = useState<CrmPlaybookType>('expiring_soon')
   const [queueCampaignId, setQueueCampaignId] = useState<string>('none')
   const [queueOwnedSlug, setQueueOwnedSlug] = useState<string>('netflix')
   const [queueOfferSlug, setQueueOfferSlug] = useState<string>('capcut')
+  const [queueExpiringProduct, setQueueExpiringProduct] = useState<string>('ALL')
+  const [queueExpiringVariant, setQueueExpiringVariant] = useState<string>('ALL')
+  const [queueExpiryPreset, setQueueExpiryPreset] = useState<string>('3d')
   const [queueExcludeDays, setQueueExcludeDays] = useState<number>(7)
   const [queuePage, setQueuePage] = useState<number>(1)
 
@@ -160,6 +199,8 @@ function CrmDashboardPage() {
   const [dirLifecycle, setDirLifecycle] = useState<string>('ALL')
   const [dirChannel, setDirChannel] = useState<string>('ALL')
   const [dirProductSlug, setDirProductSlug] = useState<string>('ALL')
+  const [dirVariantId, setDirVariantId] = useState<string>('ALL')
+  const [dirExpiringDays, setDirExpiringDays] = useState<string>('ALL')
   const [dirSortBy, setDirSortBy] = useState<string>('total_spent')
   const [dirPage, setDirPage] = useState<number>(1)
 
@@ -205,6 +246,14 @@ function CrmDashboardPage() {
     enabled: canView,
   })
 
+  const expiryRange = getExpiryPresetRange(queueExpiryPreset)
+  const selectedQueueProductVariants = overview?.products?.find(
+    p => (p.slug || p.name) === queueExpiringProduct,
+  )?.variants || []
+  const selectedDirProductVariants = overview?.products?.find(
+    p => (p.slug || p.name) === dirProductSlug,
+  )?.variants || []
+
   const {
     data: queueData,
     isLoading: isLoadingQueue,
@@ -215,6 +264,9 @@ function CrmDashboardPage() {
       queueCampaignId,
       queueOwnedSlug,
       queueOfferSlug,
+      queueExpiringProduct,
+      queueExpiringVariant,
+      queueExpiryPreset,
       queueExcludeDays,
       queuePage,
     ],
@@ -223,8 +275,19 @@ function CrmDashboardPage() {
         selectedPlaybook,
         {
           campaign_id: queueCampaignId !== 'none' ? queueCampaignId : undefined,
-          product_slug: selectedPlaybook === 'cross_sell' ? queueOwnedSlug : undefined,
+          product_slug:
+            selectedPlaybook === 'cross_sell'
+              ? queueOwnedSlug
+              : selectedPlaybook === 'expiring_soon' && queueExpiringProduct !== 'ALL'
+                ? queueExpiringProduct
+                : undefined,
+          product_variant_id:
+            selectedPlaybook === 'expiring_soon' && queueExpiringProduct !== 'ALL' && queueExpiringVariant !== 'ALL'
+              ? queueExpiringVariant
+              : undefined,
           exclude_product_slug: selectedPlaybook === 'cross_sell' ? queueOfferSlug : undefined,
+          within_hours: selectedPlaybook === 'expiring_soon' ? expiryRange.withinHours : undefined,
+          include_expired_hours: selectedPlaybook === 'expiring_soon' ? expiryRange.includeExpiredHours : undefined,
           exclude_contacted_days: queueExcludeDays,
           page: queuePage,
           limit: 25,
@@ -245,6 +308,8 @@ function CrmDashboardPage() {
       dirLifecycle,
       dirChannel,
       dirProductSlug,
+      dirVariantId,
+      dirExpiringDays,
       dirSortBy,
       dirPage,
     ],
@@ -256,6 +321,8 @@ function CrmDashboardPage() {
           lifecycle_status: dirLifecycle !== 'ALL' ? dirLifecycle : undefined,
           channel_profile: dirChannel !== 'ALL' ? dirChannel : undefined,
           product_slug: dirProductSlug !== 'ALL' ? dirProductSlug : undefined,
+          product_variant_id: dirProductSlug !== 'ALL' && dirVariantId !== 'ALL' ? dirVariantId : undefined,
+          expiring_days: dirExpiringDays !== 'ALL' ? dirExpiringDays : undefined,
           sort_by: dirSortBy,
           sort_dir: 'DESC',
           page: dirPage,
@@ -382,6 +449,7 @@ function CrmDashboardPage() {
     createTouchpointMutation.mutate({
       customer_id: item.customer_id,
       campaign_id: queueCampaignId !== 'none' ? queueCampaignId : undefined,
+      account_user_id: item.account_user_id || undefined,
       goal: queueData?.goal || selectedPlaybook,
       actor: 'admin',
       channel: 'wa_manual',
@@ -413,6 +481,8 @@ function CrmDashboardPage() {
         lifecycle_status: dirLifecycle !== 'ALL' ? dirLifecycle : undefined,
         channel_profile: dirChannel !== 'ALL' ? dirChannel : undefined,
         product_slug: dirProductSlug !== 'ALL' ? dirProductSlug : undefined,
+        product_variant_id: dirProductSlug !== 'ALL' && dirVariantId !== 'ALL' ? dirVariantId : undefined,
+        expiring_days: dirExpiringDays !== 'ALL' ? dirExpiringDays : undefined,
       })
       const blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8;' })
       const url = URL.createObjectURL(blob)
@@ -559,7 +629,22 @@ function CrmDashboardPage() {
                 </div>
 
                 {/* Actionable Playbook Shortcuts */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <Card className="border-sky-500/30 bg-sky-500/5">
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-base flex items-center gap-2 text-sky-400">
+                        <Clock className="size-4" />
+                        Langganan Mau Habis ({(overview.summary.expiring_soon_count ?? 0).toLocaleString('id-ID')})
+                      </CardTitle>
+                      <CardDescription>Akun aktif berakhir ≤ 3 hari lagi (bisa filter per produk, mis. Netflix).</CardDescription>
+                    </CardHeader>
+                    <CardContent>
+                      <Button size="sm" variant="outline" className="w-full cursor-pointer" onClick={() => jumpToPlaybook('expiring_soon')}>
+                        Buka Reminder Expiry
+                      </Button>
+                    </CardContent>
+                  </Card>
+
                   <Card className="border-red-500/30 bg-red-500/5">
                     <CardHeader className="pb-2">
                       <CardTitle className="text-base flex items-center gap-2 text-red-400">
@@ -751,6 +836,63 @@ function CrmDashboardPage() {
                   </div>
                 </div>
 
+                {selectedPlaybook === 'expiring_soon' && (
+                  <div className="flex flex-wrap items-center gap-3 pt-3 border-t border-border/60 mt-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-muted-foreground">Produk:</span>
+                      <Select
+                        value={queueExpiringProduct}
+                        onValueChange={(v) => {
+                          setQueueExpiringProduct(v)
+                          setQueueExpiringVariant('ALL')
+                          setQueuePage(1)
+                        }}
+                      >
+                        <SelectTrigger className="w-[175px] h-8 text-xs">
+                          <SelectValue placeholder="Semua Produk" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="ALL">Semua Produk</SelectItem>
+                          {(overview?.products || []).map(p => (
+                            <SelectItem key={p.id} value={p.slug || p.name}>{p.name}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {queueExpiringProduct !== 'ALL' && selectedQueueProductVariants.length > 0 && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-muted-foreground">Varian:</span>
+                        <Select value={queueExpiringVariant} onValueChange={v => { setQueueExpiringVariant(v); setQueuePage(1) }}>
+                          <SelectTrigger className="w-[195px] h-8 text-xs">
+                            <SelectValue placeholder="Semua Varian" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="ALL">Semua Varian</SelectItem>
+                            {selectedQueueProductVariants.map(v => (
+                              <SelectItem key={v.id} value={v.id}>{v.name}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-muted-foreground">Masa aktif habis:</span>
+                      <Select value={queueExpiryPreset} onValueChange={v => { setQueueExpiryPreset(v); setQueuePage(1) }}>
+                        <SelectTrigger className="w-[195px] h-8 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="24h">≤ 24 Jam Lagi</SelectItem>
+                          <SelectItem value="3d">≤ 3 Hari Lagi</SelectItem>
+                          <SelectItem value="7d">≤ 7 Hari Lagi</SelectItem>
+                          <SelectItem value="due_3d">Baru Habis (±3 Hari)</SelectItem>
+                          <SelectItem value="expired_3d">Sudah Lewat (≤ 3 Hari Lalu)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                )}
+
                 {selectedPlaybook === 'cross_sell' && overview?.products && (
                   <div className="flex flex-wrap items-center gap-3 pt-3 border-t border-border/60 mt-3">
                     <div className="flex items-center gap-2">
@@ -803,73 +945,109 @@ function CrmDashboardPage() {
                           <TableRow>
                             <TableHead>Customer</TableHead>
                             <TableHead>Segmen</TableHead>
-                            <TableHead>Channel & Produk Terakhir</TableHead>
+                            <TableHead>
+                              {selectedPlaybook === 'expiring_soon' ? 'Langganan Aktif' : 'Channel & Produk Terakhir'}
+                            </TableHead>
                             <TableHead className="text-right">Order / LTV</TableHead>
-                            <TableHead>Order Terakhir</TableHead>
+                            <TableHead>
+                              {selectedPlaybook === 'expiring_soon' ? 'Masa Aktif Habis' : 'Order Terakhir'}
+                            </TableHead>
                             <TableHead className="text-right">Aksi</TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {queueData.items.map(item => (
-                            <TableRow key={item.customer_id}>
-                              <TableCell>
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedCustomerId(item.customer_id)}
-                                  className="text-left hover:underline hover:text-primary cursor-pointer"
-                                >
-                                  <p className="font-semibold">{item.display_name}</p>
-                                  <p className="text-xs text-muted-foreground font-mono">{item.wa_e164}</p>
-                                </button>
-                              </TableCell>
-                              <TableCell>
-                                <div className="flex items-center gap-1 flex-wrap">
-                                  <Badge variant="outline" className={getLoyaltyBadgeClass(item.loyalty_tier)}>{item.loyalty_tier}</Badge>
-                                  <Badge variant="outline" className={getLifecycleBadgeClass(item.lifecycle_status)}>{item.lifecycle_status}</Badge>
-                                </div>
-                              </TableCell>
-                              <TableCell>
-                                <p className="text-xs font-medium">{item.last_product_name || '-'} {item.last_variant_name || ''}</p>
-                                <p className="text-[11px] text-muted-foreground">{getChannelLabel(item.channel_profile)}</p>
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <p className="font-bold">{item.total_orders}x</p>
-                                <p className="text-xs text-emerald-400">{formatRupiah(item.total_spent)}</p>
-                              </TableCell>
-                              <TableCell className="text-xs">
-                                <p>{formatDateShort(item.last_order_at || item.last_pending_at)}</p>
-                                {item.days_since_last_order !== null && (
-                                  <p className="text-[11px] text-muted-foreground">{item.days_since_last_order} hari lalu</p>
-                                )}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <div className="flex justify-end gap-1.5">
-                                  <Button
+                          {queueData.items.map((item) => {
+                            const expiryBadge = selectedPlaybook === 'expiring_soon'
+                              ? formatExpiryBadge(item.sub_expired_at)
+                              : null
+                            return (
+                              <TableRow key={`${item.customer_id}-${item.account_user_id || 'row'}`}>
+                                <TableCell>
+                                  <button
                                     type="button"
-                                    size="sm"
-                                    variant="ghost"
                                     onClick={() => setSelectedCustomerId(item.customer_id)}
-                                    className="h-8 px-2 text-xs cursor-pointer"
+                                    className="text-left hover:underline hover:text-primary cursor-pointer"
                                   >
-                                    <ExternalLink className="size-3.5" />
-                                  </Button>
-                                  {canFollowup && (
+                                    <p className="font-semibold">{item.display_name}</p>
+                                    <p className="text-xs text-muted-foreground font-mono">{item.wa_e164}</p>
+                                  </button>
+                                </TableCell>
+                                <TableCell>
+                                  <div className="flex items-center gap-1 flex-wrap">
+                                    <Badge variant="outline" className={getLoyaltyBadgeClass(item.loyalty_tier)}>{item.loyalty_tier}</Badge>
+                                    <Badge variant="outline" className={getLifecycleBadgeClass(item.lifecycle_status)}>{item.lifecycle_status}</Badge>
+                                  </div>
+                                </TableCell>
+                                <TableCell>
+                                  {selectedPlaybook === 'expiring_soon' ? (
+                                    <>
+                                      <p className="text-xs font-medium">
+                                        {item.sub_product_name || '-'} {item.sub_variant_name || ''}
+                                      </p>
+                                      <p className="text-[11px] text-muted-foreground">
+                                        {item.sub_account_email || getChannelLabel(item.channel_profile)}
+                                        {item.sub_profile_name ? ` • ${item.sub_profile_name}` : ''}
+                                      </p>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <p className="text-xs font-medium">{item.last_product_name || '-'} {item.last_variant_name || ''}</p>
+                                      <p className="text-[11px] text-muted-foreground">{getChannelLabel(item.channel_profile)}</p>
+                                    </>
+                                  )}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  <p className="font-bold">{item.total_orders}x</p>
+                                  <p className="text-xs text-emerald-400">{formatRupiah(item.total_spent)}</p>
+                                </TableCell>
+                                <TableCell className="text-xs">
+                                  {selectedPlaybook === 'expiring_soon' ? (
+                                    <div className="space-y-1">
+                                      <p className="font-medium">{formatDateShort(item.sub_expired_at)}</p>
+                                      {expiryBadge && (
+                                        <Badge variant="outline" className={`text-[10px] ${expiryBadge.className}`}>
+                                          {expiryBadge.text}
+                                        </Badge>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <>
+                                      <p>{formatDateShort(item.last_order_at || item.last_pending_at)}</p>
+                                      {item.days_since_last_order !== null && (
+                                        <p className="text-[11px] text-muted-foreground">{item.days_since_last_order} hari lalu</p>
+                                      )}
+                                    </>
+                                  )}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  <div className="flex justify-end gap-1.5">
                                     <Button
                                       type="button"
                                       size="sm"
-                                      variant="outline"
-                                      disabled={createTouchpointMutation.isPending}
-                                      onClick={() => handleQueueFollowUp(item)}
-                                      className="h-8 gap-1.5 text-xs border-green-500/50 text-green-500 hover:bg-green-500/10 cursor-pointer"
+                                      variant="ghost"
+                                      onClick={() => setSelectedCustomerId(item.customer_id)}
+                                      className="h-8 px-2 text-xs cursor-pointer"
                                     >
-                                      <Phone className="size-3.5" />
-                                      Follow Up WA
+                                      <ExternalLink className="size-3.5" />
                                     </Button>
-                                  )}
-                                </div>
-                              </TableCell>
-                            </TableRow>
-                          ))}
+                                    {canFollowup && (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={createTouchpointMutation.isPending}
+                                        onClick={() => handleQueueFollowUp(item)}
+                                        className="h-8 gap-1.5 text-xs border-green-500/50 text-green-500 hover:bg-green-500/10 cursor-pointer"
+                                      >
+                                        <Phone className="size-3.5" />
+                                        {selectedPlaybook === 'expiring_soon' ? 'Reminder WA' : 'Follow Up WA'}
+                                      </Button>
+                                    )}
+                                  </div>
+                                </TableCell>
+                              </TableRow>
+                            )
+                          })}
                         </TableBody>
                       </Table>
                     </div>
@@ -969,7 +1147,14 @@ function CrmDashboardPage() {
                     </SelectContent>
                   </Select>
 
-                  <Select value={dirProductSlug} onValueChange={v => { setDirProductSlug(v); setDirPage(1) }}>
+                  <Select
+                    value={dirProductSlug}
+                    onValueChange={(v) => {
+                      setDirProductSlug(v)
+                      setDirVariantId('ALL')
+                      setDirPage(1)
+                    }}
+                  >
                     <SelectTrigger className="w-[165px] h-8 text-xs">
                       <SelectValue placeholder="Produk" />
                     </SelectTrigger>
@@ -978,6 +1163,34 @@ function CrmDashboardPage() {
                       {(overview?.products || []).map(p => (
                         <SelectItem key={p.id} value={p.slug || p.name}>{p.name}</SelectItem>
                       ))}
+                    </SelectContent>
+                  </Select>
+
+                  {dirProductSlug !== 'ALL' && selectedDirProductVariants.length > 0 && (
+                    <Select value={dirVariantId} onValueChange={v => { setDirVariantId(v); setDirPage(1) }}>
+                      <SelectTrigger className="w-[185px] h-8 text-xs">
+                        <SelectValue placeholder="Semua Varian" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="ALL">Semua Varian</SelectItem>
+                        {selectedDirProductVariants.map(v => (
+                          <SelectItem key={v.id} value={v.id}>{v.name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+
+                  <Select value={dirExpiringDays} onValueChange={v => { setDirExpiringDays(v); setDirPage(1) }}>
+                    <SelectTrigger className="w-[185px] h-8 text-xs">
+                      <SelectValue placeholder="Status Langganan" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ALL">Semua Status Langganan</SelectItem>
+                      <SelectItem value="1">Mau Habis ≤ 24 Jam</SelectItem>
+                      <SelectItem value="3">Mau Habis ≤ 3 Hari</SelectItem>
+                      <SelectItem value="7">Mau Habis ≤ 7 Hari</SelectItem>
+                      <SelectItem value="expired_3d">Baru Expired ≤ 3 Hari</SelectItem>
+                      <SelectItem value="active">Punya Langganan Aktif</SelectItem>
                     </SelectContent>
                   </Select>
 
@@ -1047,7 +1260,14 @@ function CrmDashboardPage() {
                                 </div>
                               </TableCell>
                               <TableCell className="text-xs">{getChannelLabel(c.channel_profile)}</TableCell>
-                              <TableCell className="text-xs">{c.last_product_name || '-'}</TableCell>
+                              <TableCell className="text-xs">
+                                <p>{c.last_product_name || '-'}</p>
+                                {c.next_expiring_at && (
+                                  <p className="text-[11px] text-amber-400">
+                                    {c.next_expiring_product || 'Aktif'} • Habis {formatDateShort(c.next_expiring_at)}
+                                  </p>
+                                )}
+                              </TableCell>
                               <TableCell className="text-right font-bold">{c.total_orders}x</TableCell>
                               <TableCell className="text-right font-semibold text-emerald-400">{formatRupiah(c.total_spent)}</TableCell>
                               <TableCell className="text-xs">{formatDateShort(c.last_order_at)}</TableCell>
@@ -1286,7 +1506,7 @@ function CrmDashboardPage() {
                   className="text-xs font-mono"
                 />
                 <p className="text-[11px] text-muted-foreground">
-                  Variabel: <code>$$nama</code>, <code>$$produk</code>, <code>$$promoLine</code>, <code>$$promo</code>, <code>$$total_orders</code>
+                  Variabel: <code>$$nama</code>, <code>$$produk</code>, <code>$$expired_at</code>, <code>$$sisa_hari</code>, <code>$$promoLine</code>, <code>$$promo</code>, <code>$$total_orders</code>
                 </p>
               </div>
             </div>

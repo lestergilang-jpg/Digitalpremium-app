@@ -113,4 +113,7 @@ export const CRM_DDL_STATEMENTS = (schema: string) => `
   CREATE INDEX IF NOT EXISTS "idx_voucher_wa_digits"
     ON "${schema}"."voucher" (REGEXP_REPLACE("buyer_whatsapp", '[^0-9]', '', 'g'))
     WHERE "buyer_whatsapp" IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS "idx_account_user_active_expired"
+    ON "${schema}"."account_user" ("expired_at" ASC)
+    WHERE LOWER("status") = 'active' AND "expired_at" IS NOT NULL;
 `;
