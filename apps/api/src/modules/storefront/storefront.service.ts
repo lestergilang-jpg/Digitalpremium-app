@@ -801,7 +801,7 @@ export class StorefrontService {
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
       await this.ensureStorefrontSchema(tenantId, tx);
-      await this.expireStalePendingCartOrders(tenantId, tx, customerId);
+      await this.expirePointLotsInTx(tx, customerId);
 
       const rows = (await this.postgresProvider.rawQuery(
         `SELECT * FROM customer_account WHERE id = :id LIMIT 1`,
@@ -973,22 +973,24 @@ export class StorefrontService {
         { replacements: { customerId }, type: QueryTypes.SELECT, transaction: tx },
       )) as unknown as any[];
       const cust = custRows?.[0];
-      await this.expireStalePendingCartOrders(tenantId, tx, customerId);
-      if (cust?.email) {
-        const emailSynced = await this.syncGuestVouchersByEmail(tx, customerId, String(cust.email));
-        const hasEmailSync = Boolean(cust.synced_via_email) || emailSynced > 0;
-        if (hasEmailSync && !cust.synced_via_email) {
-          await this.postgresProvider.rawQuery(
-            `UPDATE customer_account SET synced_via_email = TRUE WHERE id = :customerId`,
-            { replacements: { customerId }, transaction: tx },
-          );
-        } else if (!hasEmailSync && cust.whatsapp) {
-          const phoneSynced = await this.syncGuestVouchersByPhone(tx, customerId, String(cust.whatsapp));
-          if (phoneSynced > 0 && !cust.whatsapp_locked) {
+      if (safeOffset === 0) {
+        await this.expireStalePendingCartOrders(tenantId, tx, customerId);
+        if (cust?.email) {
+          const emailSynced = await this.syncGuestVouchersByEmail(tx, customerId, String(cust.email));
+          const hasEmailSync = Boolean(cust.synced_via_email) || emailSynced > 0;
+          if (hasEmailSync && !cust.synced_via_email) {
             await this.postgresProvider.rawQuery(
-              `UPDATE customer_account SET whatsapp_locked = TRUE WHERE id = :customerId`,
+              `UPDATE customer_account SET synced_via_email = TRUE WHERE id = :customerId`,
               { replacements: { customerId }, transaction: tx },
             );
+          } else if (!hasEmailSync && cust.whatsapp) {
+            const phoneSynced = await this.syncGuestVouchersByPhone(tx, customerId, String(cust.whatsapp));
+            if (phoneSynced > 0 && !cust.whatsapp_locked) {
+              await this.postgresProvider.rawQuery(
+                `UPDATE customer_account SET whatsapp_locked = TRUE WHERE id = :customerId`,
+                { replacements: { customerId }, transaction: tx },
+              );
+            }
           }
         }
       }
@@ -1308,7 +1310,6 @@ export class StorefrontService {
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
       await this.ensureStorefrontSchema(tenantId, tx);
-      await this.expireStalePendingCartOrders(tenantId, tx, customerId);
 
       const accRows = (await this.postgresProvider.rawQuery(
         `SELECT wallet_balance FROM customer_account WHERE id = :id LIMIT 1`,
@@ -1816,7 +1817,7 @@ export class StorefrontService {
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
       await this.ensureStorefrontSchema(tenantId, tx);
-      await this.expireStalePendingCartOrders(tenantId, tx, customerId);
+      await this.expirePointLotsInTx(tx, customerId);
 
       const [overview, rewardConfig, lots, ledger] = await Promise.all([
         this.getPointOverviewInTx(tx, customerId),

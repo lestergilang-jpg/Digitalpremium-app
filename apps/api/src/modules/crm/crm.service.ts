@@ -378,28 +378,6 @@ export class CrmService {
       replacements.emailList = emailList;
     }
 
-    const pointsJoinSql = sfTables.hasPl
-      ? `LEFT JOIN (
-          SELECT
-            customer_account_id,
-            COALESCE(SUM(amount_remaining), 0)::bigint AS points_balance,
-            COALESCE(SUM(amount_remaining) FILTER (WHERE expires_at IS NOT NULL AND expires_at > NOW()), 0)::bigint AS expiring_points,
-            MIN(expires_at) FILTER (WHERE expires_at IS NOT NULL AND expires_at > NOW()) AS nearest_expires_at
-          FROM point_lot
-          WHERE status = 'ACTIVE'
-            AND amount_remaining > 0
-            AND (expires_at IS NULL OR expires_at > NOW())
-          GROUP BY customer_account_id
-        ) pl ON pl.customer_account_id = ca.id`
-      : '';
-    const reviewsJoinSql = sfTables.hasPr
-      ? `LEFT JOIN (
-          SELECT customer_account_id, COUNT(*)::int AS reviews_count
-          FROM product_review
-          GROUP BY customer_account_id
-        ) pr ON pr.customer_account_id = ca.id`
-      : '';
-
     const accounts = (await this.postgresProvider.rawQuery(
       `
         SELECT
@@ -411,59 +389,106 @@ export class CrmService {
           ca.whatsapp_locked,
           ca.wallet_balance,
           ca.last_login_at,
-          ca.created_at,
-          ${sfTables.hasMl ? 'ca.manual_member_level_id, ca.manual_level_exempt_downgrade, ca.level_penalty_orders,' : ''}
-          ${sfTables.hasPl ? 'COALESCE(pl.points_balance, 0) AS points_balance, COALESCE(pl.expiring_points, 0) AS expiring_points, pl.nearest_expires_at' : '0 AS points_balance, 0 AS expiring_points, NULL AS nearest_expires_at'},
-          ${sfTables.hasPr ? 'COALESCE(pr.reviews_count, 0) AS reviews_count' : '0 AS reviews_count'}
+          ca.created_at
+          ${sfTables.hasMl ? ', ca.manual_member_level_id, ca.manual_level_exempt_downgrade, ca.level_penalty_orders' : ''}
         FROM customer_account ca
-        ${pointsJoinSql}
-        ${reviewsJoinSql}
         WHERE ${matchParts.join(' OR ')}
         ORDER BY ca.last_login_at DESC NULLS LAST, ca.created_at DESC
       `,
       { replacements, type: QueryTypes.SELECT, transaction: tx },
     )) as unknown as any[];
 
+    const pointsMap = new Map<string, { points_balance: number; expiring_points: number; nearest_expires_at: string | null }>();
+    const reviewsMap = new Map<string, number>();
     let levelsList: any[] = [];
     let levelRules = parseMemberLevelRules(null);
     const orderStatsByCa = new Map<string, { vCnt: number; oCnt: number; lastAt: string | null }>();
-    if (sfTables.hasMl && accounts.length > 0) {
+
+    if (accounts.length > 0) {
       const caIds = accounts.map((a) => String(a.id));
-      const [mlRows, ruleRows] = await Promise.all([
-        this.postgresProvider.rawQuery(
-          `SELECT * FROM member_level ORDER BY sort_order ASC, min_orders ASC`,
-          { type: QueryTypes.SELECT, transaction: tx },
-        ) as unknown as Promise<any[]>,
-        this.postgresProvider.rawQuery(
-          `SELECT value FROM tenant_setting WHERE key = 'STOREFRONT_MEMBER_LEVEL_SETTINGS' LIMIT 1`,
-          { type: QueryTypes.SELECT, transaction: tx },
-        ) as unknown as Promise<any[]>,
+      const [ptRows, revRows, mlData] = await Promise.all([
+        sfTables.hasPl
+          ? (this.postgresProvider.rawQuery(
+              `
+                SELECT
+                  customer_account_id,
+                  COALESCE(SUM(amount_remaining), 0)::bigint AS points_balance,
+                  COALESCE(SUM(amount_remaining) FILTER (WHERE expires_at IS NOT NULL AND expires_at > NOW()), 0)::bigint AS expiring_points,
+                  MIN(expires_at) FILTER (WHERE expires_at IS NOT NULL AND expires_at > NOW()) AS nearest_expires_at
+                FROM point_lot
+                WHERE customer_account_id IN (:caIds)
+                  AND status = 'ACTIVE'
+                  AND amount_remaining > 0
+                  AND (expires_at IS NULL OR expires_at > NOW())
+                GROUP BY customer_account_id
+              `,
+              { replacements: { caIds }, type: QueryTypes.SELECT, transaction: tx },
+            ) as unknown as Promise<any[]>)
+          : Promise.resolve([]),
+        sfTables.hasPr
+          ? (this.postgresProvider.rawQuery(
+              `
+                SELECT customer_account_id, COUNT(*)::int AS reviews_count
+                FROM product_review
+                WHERE customer_account_id IN (:caIds)
+                GROUP BY customer_account_id
+              `,
+              { replacements: { caIds }, type: QueryTypes.SELECT, transaction: tx },
+            ) as unknown as Promise<any[]>)
+          : Promise.resolve([]),
+        sfTables.hasMl
+          ? Promise.all([
+              this.postgresProvider.rawQuery(
+                `SELECT * FROM member_level ORDER BY sort_order ASC, min_orders ASC`,
+                { type: QueryTypes.SELECT, transaction: tx },
+              ) as unknown as Promise<any[]>,
+              this.postgresProvider.rawQuery(
+                `SELECT value FROM tenant_setting WHERE key = 'STOREFRONT_MEMBER_LEVEL_SETTINGS' LIMIT 1`,
+                { type: QueryTypes.SELECT, transaction: tx },
+              ) as unknown as Promise<any[]>,
+            ])
+          : Promise.resolve(null),
       ]);
-      levelsList = mlRows.map((r) => formatMemberLevelRow(r));
-      levelRules = parseMemberLevelRules(ruleRows?.[0]?.value || null);
-      const minPaid = Math.max(0, Number(levelRules.min_paid_amount_to_count || 0));
-      const vStatsRows = (await this.postgresProvider.rawQuery(
-        `
-          SELECT
-            v.customer_account_id,
-            COUNT(v.id)::int AS voucher_count,
-            COUNT(DISTINCT COALESCE(NULLIF(v.payment_id, ''), v.id))::int AS order_count,
-            MAX(v.created_at) AS last_paid_at
-          FROM voucher v
-          LEFT JOIN product_variant pv ON pv.id = v.product_variant_id
-          WHERE v.customer_account_id IN (:caIds)
-            AND v.payment_status = 'PAID'
-            AND COALESCE(v.allocated_price, GREATEST(0, COALESCE(pv.price, 0) - COALESCE(v.discount_amount, 0) - COALESCE(v.member_discount_amount, 0))) >= :minPaid
-          GROUP BY v.customer_account_id
-        `,
-        { replacements: { caIds, minPaid }, type: QueryTypes.SELECT, transaction: tx },
-      )) as unknown as any[];
-      for (const sr of vStatsRows) {
-        orderStatsByCa.set(String(sr.customer_account_id), {
-          vCnt: Number(sr.voucher_count || 0),
-          oCnt: Number(sr.order_count || 0),
-          lastAt: sr.last_paid_at ? new Date(sr.last_paid_at).toISOString() : null,
+
+      for (const pr of ptRows) {
+        pointsMap.set(String(pr.customer_account_id), {
+          points_balance: Number(pr.points_balance || 0),
+          expiring_points: Number(pr.expiring_points || 0),
+          nearest_expires_at: pr.nearest_expires_at ? new Date(pr.nearest_expires_at).toISOString() : null,
         });
+      }
+      for (const rr of revRows) {
+        reviewsMap.set(String(rr.customer_account_id), Number(rr.reviews_count || 0));
+      }
+
+      if (mlData) {
+        const [mlRows, ruleRows] = mlData;
+        levelsList = mlRows.map((r) => formatMemberLevelRow(r));
+        levelRules = parseMemberLevelRules(ruleRows?.[0]?.value || null);
+        const minPaid = Math.max(0, Number(levelRules.min_paid_amount_to_count || 0));
+        const vStatsRows = (await this.postgresProvider.rawQuery(
+          `
+            SELECT
+              v.customer_account_id,
+              COUNT(v.id)::int AS voucher_count,
+              COUNT(DISTINCT COALESCE(NULLIF(v.payment_id, ''), v.id))::int AS order_count,
+              MAX(v.created_at) AS last_paid_at
+            FROM voucher v
+            LEFT JOIN product_variant pv ON pv.id = v.product_variant_id
+            WHERE v.customer_account_id IN (:caIds)
+              AND v.payment_status = 'PAID'
+              AND COALESCE(v.allocated_price, GREATEST(0, COALESCE(pv.price, 0) - COALESCE(v.discount_amount, 0) - COALESCE(v.member_discount_amount, 0))) >= :minPaid
+            GROUP BY v.customer_account_id
+          `,
+          { replacements: { caIds, minPaid }, type: QueryTypes.SELECT, transaction: tx },
+        )) as unknown as any[];
+        for (const sr of vStatsRows) {
+          orderStatsByCa.set(String(sr.customer_account_id), {
+            vCnt: Number(sr.voucher_count || 0),
+            oCnt: Number(sr.order_count || 0),
+            lastAt: sr.last_paid_at ? new Date(sr.last_paid_at).toISOString() : null,
+          });
+        }
       }
     }
 
@@ -494,6 +519,7 @@ export class CrmService {
         daysUntilDowngrade = evaluated.days_until_downgrade;
       }
 
+      const ptInfo = pointsMap.get(String(acc.id));
       const formatted = {
         id: String(acc.id),
         email: String(acc.email),
@@ -502,10 +528,10 @@ export class CrmService {
         whatsapp: acc.whatsapp || null,
         whatsapp_locked: Boolean(acc.whatsapp_locked),
         wallet_balance: Number(acc.wallet_balance || 0),
-        points_balance: Number(acc.points_balance || 0),
-        expiring_points: Number(acc.expiring_points || 0),
-        nearest_expires_at: acc.nearest_expires_at ? new Date(acc.nearest_expires_at).toISOString() : null,
-        reviews_count: Number(acc.reviews_count || 0),
+        points_balance: ptInfo?.points_balance ?? 0,
+        expiring_points: ptInfo?.expiring_points ?? 0,
+        nearest_expires_at: ptInfo?.nearest_expires_at ?? null,
+        reviews_count: reviewsMap.get(String(acc.id)) ?? 0,
         last_login_at: acc.last_login_at ? new Date(acc.last_login_at).toISOString() : null,
         created_at: acc.created_at ? new Date(acc.created_at).toISOString() : null,
         member_level_name: memberLevelName,

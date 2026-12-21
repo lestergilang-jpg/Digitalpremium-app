@@ -27,6 +27,21 @@ export async function queryVariantStockMap(
     ? 'AND a.product_variant_id IN (:variantIds)'
     : '';
 
+  const stockJoinSql = normalizedIds
+    ? `LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS active_users
+         FROM account_user au
+         WHERE au.account_profile_id = ap.id
+           AND au.status = 'active'
+       ) au_cnt ON TRUE`
+    : `LEFT JOIN (
+         SELECT account_profile_id, COUNT(*)::int AS active_users
+         FROM account_user
+         WHERE status = 'active'
+         GROUP BY account_profile_id
+       ) au_cnt
+         ON au_cnt.account_profile_id = ap.id`;
+
   const rows = (await postgresProvider.rawQuery(
     `SELECT
        a.product_variant_id::text AS product_variant_id,
@@ -38,13 +53,7 @@ export async function queryVariantStockMap(
      INNER JOIN account_profile ap
        ON ap.account_id = a.id
       AND ap.allow_generate = true
-     LEFT JOIN (
-       SELECT account_profile_id, COUNT(*)::int AS active_users
-       FROM account_user
-       WHERE status = 'active'
-       GROUP BY account_profile_id
-     ) au_cnt
-       ON au_cnt.account_profile_id = ap.id
+     ${stockJoinSql}
      WHERE a.status NOT IN ('disable', 'banned')
        AND a.subscription_expiry > NOW()
        AND a.freeze_until IS NULL

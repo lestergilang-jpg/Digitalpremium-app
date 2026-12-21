@@ -225,4 +225,19 @@ export const STOREFRONT_DDL_STATEMENTS = (schema: string) => `
   CREATE INDEX IF NOT EXISTS "idx_voucher_storefront_order"
     ON "${schema}"."voucher" ("storefront_order_id")
     WHERE "storefront_order_id" IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS "idx_voucher_pending_created"
+    ON "${schema}"."voucher" ("created_at")
+    WHERE "payment_status" = 'PENDING';
+  CREATE INDEX IF NOT EXISTS "idx_voucher_unclaimed_paid_email_lower"
+    ON "${schema}"."voucher" (LOWER("buyer_email"))
+    WHERE "customer_account_id" IS NULL AND "payment_status" = 'PAID' AND "buyer_email" IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS "idx_voucher_unclaimed_paid_wa"
+    ON "${schema}"."voucher" ("buyer_whatsapp")
+    WHERE "customer_account_id" IS NULL AND "payment_status" = 'PAID' AND "buyer_whatsapp" IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS "idx_storefront_order_pending_created"
+    ON "${schema}"."storefront_order" ("created_at")
+    WHERE "payment_status" = 'PENDING';
+  CREATE INDEX IF NOT EXISTS "idx_${schema}_point_lot_active_expires"
+    ON "${schema}"."point_lot" ("expires_at")
+    WHERE "status" = 'ACTIVE' AND "amount_remaining" > 0 AND "expires_at" IS NOT NULL;
 `;

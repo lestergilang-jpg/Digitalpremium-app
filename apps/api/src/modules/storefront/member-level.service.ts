@@ -377,7 +377,8 @@ export class MemberLevelService implements OnModuleInit {
               SELECT v.id, v.customer_account_id, v.payment_id, v.created_at
               FROM voucher v
               LEFT JOIN product_variant pv ON pv.id = v.product_variant_id
-              WHERE v.payment_status = 'PAID'
+              WHERE v.customer_account_id IS NOT NULL
+                AND v.payment_status = 'PAID'
                 AND ${MEMBER_LEVEL_PAID_AMOUNT_SQL} >= :minPaid
             ) v ON v.customer_account_id = ca.id
             GROUP BY ca.id
@@ -388,9 +389,11 @@ export class MemberLevelService implements OnModuleInit {
           `
             SELECT
               COALESCE(SUM(member_discount_amount), 0)::bigint AS total_member_discount,
-              COUNT(*) FILTER (WHERE member_discount_amount > 0)::int AS discounted_voucher_count
+              COUNT(*)::int AS discounted_voucher_count
             FROM voucher
-            WHERE payment_status = 'PAID'
+            WHERE customer_account_id IS NOT NULL
+              AND payment_status = 'PAID'
+              AND member_discount_amount > 0
           `,
           { type: QueryTypes.SELECT, transaction: tx },
         ) as unknown as Promise<any[]>,
@@ -784,7 +787,8 @@ export class MemberLevelService implements OnModuleInit {
               ${MEMBER_LEVEL_PAID_AMOUNT_SQL} AS paid_amt
             FROM voucher v
             LEFT JOIN product_variant pv ON pv.id = v.product_variant_id
-            WHERE v.payment_status = 'PAID'
+            WHERE v.customer_account_id IS NOT NULL
+              AND v.payment_status = 'PAID'
               AND ${MEMBER_LEVEL_PAID_AMOUNT_SQL} >= :minPaid
           ) v ON v.customer_account_id = ca.id
           ${searchClause}

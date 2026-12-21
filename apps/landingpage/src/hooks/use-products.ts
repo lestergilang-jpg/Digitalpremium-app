@@ -45,10 +45,10 @@ export function useProducts(tenantId: string | null) {
       return data
     },
     enabled: !!tenantId,
-    staleTime: 0,
-    gcTime: 0,
-    refetchOnMount: 'always',
-    refetchOnWindowFocus: true,
+    staleTime: 30_000,
+    gcTime: 5 * 60_000,
+    refetchOnMount: true,
+    refetchOnWindowFocus: false,
   })
 }
 
@@ -63,9 +63,9 @@ export function useProductCategories(tenantId: string | null) {
       return data
     },
     enabled: !!tenantId,
-    staleTime: 0,
-    gcTime: 0,
-    refetchOnMount: 'always',
-    refetchOnWindowFocus: true,
+    staleTime: 60_000,
+    gcTime: 5 * 60_000,
+    refetchOnMount: true,
+    refetchOnWindowFocus: false,
   })
 }
