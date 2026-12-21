@@ -1,17 +1,24 @@
-import { QueryInterface } from 'sequelize';
+import type { MigrationContext } from 'migrations/migrator';
+import type { MigrationFn } from 'umzug';
 import { STOREFRONT_DDL_STATEMENTS } from '../../src/modules/storefront/storefront-schema.sql';
 
-export async function up(
-  queryInterface: QueryInterface,
-  schema: string = 'public',
-): Promise<void> {
-  await queryInterface.sequelize.query(STOREFRONT_DDL_STATEMENTS(schema));
-}
+export const up: MigrationFn<MigrationContext> = async ({ context }) => {
+  const { queryInterface, schema } = context;
 
-export async function down(
-  queryInterface: QueryInterface,
-  schema: string = 'public',
-): Promise<void> {
+  if (['public', 'master', 'information_schema', 'pg_catalog'].includes(schema)) {
+    return;
+  }
+
+  await queryInterface.sequelize.query(STOREFRONT_DDL_STATEMENTS(schema));
+};
+
+export const down: MigrationFn<MigrationContext> = async ({ context }) => {
+  const { queryInterface, schema } = context;
+
+  if (['public', 'master', 'information_schema', 'pg_catalog'].includes(schema)) {
+    return;
+  }
+
   await queryInterface.sequelize.query(`
     ALTER TABLE "${schema}"."voucher"
       DROP COLUMN IF EXISTS "member_discount_amount",
@@ -31,4 +38,4 @@ export async function down(
 
     DROP TABLE IF EXISTS "${schema}"."member_level";
   `);
-}
+};
