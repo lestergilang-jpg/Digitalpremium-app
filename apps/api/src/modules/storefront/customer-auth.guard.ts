@@ -53,50 +53,73 @@ export class CustomerTenantResolver {
     return exists;
   }
 
+  private async resolveHostToTenantId(rawHost: string): Promise<string | null> {
+    const cleanHost = String(rawHost || '').split(':')[0].trim().toLowerCase();
+    if (!cleanHost) return null;
+
+    const now = Date.now();
+    const cached = this.domainCache.get(cleanHost);
+    if (cached && cached.expiresAt > now) {
+      return cached.tenantId;
+    }
+
+    const hostWithoutWww = cleanHost.startsWith('www.') ? cleanHost.slice(4) : cleanHost;
+    const candidateHosts = Array.from(new Set([cleanHost, hostWithoutWww].filter(Boolean)));
+
+    const tx = await this.postgresProvider.transaction();
+    let matchedTenantId: string | null = null;
+    try {
+      await this.postgresProvider.setSchema('master', tx);
+      const tenant = await this.tenantRepository.findOne({
+        where: { custom_domain: candidateHosts as any },
+        transaction: tx,
+      });
+      await tx.commit();
+      if (tenant?.id) matchedTenantId = String(tenant.id).toLowerCase();
+    } catch {
+      await tx.rollback();
+    }
+
+    this.domainCache.set(cleanHost, {
+      tenantId: matchedTenantId,
+      expiresAt: now + CustomerTenantResolver.CACHE_TTL_MS,
+    });
+    if (matchedTenantId && (await this.verifyTenantExists(matchedTenantId))) {
+      return matchedTenantId;
+    }
+
+    const parts = hostWithoutWww.split('.');
+    if (parts.length >= 2 && parts[0] !== 'localhost' && parts[0] !== 'api') {
+      const sub = parts[0];
+      if (await this.verifyTenantExists(sub)) return sub;
+    }
+
+    return null;
+  }
+
   async resolveTenantId(headers: Record<string, any>): Promise<string> {
     const xTenantId = headers?.['x-tenant-id'];
     if (xTenantId && typeof xTenantId === 'string') {
       const clean = xTenantId.trim().toLowerCase();
-      if (await this.verifyTenantExists(clean)) return clean;
+      if (clean && clean !== 'www' && (await this.verifyTenantExists(clean))) return clean;
     }
 
-    const host = String(headers?.['x-forwarded-host'] || headers?.host || '')
-      .split(':')[0]
-      .toLowerCase();
+    // Check origin/referer first so cross-origin browser requests to api.domain.com resolve the storefront domain accurately
+    const originHeader = String(headers?.origin || headers?.referer || '').trim();
+    if (originHeader) {
+      try {
+        const originHost = new URL(originHeader).hostname;
+        const fromOrigin = await this.resolveHostToTenantId(originHost);
+        if (fromOrigin) return fromOrigin;
+      } catch {
+        // ignore invalid origin URL
+      }
+    }
 
+    const host = String(headers?.['x-forwarded-host'] || headers?.host || '').trim();
     if (host) {
-      const now = Date.now();
-      const cached = this.domainCache.get(host);
-      if (cached && cached.expiresAt > now) {
-        if (cached.tenantId) return cached.tenantId;
-      } else {
-        const tx = await this.postgresProvider.transaction();
-        let matchedTenantId: string | null = null;
-        try {
-          await this.postgresProvider.setSchema('master', tx);
-          const tenant = await this.tenantRepository.findOne({
-            where: { custom_domain: host },
-            transaction: tx,
-          });
-          await tx.commit();
-          if (tenant?.id) matchedTenantId = String(tenant.id).toLowerCase();
-        } catch {
-          await tx.rollback();
-        }
-        this.domainCache.set(host, {
-          tenantId: matchedTenantId,
-          expiresAt: now + CustomerTenantResolver.CACHE_TTL_MS,
-        });
-        if (matchedTenantId && (await this.verifyTenantExists(matchedTenantId))) {
-          return matchedTenantId;
-        }
-      }
-
-      const parts = host.split('.');
-      if (parts.length >= 2 && parts[0] !== 'www' && parts[0] !== 'localhost' && parts[0] !== 'api') {
-        const sub = parts[0];
-        if (await this.verifyTenantExists(sub)) return sub;
-      }
+      const fromHost = await this.resolveHostToTenantId(host);
+      if (fromHost) return fromHost;
     }
 
     throw new BadRequestException('Tenant tidak ditemukan');

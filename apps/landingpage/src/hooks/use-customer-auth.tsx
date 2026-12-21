@@ -46,6 +46,30 @@ interface CustomerAuthContextValue {
 }
 
 const CustomerAuthContext = createContext<CustomerAuthContextValue | null>(null)
+const CUSTOMER_PROFILE_CACHE_KEY = 'customer_profile_cache'
+
+function readCachedProfile(): CustomerProfile | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = localStorage.getItem(CUSTOMER_PROFILE_CACHE_KEY)
+    return raw ? (JSON.parse(raw) as CustomerProfile) : null
+  } catch {
+    return null
+  }
+}
+
+function writeCachedProfile(profile: CustomerProfile | null) {
+  if (typeof window === 'undefined') return
+  try {
+    if (profile) {
+      localStorage.setItem(CUSTOMER_PROFILE_CACHE_KEY, JSON.stringify(profile))
+    } else {
+      localStorage.removeItem(CUSTOMER_PROFILE_CACHE_KEY)
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export function CustomerAuthProvider({ children }: { children: React.ReactNode }) {
   const { tenantId } = useTenant()
@@ -58,27 +82,48 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
     if (typeof window === 'undefined') return null
     const storedToken = localStorage.getItem(CUSTOMER_TOKEN_STORAGE_KEY)
     if (!storedToken) {
+      writeCachedProfile(null)
       setToken(null)
       setCustomer(null)
       return null
     }
     try {
       const { data } = await api.get<CustomerProfile>('/public/customer/me')
+      writeCachedProfile(data)
       setToken(storedToken)
       setCustomer(data)
       return data
-    } catch {
-      localStorage.removeItem(CUSTOMER_TOKEN_STORAGE_KEY)
-      setToken(null)
-      setCustomer(null)
-      return null
+    } catch (err: any) {
+      const status = err?.response?.status
+      // Hanya hapus sesi jika server secara eksplisit menyatakan token tidak valid / expired (401).
+      // Error jaringan, timeout DB, 5xx, atau 429 rate-limit TIDAK boleh me-logout pengguna.
+      if (status === 401) {
+        localStorage.removeItem(CUSTOMER_TOKEN_STORAGE_KEY)
+        writeCachedProfile(null)
+        setToken(null)
+        setCustomer(null)
+        return null
+      }
+      setToken(storedToken)
+      const cached = readCachedProfile()
+      if (cached) {
+        setCustomer((prev) => prev || cached)
+      }
+      return cached
     }
   }, [])
 
   useEffect(() => {
     let active = true
+    if (typeof window !== 'undefined') {
+      const storedToken = localStorage.getItem(CUSTOMER_TOKEN_STORAGE_KEY)
+      const cachedProfile = readCachedProfile()
+      if (storedToken && cachedProfile) {
+        setToken(storedToken)
+        setCustomer(cachedProfile)
+      }
+    }
     ;(async () => {
-      setIsLoading(true)
       try {
         const cfgRes = await api.get<GoogleAuthConfig>('/public/customer/auth/config')
         if (active) setAuthConfig(cfgRes.data)
@@ -116,6 +161,7 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
       { credential },
     )
     localStorage.setItem(CUSTOMER_TOKEN_STORAGE_KEY, data.access_token)
+    writeCachedProfile(data.customer)
     setToken(data.access_token)
     setCustomer(data.customer)
     return data.customer
@@ -127,6 +173,7 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
       { code },
     )
     localStorage.setItem(CUSTOMER_TOKEN_STORAGE_KEY, data.access_token)
+    writeCachedProfile(data.customer)
     setToken(data.access_token)
     setCustomer(data.customer)
     return data.customer
@@ -134,12 +181,17 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
 
   const updateProfile = useCallback(async (payload: { full_name?: string; whatsapp?: string }) => {
     const { data } = await api.patch<CustomerProfile>('/public/customer/me', payload)
-    setCustomer((prev) => (prev ? { ...prev, ...data } : data))
+    setCustomer((prev) => {
+      const next = prev ? { ...prev, ...data } : data
+      writeCachedProfile(next)
+      return next
+    })
     return data
   }, [])
 
   const logout = useCallback(() => {
     localStorage.removeItem(CUSTOMER_TOKEN_STORAGE_KEY)
+    writeCachedProfile(null)
     setToken(null)
     setCustomer(null)
   }, [])

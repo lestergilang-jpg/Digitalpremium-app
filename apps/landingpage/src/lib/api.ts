@@ -12,21 +12,24 @@ export const api = axios.create({
 api.interceptors.request.use((config) => {
   if (typeof window !== 'undefined') {
     const hostname = window.location.hostname
-    const parts = hostname.split('.')
-    
-    // 1. Try to get tenant from subdomain
-    if (parts.length >= 2 && parts[0] !== 'localhost' && parts[0] !== 'www') {
+    const normalizedHost = hostname.startsWith('www.') ? hostname.slice(4) : hostname
+    const parts = normalizedHost.split('.')
+
+    // 1. Prefer explicit query param or subdomain when not localhost
+    const urlParams = new URLSearchParams(window.location.search)
+    const queryTenant = urlParams.get('tenant')
+    if (queryTenant) {
+      config.headers['x-tenant-id'] = queryTenant
+      localStorage.setItem('last_tenant', queryTenant)
+    } else if (parts.length >= 3 && parts[0] !== 'localhost') {
       config.headers['x-tenant-id'] = parts[0]
       localStorage.setItem('last_tenant', parts[0])
-    } 
-    // 2. Fallback to query parameter
-    else {
-      const urlParams = new URLSearchParams(window.location.search)
-      const tenant = urlParams.get('tenant') || localStorage.getItem('last_tenant')
-      
-      if (tenant) {
-        config.headers['x-tenant-id'] = tenant
-        localStorage.setItem('last_tenant', tenant)
+    } else if (parts.length === 2 && parts[0] !== 'localhost') {
+      config.headers['x-tenant-id'] = parts[0]
+    } else {
+      const savedTenant = localStorage.getItem('last_tenant')
+      if (savedTenant) {
+        config.headers['x-tenant-id'] = savedTenant
       }
     }
 
