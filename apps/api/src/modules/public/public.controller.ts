@@ -15,6 +15,7 @@ import {
   HttpCode,
   Req,
   UnauthorizedException,
+  UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DEVICE_SESSION_REPOSITORY, TENANT_REPOSITORY } from 'src/constants/database.const';
@@ -27,6 +28,7 @@ import { IAccessTokenPayload } from 'src/types/access-token.type';
 import { AccountService } from '../account/account.service';
 import { SocketGateway } from '../socket/socket.gateway';
 import { TokenProvider } from '../utility/token.provider';
+import { CustomerRequest, OptionalCustomerAuthGuard } from '../storefront/customer-auth.guard';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { CreateBundlePaymentDto } from './dto/create-bundle-payment.dto';
 import { ClaimRefundPromoDto, RevealRefundPromoDto } from './dto/claim-refund-promo.dto';
@@ -344,16 +346,18 @@ export class PublicController {
   }
 
   @Post('payment/create')
+  @UseGuards(OptionalCustomerAuthGuard)
   @RateLimit({ limit: 15, windowSeconds: 60 })
   async createPayment(
     @Headers() headers: any,
     @Body() dto: CreatePaymentDto,
+    @Req() req: CustomerRequest,
   ) {
     const host = headers.host || '';
     const xTenantId = headers['x-tenant-id'];
     const xForwardedHost = headers['x-forwarded-host'];
     const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
-    return this.publicService.createPayment(tenantId, dto);
+    return this.publicService.createPayment(tenantId, dto, req.customerUser?.sub);
   }
 
   @Post('payment/notify')

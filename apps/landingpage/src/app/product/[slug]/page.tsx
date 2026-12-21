@@ -2,9 +2,10 @@
 
 import { useState, use } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Zap, ArrowRight, Loader2, Sparkles, ShieldCheck, MessageSquare, Layers, Check } from 'lucide-react'
+import { ArrowLeft, Zap, ArrowRight, Loader2, Sparkles, ShieldCheck, MessageSquare, Layers, Check, ShoppingCart, Star } from 'lucide-react'
 import { useProducts, Product, ProductVariant } from '@/hooks/use-products'
 import { PublicBundle, useBundles } from '@/hooks/use-bundles'
+import { useCart } from '@/hooks/use-cart'
 import { useTenant } from '@/hooks/use-tenant'
 import { formatCurrency, formatDuration } from '@/lib/format'
 import { Navbar } from '@/components/navbar'
@@ -40,10 +41,23 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
   const [selectedBundle, setSelectedBundle] = useState<PublicBundle | null>(null)
   const [isBundleModalOpen, setIsBundleModalOpen] = useState(false)
   const [isVariantShaking, setIsVariantShaking] = useState(false)
+  const [reviewsData, setReviewsData] = useState<{ summary: any; reviews: any[] } | null>(null)
+  const [ratingFilter, setRatingFilter] = useState<number | null>(null)
+  const { addItem } = useCart()
 
   useEffect(() => {
     setMounted(true)
   }, [])
+
+  useEffect(() => {
+    if (!product?.id) return
+    api
+      .get(`/public/products/${product.id}/reviews`, {
+        params: ratingFilter ? { rating: ratingFilter } : undefined,
+      })
+      .then((res) => setReviewsData(res.data))
+      .catch(() => {})
+  }, [product?.id, ratingFilter])
 
   // Auto-select variant from query param
   useEffect(() => {
@@ -54,6 +68,31 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
       }
     }
   }, [product, variantId, selectedVariant])
+
+  const handleAddToCart = async () => {
+    if (!product) return
+    if (!selectedVariant) {
+      setIsVariantShaking(true)
+      toast.error('Silahkan pilih varian produk terlebih dahulu', {
+        position: 'top-center',
+        className: 'font-bold uppercase text-[10px] tracking-widest'
+      })
+      setTimeout(() => setIsVariantShaking(false), 500)
+      return
+    }
+    const effectivePrice = selectedVariant.flash_sale
+      ? selectedVariant.flash_sale.flash_price
+      : selectedVariant.price
+    await addItem({
+      item_type: 'VARIANT',
+      product_variant_id: selectedVariant.id,
+      product_name: product.name,
+      variant_name: selectedVariant.name,
+      unit_price: effectivePrice,
+      normal_price: selectedVariant.price,
+      quantity: 1,
+    })
+  }
 
   const handleContinueCheckout = () => {
     if (!selectedVariant) {
@@ -296,13 +335,23 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
                 <h2 className="text-3xl md:text-4xl font-black mb-6 uppercase tracking-tighter leading-tight">Siap Untuk Berlangganan?</h2>
                 <p className="text-muted-foreground font-medium mb-10 leading-relaxed">Pilih varian paket yang Anda inginkan dan nikmati layanan premium secara instan tanpa ribet.</p>
                 
-                <button 
-                  onClick={handleContinueCheckout}
-                  className="w-full py-6 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-black rounded-[24px] hover:scale-[1.02] active:scale-95 transition-all shadow-2xl shadow-primary/20 flex items-center justify-center gap-3 uppercase tracking-widest text-sm"
-                >
-                  Lanjutkan ke Pembayaran
-                  <ArrowRight className="size-5" />
-                </button>
+                <div className="space-y-3">
+                  <button 
+                    onClick={handleContinueCheckout}
+                    className="w-full py-6 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-black rounded-[24px] hover:scale-[1.02] active:scale-95 transition-all shadow-2xl shadow-primary/20 flex items-center justify-center gap-3 uppercase tracking-widest text-sm cursor-pointer"
+                  >
+                    Lanjutkan ke Pembayaran
+                    <ArrowRight className="size-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddToCart}
+                    className="w-full py-4 rounded-[20px] border-2 border-border hover:border-primary/50 bg-background text-foreground font-black text-xs uppercase tracking-widest flex items-center justify-center gap-2 transition-all cursor-pointer"
+                  >
+                    <ShoppingCart className="size-4 text-primary" />
+                    Tambah ke Keranjang
+                  </button>
+                </div>
                 
                 <div className="mt-8 flex items-center justify-center gap-6">
                   <div className="flex -space-x-3">
@@ -360,16 +409,140 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
             </div>
           </div>
         </div>
+
+        {/* Verified Reviews Section */}
+        <section className="mt-20 pt-14 border-t border-border space-y-8">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-2xl md:text-3xl font-black text-foreground tracking-tight">
+                Ulasan Pembeli Terverifikasi
+              </h2>
+              <p className="text-xs text-muted-foreground mt-1">
+                Hanya pelanggan yang benar-benar telah membeli {product.name} yang dapat menulis ulasan.
+              </p>
+            </div>
+            {(reviewsData?.summary?.total_reviews ?? 0) > 0 && reviewsData && (
+              <div className="flex items-center gap-3 px-5 py-3 rounded-2xl bg-muted/40 border border-border">
+                <Star className="size-6 text-amber-500 fill-amber-500" />
+                <div>
+                  <p className="text-xl font-black text-foreground">
+                    {Number(reviewsData.summary.avg_rating || 0).toFixed(1)} <span className="text-xs text-muted-foreground font-semibold">/ 5.0</span>
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {reviewsData.summary.total_reviews} ulasan terverifikasi
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setRatingFilter(null)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer ${
+                ratingFilter === null ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground'
+              }`}
+            >
+              Semua
+            </button>
+            {[5, 4, 3, 2, 1].map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setRatingFilter(s)}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-bold border flex items-center gap-1 cursor-pointer ${
+                  ratingFilter === s ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground'
+                }`}
+              >
+                <Star className="size-3 fill-amber-500 text-amber-500" /> {s}
+              </button>
+            ))}
+          </div>
+
+          {!reviewsData || reviewsData.reviews.length === 0 ? (
+            <div className="rounded-3xl border border-border bg-muted/20 p-10 text-center text-sm text-muted-foreground">
+              Belum ada ulasan pada filter ini.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {reviewsData.reviews.map((rev) => (
+                <div key={rev.id} className="rounded-2xl border border-border bg-background p-6 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      {rev.avatar_url ? (
+                        <img
+                          src={rev.avatar_url}
+                          alt={rev.author_name}
+                          referrerPolicy="no-referrer"
+                          className="size-10 rounded-full object-cover border border-border shrink-0"
+                        />
+                      ) : (
+                        <div className="size-10 rounded-full bg-primary/15 text-primary flex items-center justify-center font-black text-sm shrink-0">
+                          {(rev.author_name?.[0] || 'P').toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-bold text-sm text-foreground truncate">{rev.author_name}</p>
+                        <p className="text-[11px] text-muted-foreground truncate">
+                          {rev.variant_name || product.name} • {new Date(rev.created_at).toLocaleDateString('id-ID')}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <Star
+                          key={star}
+                          className={`size-3.5 ${
+                            star <= Number(rev.rating || 0)
+                              ? 'text-amber-500 fill-amber-500'
+                              : 'text-muted-foreground/25'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  {rev.comment && (
+                    <p className="text-sm text-muted-foreground leading-relaxed">{rev.comment}</p>
+                  )}
+                  {Array.isArray(rev.quick_tags) && rev.quick_tags.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {rev.quick_tags.map((t: string) => (
+                        <span key={t} className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-muted text-muted-foreground">
+                          {t}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {rev.admin_reply && (
+                    <div className="p-3 rounded-xl bg-primary/5 border border-primary/15 text-xs">
+                      <span className="font-black text-primary">Balasan Penjual: </span>
+                      <span className="text-foreground">{rev.admin_reply}</span>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       </div>
 
       {/* Mobile Fixed CTA - Moved outside for absolute viewport positioning */}
-      <div className="lg:hidden fixed bottom-0 left-0 right-0 px-6 py-4 bg-background border-t border-border z-[100] shadow-[0_-20px_40px_rgba(0,0,0,0.05)]">
+      <div className="lg:hidden fixed bottom-0 left-0 right-0 px-6 py-4 bg-background border-t border-border z-[100] shadow-[0_-20px_40px_rgba(0,0,0,0.05)] flex items-center gap-3">
+        <button
+          type="button"
+          onClick={handleAddToCart}
+          className="p-4 rounded-2xl border-2 border-border bg-background text-primary active:scale-95 transition-all"
+          aria-label="Tambah ke Keranjang"
+        >
+          <ShoppingCart className="size-5" />
+        </button>
         <button 
           onClick={handleContinueCheckout}
-          className="w-full py-5 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-black rounded-2xl active:scale-95 transition-all shadow-xl shadow-primary/20 flex items-center justify-center gap-3 uppercase tracking-widest text-sm"
+          className="flex-1 py-4 bg-gradient-to-r from-primary to-primary/80 text-primary-foreground font-black rounded-2xl active:scale-95 transition-all shadow-xl shadow-primary/20 flex items-center justify-center gap-2 uppercase tracking-widest text-xs"
         >
           Lanjutkan Pembayaran
-          <ArrowRight className="size-5" />
+          <ArrowRight className="size-4" />
         </button>
       </div>
 

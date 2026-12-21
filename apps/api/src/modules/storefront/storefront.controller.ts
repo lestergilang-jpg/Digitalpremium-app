@@ -1,0 +1,234 @@
+import type { Response } from 'express';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Headers,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import { RequirePermissions } from 'src/guards/permissions.decorator';
+import { PublicRoute } from 'src/guards/public-route.decorator';
+import { RateLimit } from 'src/guards/rate-limit.guard';
+import { AppRequest } from 'src/types/app-request.type';
+import {
+  CustomerAuthGuard,
+  CustomerRequest,
+  CustomerTenantResolver,
+} from './customer-auth.guard';
+import {
+  CartItemInputDto,
+  CheckoutCartDto,
+  CreateProductReviewDto,
+  CreateTopupDto,
+  ExchangeCodeDto,
+  GoogleIdTokenDto,
+  MergeCartDto,
+  ModerateReviewDto,
+  UpdateCustomerProfileDto,
+} from './dto/storefront.dto';
+import { StorefrontService } from './storefront.service';
+
+@Controller('public')
+@PublicRoute()
+export class StorefrontPublicController {
+  constructor(
+    private readonly storefrontService: StorefrontService,
+    private readonly tenantResolver: CustomerTenantResolver,
+  ) {}
+
+  @Get('customer/auth/config')
+  getAuthConfig() {
+    return this.storefrontService.getAuthConfig();
+  }
+
+  @Get('customer/auth/google')
+  @RateLimit({ limit: 30, windowSeconds: 60 })
+  async startGoogleOAuth(
+    @Headers() headers: Record<string, any>,
+    @Query('origin') origin: string,
+    @Query('tenant') tenant: string,
+    @Res() res: Response,
+  ) {
+    const mergedHeaders = tenant ? { ...headers, 'x-tenant-id': tenant } : headers;
+    const tenantId = await this.tenantResolver.resolveTenantId(mergedHeaders);
+    const url = await this.storefrontService.getGoogleOAuthStartUrl(tenantId, origin);
+    return res.redirect(url);
+  }
+
+  @Get('customer/auth/google/callback')
+  @RateLimit({ limit: 60, windowSeconds: 60 })
+  async googleOAuthCallback(
+    @Query('code') code: string,
+    @Query('state') state: string,
+    @Res() res: Response,
+  ) {
+    const redirectUrl = await this.storefrontService.handleGoogleOAuthCallback(code, state);
+    return res.redirect(redirectUrl);
+  }
+
+  @Post('customer/auth/google/token')
+  @RateLimit({ limit: 30, windowSeconds: 60 })
+  async loginWithGoogleIdToken(
+    @Headers() headers: Record<string, any>,
+    @Body() dto: GoogleIdTokenDto,
+  ) {
+    const tenantId = await this.tenantResolver.resolveTenantId(headers);
+    return this.storefrontService.loginWithGoogleIdToken(tenantId, dto.credential);
+  }
+
+  @Post('customer/auth/exchange')
+  @RateLimit({ limit: 30, windowSeconds: 60 })
+  async exchangeCode(
+    @Headers() headers: Record<string, any>,
+    @Body() dto: ExchangeCodeDto,
+  ) {
+    const tenantId = await this.tenantResolver.resolveTenantId(headers);
+    return this.storefrontService.exchangeOAuthCode(tenantId, dto.code);
+  }
+
+  @Get('customer/me')
+  @UseGuards(CustomerAuthGuard)
+  getMe(@Req() req: CustomerRequest) {
+    return this.storefrontService.getCustomerProfile(req.customerTenantId!, req.customerUser!.sub);
+  }
+
+  @Patch('customer/me')
+  @UseGuards(CustomerAuthGuard)
+  updateMe(@Req() req: CustomerRequest, @Body() dto: UpdateCustomerProfileDto) {
+    return this.storefrontService.updateCustomerProfile(
+      req.customerTenantId!,
+      req.customerUser!.sub,
+      dto,
+    );
+  }
+
+  @Get('customer/purchases')
+  @UseGuards(CustomerAuthGuard)
+  getPurchases(@Req() req: CustomerRequest) {
+    return this.storefrontService.getCustomerPurchases(req.customerTenantId!, req.customerUser!.sub);
+  }
+
+  @Get('customer/wallet')
+  @UseGuards(CustomerAuthGuard)
+  getWallet(@Req() req: CustomerRequest) {
+    return this.storefrontService.getWalletSummary(req.customerTenantId!, req.customerUser!.sub);
+  }
+
+  @Post('customer/wallet/topup')
+  @UseGuards(CustomerAuthGuard)
+  @RateLimit({ limit: 15, windowSeconds: 60 })
+  createTopup(@Req() req: CustomerRequest, @Body() dto: CreateTopupDto) {
+    return this.storefrontService.createWalletTopup(
+      req.customerTenantId!,
+      req.customerUser!.sub,
+      dto.amount,
+    );
+  }
+
+  @Get('customer/cart')
+  @UseGuards(CustomerAuthGuard)
+  getCart(@Req() req: CustomerRequest) {
+    return this.storefrontService.getCart(req.customerTenantId!, req.customerUser!.sub);
+  }
+
+  @Post('customer/cart/items')
+  @UseGuards(CustomerAuthGuard)
+  upsertCartItem(@Req() req: CustomerRequest, @Body() dto: CartItemInputDto) {
+    return this.storefrontService.upsertCartItem(
+      req.customerTenantId!,
+      req.customerUser!.sub,
+      dto,
+    );
+  }
+
+  @Post('customer/cart/merge')
+  @UseGuards(CustomerAuthGuard)
+  mergeCart(@Req() req: CustomerRequest, @Body() dto: MergeCartDto) {
+    return this.storefrontService.mergeGuestCart(
+      req.customerTenantId!,
+      req.customerUser!.sub,
+      dto.items,
+    );
+  }
+
+  @Delete('customer/cart/items/:itemId')
+  @UseGuards(CustomerAuthGuard)
+  removeCartItem(@Req() req: CustomerRequest, @Param('itemId') itemId: string) {
+    return this.storefrontService.removeCartItem(
+      req.customerTenantId!,
+      req.customerUser!.sub,
+      itemId,
+    );
+  }
+
+  @Post('customer/cart/checkout')
+  @UseGuards(CustomerAuthGuard)
+  @RateLimit({ limit: 20, windowSeconds: 60 })
+  checkoutCart(@Req() req: CustomerRequest, @Body() dto: CheckoutCartDto) {
+    return this.storefrontService.checkoutCart(
+      req.customerTenantId!,
+      req.customerUser!.sub,
+      dto,
+    );
+  }
+
+  @Post('customer/reviews')
+  @UseGuards(CustomerAuthGuard)
+  @RateLimit({ limit: 20, windowSeconds: 60 })
+  createReview(@Req() req: CustomerRequest, @Body() dto: CreateProductReviewDto) {
+    return this.storefrontService.createReview(
+      req.customerTenantId!,
+      req.customerUser!.sub,
+      dto,
+    );
+  }
+
+  @Get('products/:productId/reviews')
+  async getProductReviews(
+    @Headers() headers: Record<string, any>,
+    @Param('productId') productId: string,
+    @Query('rating') rating?: string,
+  ) {
+    const tenantId = await this.tenantResolver.resolveTenantId(headers);
+    const parsedRating = rating ? Number(rating) : undefined;
+    return this.storefrontService.getProductReviews(tenantId, productId, parsedRating);
+  }
+
+  @Get('reviews/testimonials')
+  async getTestimonials(
+    @Headers() headers: Record<string, any>,
+    @Query('limit') limit?: string,
+  ) {
+    const tenantId = await this.tenantResolver.resolveTenantId(headers);
+    const parsedLimit = limit ? Math.min(12, Math.max(1, Number(limit))) : 6;
+    return this.storefrontService.getRecentPublicTestimonials(tenantId, parsedLimit);
+  }
+}
+
+@Controller('storefront-reviews')
+export class StorefrontAdminReviewController {
+  constructor(private readonly storefrontService: StorefrontService) {}
+
+  @Get()
+  @RequirePermissions('product.view')
+  listReviews(@Req() req: AppRequest) {
+    return this.storefrontService.getAdminReviews(req.tenant_id!);
+  }
+
+  @Patch(':id')
+  @RequirePermissions('product.edit')
+  moderateReview(
+    @Param('id') id: string,
+    @Body() dto: ModerateReviewDto,
+    @Req() req: AppRequest,
+  ) {
+    return this.storefrontService.moderateReview(req.tenant_id!, id, dto);
+  }
+}

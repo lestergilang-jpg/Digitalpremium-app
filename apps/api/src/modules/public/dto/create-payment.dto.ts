@@ -1,4 +1,4 @@
-import { IsEmail, IsNotEmpty, IsOptional, IsPhoneNumber, IsString } from 'class-validator';
+import { IsEmail, IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator';
 
 export class CreatePaymentDto {
   @IsString()
@@ -24,4 +24,8 @@ export class CreatePaymentDto {
   @IsString()
   @IsOptional()
   flash_sale_item_id?: string;
+
+  @IsOptional()
+  @IsIn(['WALLET', 'GATEWAY'])
+  payment_method?: 'WALLET' | 'GATEWAY';
 }

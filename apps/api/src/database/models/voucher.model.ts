@@ -35,6 +35,9 @@ export interface VoucherAttributes {
   bundle_order_id?: string | null;
   allocated_price?: number | null;
   flash_sale_item_id?: string | null;
+  customer_account_id?: string | null;
+  storefront_order_id?: string | null;
+  payment_method?: string;
   product_variant?: ProductVariantAttributes;
   transaction?: TransactionAttributes;
   used_at?: Date | null;
@@ -61,6 +64,9 @@ interface VoucherCreationAttributes
     | 'bundle_order_id'
     | 'allocated_price'
     | 'flash_sale_item_id'
+    | 'customer_account_id'
+    | 'storefront_order_id'
+    | 'payment_method'
     | 'used_at'
     | 'created_at'
     | 'updated_at'
@@ -160,4 +166,16 @@ export class Voucher extends Model<VoucherAttributes, VoucherCreationAttributes>
 
   @Column(DataType.BIGINT)
   declare flash_sale_item_id?: string | null;
+
+  @Column(DataType.UUID)
+  declare customer_account_id?: string | null;
+
+  @Column(DataType.UUID)
+  declare storefront_order_id?: string | null;
+
+  @Column({
+    type: DataType.STRING(20),
+    defaultValue: 'GATEWAY',
+  })
+  declare payment_method?: string;
 }

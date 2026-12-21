@@ -426,7 +426,9 @@ export default function RedeemPage() {
                   <div>
                     <div className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-widest text-primary mb-2">
                       <Layers className="size-4" />
-                      <span>Paket Bundling ({(result.items || []).length} Akun)</span>
+                      <span>
+                        {result.is_cart_order ? 'Pesanan Keranjang' : 'Paket Bundling'} ({(result.items || []).length} Akun)
+                      </span>
                     </div>
                     <h4 className="text-3xl md:text-4xl font-black text-foreground tracking-tight">
                       {result.bundle_order.bundle?.name || 'Paket Bundling'}

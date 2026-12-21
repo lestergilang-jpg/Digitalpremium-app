@@ -30,6 +30,8 @@ export interface Product {
   variants: ProductVariant[]
   categories?: ProductCategory[]
   total_sales?: number
+  avg_rating?: number
+  review_count?: number
 }
 
 export function useProducts(tenantId: string | null) {

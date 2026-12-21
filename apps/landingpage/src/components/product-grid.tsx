@@ -1,6 +1,6 @@
 'use client'
 
-import { Package, Zap, ArrowRight, ShieldCheck } from 'lucide-react'
+import { Package, Zap, ArrowRight, ShieldCheck, Star } from 'lucide-react'
 import { Product } from '@/hooks/use-products'
 import { formatDuration, formatCurrency } from '@/lib/format'
 import Link from 'next/link'
@@ -83,9 +83,18 @@ export function ProductGrid({ products }: ProductGridProps) {
                   <h3 className="text-3xl font-black transition-colors text-foreground group-hover:text-primary">
                     {product.name}
                   </h3>
-                  <div className="flex items-center gap-1.5 mt-1">
-                    <Zap className="size-3 fill-current text-primary" />
-                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Aktivasi Instan</span>
+                  <div className="flex items-center gap-3 mt-1.5 flex-wrap">
+                    <div className="flex items-center gap-1.5">
+                      <Zap className="size-3 fill-current text-primary" />
+                      <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Aktivasi Instan</span>
+                    </div>
+                    {(product.review_count ?? 0) > 0 && (
+                      <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-500 text-[10px] font-black">
+                        <Star className="size-3 fill-current" />
+                        <span>{Number(product.avg_rating || 0).toFixed(1)}</span>
+                        <span className="text-muted-foreground font-semibold">({product.review_count})</span>
+                      </div>
+                    )}
                   </div>
                 </div>
 

@@ -72,6 +72,7 @@ import { PromoService } from '../promo/promo.service';
 import { TaskQueueService } from '../task-queue/task-queue.service';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { SocketGateway } from '../socket/socket.gateway';
+import { StorefrontService } from '../storefront/storefront.service';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { CreateBundlePaymentDto } from './dto/create-bundle-payment.dto';
 import {
@@ -138,6 +139,7 @@ export class PublicService {
     private readonly socketGateway: SocketGateway,
     private readonly taskQueueService: TaskQueueService,
     private readonly flashSaleService: FlashSaleService,
+    private readonly storefrontService: StorefrontService,
     @Inject(SHORT_URL_REPOSITORY)
     private readonly shortUrlRepository: typeof ShortUrl,
     @Inject(ACCOUNT_SESSION_REPOSITORY)
@@ -431,14 +433,15 @@ export class PublicService {
         salesMap.set(String(row.product_id), Number(row.total_sales));
       });
 
-      // Merge total_sales & active flash sale metadata into each product
-      const { itemMap: flashSaleMap } = await this.flashSaleService.getActiveFlashSaleMap(
-        tenantId,
-        transaction,
-      );
+      // Merge total_sales, ratings & active flash sale metadata into each product
+      const [{ itemMap: flashSaleMap }, ratingMap] = await Promise.all([
+        this.flashSaleService.getActiveFlashSaleMap(tenantId, transaction),
+        this.storefrontService.getProductRatingSummaryMap(tenantId, transaction),
+      ]);
 
       const result = products.map((p) => {
         const plain = p.toJSON() as any;
+        const ratingInfo = ratingMap.get(String(p.id));
         const variants = Array.isArray(plain.variants)
           ? plain.variants.map((v: any) => ({
               ...v,
@@ -449,6 +452,8 @@ export class PublicService {
           ...plain,
           variants,
           total_sales: salesMap.get(String(p.id)) ?? 0,
+          avg_rating: ratingInfo?.avg_rating ?? 0,
+          review_count: ratingInfo?.review_count ?? 0,
         };
       });
 
@@ -1167,10 +1172,11 @@ export class PublicService {
 
   // ─── CREATE PAYMENT ─────────────────────────────────────────────────────────
 
-  async createPayment(tenantId: string, dto: CreatePaymentDto) {
+  async createPayment(tenantId: string, dto: CreatePaymentDto, customerAccountId?: string) {
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
+      await this.storefrontService.ensureStorefrontSchema(tenantId, transaction);
 
       // 1. Get variant
       const variant = await this.productVariantRepository.findByPk(
@@ -1271,17 +1277,39 @@ export class PublicService {
 
       const productFullName = `${(variant as any).product?.name ?? 'Produk'} - ${variant.name}`;
 
-      // 3b. Free checkout bypass (total bayar Rp 0 — saldo/promo menutupi 100% harga)
+      // 3a. Wallet Instant Payment (jika user login dan memilih WALLET)
+      let paidWithWalletAmount = 0;
+      if (dto.payment_method === 'WALLET') {
+        if (!customerAccountId) {
+          throw new UnauthorizedException('Silakan login dengan akun Google untuk membayar menggunakan Saldo Akun');
+        }
+        if (grossAmount > 0) {
+          await this.storefrontService.debitWalletInTx(transaction, {
+            customerId: customerAccountId,
+            amount: grossAmount,
+            type: 'PURCHASE',
+            referenceType: 'ORDER',
+            referenceId: orderId,
+            idempotencyKey: `order:${orderId}:wallet`,
+            description: `Pembelian ${productFullName} (${orderId})`,
+          });
+          paidWithWalletAmount = grossAmount;
+          grossAmount = 0;
+        }
+      }
+
+      // 3b. Free checkout or 100% Wallet payment bypass (total gateway bayar Rp 0)
       if (grossAmount === 0) {
+        const finalRecordedPrice = paidWithWalletAmount > 0 ? paidWithWalletAmount : 0;
         const txn = await this.transactionRepository.create(
           {
             id: orderId,
             customer: dto.buyer_name,
             platform: 'landing',
-            total_price: 0,
+            total_price: finalRecordedPrice,
             mdr_fee: 0,
             platform_fee: 0,
-            net_profit: 0,
+            net_profit: finalRecordedPrice,
           },
           { transaction },
         );
@@ -1311,8 +1339,10 @@ export class PublicService {
             expired_at: voucherExpiry,
             promo_code_id: promoCodeId,
             discount_amount: discountAmount,
-            allocated_price: flashSaleItemId ? 0 : null,
+            allocated_price: paidWithWalletAmount > 0 ? paidWithWalletAmount : (flashSaleItemId ? 0 : null),
             flash_sale_item_id: flashSaleItemId,
+            customer_account_id: customerAccountId || null,
+            payment_method: paidWithWalletAmount > 0 ? 'WALLET' : 'PROMO',
           },
           { transaction },
         );
@@ -1363,7 +1393,7 @@ export class PublicService {
             .handleOrderEvent(tenantId, {
               buyerWhatsapp: dto.buyer_whatsapp,
               transactionId: txn.id,
-              totalPrice: 0,
+              totalPrice: paidWithWalletAmount,
               isPaid: true,
             })
             .catch(() => {});
@@ -1398,9 +1428,10 @@ export class PublicService {
           order_id: orderId,
           voucher_code: createdVoucher.id,
           is_free_checkout: true,
+          is_wallet_payment: paidWithWalletAmount > 0,
           payment_url: null,
           qris_string: '',
-          amount: 0,
+          amount: paidWithWalletAmount,
           promo_remaining_balance: promoRemainingBalance,
         };
       }
@@ -1454,6 +1485,8 @@ export class PublicService {
           discount_amount: discountAmount,
           allocated_price: flashSaleItemId ? grossAmount : null,
           flash_sale_item_id: flashSaleItemId,
+          customer_account_id: customerAccountId || null,
+          payment_method: 'GATEWAY',
         },
         { transaction },
       );
@@ -2059,6 +2092,34 @@ export class PublicService {
     try {
       await this.postgresProvider.setSchema(tenantId, dbTransaction);
 
+      // Handle Wallet Topup webhook (TOPUP-TENANTID-...)
+      if (String(orderId || '').startsWith('TOPUP-')) {
+        const handled = await this.storefrontService.processWalletTopupNotify(
+          tenantId,
+          orderId,
+          transactionStatus,
+          dbTransaction,
+        );
+        await dbTransaction.commit();
+        if (handled) return { ok: true };
+        return { ok: true };
+      }
+
+      // Handle Multi-Item Cart Order webhook (CART-TENANTID-...)
+      if (String(orderId || '').startsWith('CART-')) {
+        const cartRes = await this.storefrontService.processCartOrderNotify(
+          tenantId,
+          orderId,
+          transactionStatus,
+          dbTransaction,
+        );
+        await dbTransaction.commit();
+        if (cartRes.paidNotifyPayload) {
+          this.storefrontService.dispatchCartOrderNotifications(tenantId, cartRes.paidNotifyPayload);
+        }
+        return { ok: true };
+      }
+
       // Lock bundle_order row first to serialize concurrent DOKU webhooks
       await this.postgresProvider.rawQuery(
         `SELECT id FROM bundle_order WHERE payment_id = :orderId FOR UPDATE`,
@@ -2385,6 +2446,20 @@ export class PublicService {
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
 
+      if (orderId.startsWith('TOPUP-')) {
+        const topupStatus = await this.storefrontService.getTopupStatus(tenantId, orderId, transaction);
+        await transaction.commit();
+        if (!topupStatus) throw new NotFoundException('Top up tidak ditemukan');
+        return topupStatus;
+      }
+
+      if (orderId.startsWith('CART-')) {
+        const cartStatus = await this.storefrontService.getCartOrderStatus(tenantId, orderId, transaction);
+        await transaction.commit();
+        if (!cartStatus) throw new NotFoundException('Pesanan keranjang tidak ditemukan');
+        return cartStatus;
+      }
+
       const bundleOrder = await this.bundleOrderRepository.findOne({
         where: { payment_id: orderId },
         transaction,
@@ -2465,6 +2540,59 @@ export class PublicService {
     };
   }
 
+  private async fetchFormattedChildVouchers(
+    whereClause: Record<string, any>,
+    transaction: any,
+  ) {
+    const childVouchers = await this.voucherRepository.findAll({
+      where: whereClause,
+      include: [
+        {
+          model: ProductVariant,
+          as: 'product_variant',
+          include: [
+            { model: Product, as: 'product' },
+            { model: Tutorial, as: 'tutorial' },
+          ],
+        },
+        {
+          model: TransactionItem,
+          as: 'transaction_item',
+          include: [
+            {
+              model: AccountUser,
+              as: 'user',
+              include: [
+                {
+                  model: Account,
+                  as: 'account',
+                  include: [{ model: Email, as: 'email' }],
+                },
+                {
+                  model: AccountProfile,
+                  as: 'profile',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      order: [['created_at', 'ASC'], ['id', 'ASC']],
+      transaction,
+    });
+
+    const items = childVouchers.map((cv) => {
+      const { account, is_expired } = this.formatVoucherAccountData(cv);
+      return {
+        voucher: this.sanitizePublicVoucher(cv),
+        account,
+        is_expired,
+      };
+    });
+
+    return { childVouchers, items };
+  }
+
   async getVoucher(tenantId: string, code: string) {
     const normalizedCode = (code || '').trim();
     if (normalizedCode.length < 6) {
@@ -2474,6 +2602,54 @@ export class PublicService {
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
 
+      // 0. Check if code refers to a storefront cart order (CART-...)
+      if (normalizedCode.toUpperCase().startsWith('CART-')) {
+        await this.storefrontService.ensureStorefrontSchema(tenantId, transaction);
+        const cartRows = (await this.postgresProvider.rawQuery(
+          `SELECT * FROM storefront_order WHERE UPPER(order_number) = UPPER(:code) LIMIT 1`,
+          { replacements: { code: normalizedCode }, type: QueryTypes.SELECT, transaction },
+        )) as unknown as any[];
+
+        const cartOrder = cartRows?.[0];
+        if (cartOrder) {
+          const { childVouchers, items } = await this.fetchFormattedChildVouchers(
+            { storefront_order_id: cartOrder.id },
+            transaction,
+          );
+          const anyUnused = childVouchers.some((v) => v.status === 'UNUSED');
+          const anyUsed = childVouchers.some((v) => v.status === 'USED');
+          const derivedStatus = anyUnused ? (anyUsed ? 'PARTIAL' : 'UNUSED') : (anyUsed ? 'USED' : 'EXPIRED');
+
+          await transaction.commit();
+          return {
+            is_cart_order: true,
+            is_bundle: true,
+            order: {
+              id: cartOrder.id,
+              order_number: cartOrder.order_number,
+              total_amount: Number(cartOrder.total_amount || 0),
+              wallet_amount_used: Number(cartOrder.wallet_amount_used || 0),
+              payment_method: cartOrder.payment_method,
+              payment_status: cartOrder.payment_status,
+              paid_at: cartOrder.paid_at,
+              status: derivedStatus,
+            },
+            bundle_order: {
+              id: cartOrder.order_number,
+              payment_status: cartOrder.payment_status,
+              status: derivedStatus,
+              buyer_name: cartOrder.buyer_name
+                ? maskBuyerName(String(cartOrder.buyer_name), 'ASTERISK', 'landing')
+                : null,
+              bundle: {
+                name: `Pesanan Keranjang (${childVouchers.length} Voucher)`,
+              },
+            },
+            items,
+          };
+        }
+      }
+
       // 1. Check if code refers to a bundle order (BND-...)
       const bundleOrder = await this.bundleOrderRepository.findOne({
         where: { id: { [Op.iLike]: normalizedCode } },
@@ -2482,51 +2658,10 @@ export class PublicService {
       });
 
       if (bundleOrder) {
-        const childVouchers = await this.voucherRepository.findAll({
-          where: { bundle_order_id: bundleOrder.id },
-          include: [
-            {
-              model: ProductVariant,
-              as: 'product_variant',
-              include: [
-                { model: Product, as: 'product' },
-                { model: Tutorial, as: 'tutorial' },
-              ],
-            },
-            {
-              model: TransactionItem,
-              as: 'transaction_item',
-              include: [
-                {
-                  model: AccountUser,
-                  as: 'user',
-                  include: [
-                    {
-                      model: Account,
-                      as: 'account',
-                      include: [{ model: Email, as: 'email' }],
-                    },
-                    {
-                      model: AccountProfile,
-                      as: 'profile',
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          order: [['created_at', 'ASC'], ['id', 'ASC']],
+        const { items } = await this.fetchFormattedChildVouchers(
+          { bundle_order_id: bundleOrder.id },
           transaction,
-        });
-
-        const items = childVouchers.map((cv) => {
-          const { account, is_expired } = this.formatVoucherAccountData(cv);
-          return {
-            voucher: this.sanitizePublicVoucher(cv),
-            account,
-            is_expired,
-          };
-        });
+        );
 
         await transaction.commit();
         return {
@@ -3069,11 +3204,117 @@ export class PublicService {
     };
   }
 
+  private async redeemGroupVouchers(
+    tenantId: string,
+    transaction: any,
+    options: {
+      whereClause: Record<string, any>;
+      orderCode: string;
+      emptyMessage: string;
+      successNoun: string;
+      buyerWhatsapp?: string | null;
+      isCartOrder?: boolean;
+      beforeCommit?: () => Promise<void>;
+    },
+  ) {
+    const childVouchers = await this.voucherRepository.findAll({
+      where: options.whereClause,
+      include: [
+        {
+          model: ProductVariant,
+          as: 'product_variant',
+          include: [{ model: Product, as: 'product' }],
+        },
+      ],
+      order: [['created_at', 'ASC'], ['id', 'ASC']],
+      transaction,
+    });
+
+    const unredeemed = childVouchers.filter(
+      v => v.status === 'UNUSED' && v.payment_status === 'PAID',
+    );
+
+    if (unredeemed.length === 0) {
+      throw new BadRequestException(options.emptyMessage);
+    }
+
+    const redeemedResults: any[] = [];
+    const accountsForTasks: Account[] = [];
+
+    for (const cv of unredeemed) {
+      const res = await this.redeemSingleVoucherInTransaction(cv, transaction);
+      redeemedResults.push(res);
+      if (res.updatedAccountForTasks) {
+        accountsForTasks.push(res.updatedAccountForTasks);
+      }
+    }
+
+    if (options.beforeCommit) {
+      await options.beforeCommit();
+    }
+    await transaction.commit();
+
+    for (const acc of accountsForTasks) {
+      this.accountService
+        .registerAutomaticTasks(tenantId, acc)
+        .catch(err =>
+          this.logger.error(
+            `Failed to register automatic tasks after group redeem for account ${acc.id}: ${err.message}`,
+          ),
+        );
+    }
+
+    if (options.buyerWhatsapp) {
+      this.crmSyncService
+        .syncCustomerDirectory(tenantId, { filterWaE164: options.buyerWhatsapp })
+        .catch(() => {});
+    }
+
+    return {
+      is_bundle: true,
+      ...(options.isCartOrder ? { is_cart_order: true } : {}),
+      bundle_code: options.orderCode,
+      message: `${redeemedResults.length} ${options.successNoun} berhasil diredeem!`,
+      items: redeemedResults.map(r => ({
+        voucher_code: r.voucher_code,
+        access_token: r.access_token,
+        expired_at: r.expired_at,
+        email: r.email,
+        password: r.password,
+        profile_name: r.profile_name,
+      })),
+    };
+  }
+
   async redeemVoucher(tenantId: string, dto: RedeemVoucherDto) {
     const normalizedCode = (dto.voucher_code || '').trim();
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
+
+      // 0. Check if voucher_code is a storefront cart order number (CART-...)
+      if (normalizedCode.toUpperCase().startsWith('CART-')) {
+        await this.storefrontService.ensureStorefrontSchema(tenantId, transaction);
+        const cartRows = (await this.postgresProvider.rawQuery(
+          `SELECT * FROM storefront_order WHERE UPPER(order_number) = UPPER(:code) LIMIT 1 FOR UPDATE`,
+          { replacements: { code: normalizedCode }, type: QueryTypes.SELECT, transaction },
+        )) as unknown as any[];
+
+        const cartOrder = cartRows?.[0];
+        if (cartOrder) {
+          if (cartOrder.payment_status !== 'PAID') {
+            throw new BadRequestException('Pembayaran pesanan keranjang belum selesai.');
+          }
+          return await this.redeemGroupVouchers(tenantId, transaction, {
+            whereClause: { storefront_order_id: cartOrder.id },
+            orderCode: cartOrder.order_number,
+            emptyMessage: 'Semua voucher di pesanan keranjang ini sudah diredeem atau sudah kadaluarsa.',
+            successNoun: 'voucher pesanan keranjang',
+            buyerWhatsapp: cartOrder.buyer_whatsapp,
+            isCartOrder: true,
+          });
+        }
+      }
 
       // 1. Check if voucher_code is a bundle code (BND-...)
       const bundleOrder = await this.bundleOrderRepository.findOne({
@@ -3086,73 +3327,16 @@ export class PublicService {
         if (bundleOrder.payment_status !== 'PAID') {
           throw new BadRequestException('Pembayaran paket bundle belum selesai.');
         }
-
-        const childVouchers = await this.voucherRepository.findAll({
-          where: { bundle_order_id: bundleOrder.id },
-          include: [
-            {
-              model: ProductVariant,
-              as: 'product_variant',
-              include: [{ model: Product, as: 'product' }],
-            },
-          ],
-          order: [['created_at', 'ASC'], ['id', 'ASC']],
-          transaction,
+        return await this.redeemGroupVouchers(tenantId, transaction, {
+          whereClause: { bundle_order_id: bundleOrder.id },
+          orderCode: bundleOrder.id,
+          emptyMessage: 'Semua layanan di paket bundle ini sudah diredeem atau sudah kadaluarsa.',
+          successNoun: 'layanan paket bundle',
+          buyerWhatsapp: bundleOrder.buyer_whatsapp,
+          beforeCommit: async () => {
+            await bundleOrder.update({ status: 'USED' }, { transaction });
+          },
         });
-
-        const unredeemed = childVouchers.filter(
-          v => v.status === 'UNUSED' && v.payment_status === 'PAID',
-        );
-
-        if (unredeemed.length === 0) {
-          throw new BadRequestException(
-            'Semua layanan di paket bundle ini sudah diredeem atau sudah kadaluarsa.',
-          );
-        }
-
-        const redeemedResults: any[] = [];
-        const accountsForTasks: Account[] = [];
-
-        for (const cv of unredeemed) {
-          const res = await this.redeemSingleVoucherInTransaction(cv, transaction);
-          redeemedResults.push(res);
-          if (res.updatedAccountForTasks) {
-            accountsForTasks.push(res.updatedAccountForTasks);
-          }
-        }
-
-        await bundleOrder.update({ status: 'USED' }, { transaction });
-        await transaction.commit();
-
-        for (const acc of accountsForTasks) {
-          this.accountService
-            .registerAutomaticTasks(tenantId, acc)
-            .catch(err =>
-              this.logger.error(
-                `Failed to register automatic tasks after bundle redeem for account ${acc.id}: ${err.message}`,
-              ),
-            );
-        }
-
-        if (bundleOrder.buyer_whatsapp) {
-          this.crmSyncService
-            .syncCustomerDirectory(tenantId, { filterWaE164: bundleOrder.buyer_whatsapp })
-            .catch(() => {});
-        }
-
-        return {
-          is_bundle: true,
-          bundle_code: bundleOrder.id,
-          message: `${redeemedResults.length} layanan paket bundle berhasil diredeem!`,
-          items: redeemedResults.map(r => ({
-            voucher_code: r.voucher_code,
-            access_token: r.access_token,
-            expired_at: r.expired_at,
-            email: r.email,
-            password: r.password,
-            profile_name: r.profile_name,
-          })),
-        };
       }
 
       // 2. Single voucher redeem

@@ -2,8 +2,10 @@
 
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { X, ShieldCheck, Loader2, AlertCircle, Shield, ReceiptText, Zap } from 'lucide-react'
+import { X, ShieldCheck, Loader2, AlertCircle, Shield, ReceiptText, Zap, Wallet } from 'lucide-react'
 import { Product, ProductVariant } from '@/hooks/use-products'
+import { useCustomerAuth } from '@/hooks/use-customer-auth'
+import { GoogleLoginButton } from '@/components/google-login-button'
 import { api } from '@/lib/api'
 import { QrisModal } from './qris-modal'
 import { toast } from 'sonner'
@@ -43,13 +45,21 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
   const [promoError, setPromoError] = useState('')
   const [showCloseConfirm, setShowCloseConfirm] = useState(false)
   const [qrisData, setQrisData] = useState<{ isOpen: boolean; qrString: string; orderId: string; amount: number; productName: string } | null>(null)
+  const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'GATEWAY'>('GATEWAY')
   const { addNotification } = useNotification()
+  const { customer, refreshProfile } = useCustomerAuth()
   
-  // Handle initial data population and local storage
+  // Handle initial data population and local storage / logged-in Google account
   useEffect(() => {
     if (isOpen) {
       if (initialData?.formData) {
         setFormData(initialData.formData);
+      } else if (customer) {
+        setFormData(prev => ({
+          name: (customer.full_name && customer.full_name !== '-') ? customer.full_name : prev.name,
+          email: customer.email || prev.email,
+          whatsapp: customer.whatsapp || prev.whatsapp,
+        }))
       } else {
         const saved = localStorage.getItem('checkout_buyer_info');
         if (saved) {
@@ -72,7 +82,7 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
         setStep(2);
       }
     }
-  }, [isOpen, initialData])
+  }, [isOpen, initialData, customer])
 
   // Reset state when variant changes or modal opens
   useEffect(() => {
@@ -88,6 +98,13 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
   const flashSale = variant?.flash_sale ?? null
   const effectivePrice = flashSale ? flashSale.flash_price : (variant?.price || 0)
   const finalTotal = Math.max(0, effectivePrice - (promoData?.discount_amount || 0))
+  const canPayWithWallet = Boolean(customer) && (customer?.wallet_balance || 0) >= finalTotal && finalTotal > 0
+
+  useEffect(() => {
+    if (!canPayWithWallet && paymentMethod === 'WALLET') {
+      setPaymentMethod('GATEWAY')
+    }
+  }, [canPayWithWallet, paymentMethod])
 
   const shakeAnimation = {
     x: [0, -10, 10, -10, 10, 0],
@@ -203,10 +220,16 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
         buyer_whatsapp: formData.whatsapp,
         promo_code: finalPromoCode,
         flash_sale_item_id: variant.flash_sale?.flash_sale_item_id,
+        payment_method: canPayWithWallet ? paymentMethod : 'GATEWAY',
       })
 
       if (data.is_free_checkout && data.voucher_code) {
-        toast.success('Voucher berhasil diterbitkan menggunakan saldo promo!')
+        if (data.is_wallet_payment) {
+          await refreshProfile()
+          toast.success('Pembayaran saldo berhasil! Voucher instan diterbitkan.')
+        } else {
+          toast.success('Voucher berhasil diterbitkan menggunakan saldo promo!')
+        }
         if (typeof data.promo_remaining_balance === 'number' && data.promo_remaining_balance > 0) {
           toast.info(`Sisa saldo kode promo Anda: ${formatCurrency(data.promo_remaining_balance)}`)
         }
@@ -359,14 +382,57 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                           </div>
                         </div>
 
-                        <div className="p-4 bg-primary/10/50 rounded-2xl border border-primary/20/50 flex items-center gap-3">
-                          <div className="bg-primary p-1.5 rounded-full shrink-0">
-                            <AlertCircle className="size-3.5 text-primary-foreground" />
+                        {!customer ? (
+                          <div className="p-4 bg-muted/40 rounded-2xl border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <p className="text-xs text-muted-foreground font-medium">
+                              Masuk dengan Google agar data terisi otomatis &amp; bisa bayar instan pakai Saldo Akun.
+                            </p>
+                            <GoogleLoginButton label="Masuk Google" className="shrink-0" />
                           </div>
-                          <p className="text-xs text-primary font-medium leading-relaxed">
-                            Metode pembayaran QRIS (Dukungan Semua Bank & E-Wallet) tersedia.
-                          </p>
-                        </div>
+                        ) : (
+                          <div className="p-4 bg-primary/5 rounded-2xl border border-primary/20 space-y-2.5">
+                            <p className="text-xs font-black uppercase tracking-wider text-foreground">
+                              Pilih Metode Pembayaran
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <button
+                                type="button"
+                                disabled={!canPayWithWallet}
+                                onClick={() => setPaymentMethod('WALLET')}
+                                className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                  paymentMethod === 'WALLET'
+                                    ? 'border-primary bg-primary/10'
+                                    : 'border-border bg-background hover:bg-muted/40'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2">
+                                  <Wallet className="size-4 text-primary" />
+                                  <span className="text-xs font-black text-foreground">Saldo Akun (Instan)</span>
+                                </div>
+                                <p className="text-[11px] text-muted-foreground mt-1">
+                                  Saldo: {formatCurrency(customer.wallet_balance || 0)}
+                                </p>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPaymentMethod('GATEWAY')}
+                                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                                  paymentMethod === 'GATEWAY'
+                                    ? 'border-primary bg-primary/10'
+                                    : 'border-border bg-background hover:bg-muted/40'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2">
+                                  <ShieldCheck className="size-4 text-primary" />
+                                  <span className="text-xs font-black text-foreground">QRIS / DOKU</span>
+                                </div>
+                                <p className="text-[11px] text-muted-foreground mt-1">
+                                  Semua Bank &amp; E-Wallet
+                                </p>
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </motion.div>
 
                       <div className="lg:col-span-2">
@@ -496,12 +562,16 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                       <h3 className="text-2xl font-black text-foreground tracking-tight">
                         {finalTotal === 0
                           ? 'Klaim Voucher Gratis'
-                          : 'Pembayaran Aman'}
+                          : paymentMethod === 'WALLET' && canPayWithWallet
+                            ? 'Bayar Instan dengan Saldo Akun'
+                            : 'Pembayaran Aman'}
                       </h3>
                       <p className="text-muted-foreground text-sm font-medium leading-relaxed">
                         {finalTotal === 0
                           ? 'Pesanan ini 100% ditanggung saldo kode promo Anda. Voucher akan langsung diterbitkan tanpa pembayaran DOKU.'
-                          : 'Anda akan dialihkan ke DOKU Gateway untuk menyelesaikan pembayaran secara aman.'}
+                          : paymentMethod === 'WALLET' && canPayWithWallet
+                            ? 'Saldo dompet akun Anda mencukupi. Klik tombol di bawah untuk memotong saldo dan menerbitkan voucher secara instan!'
+                            : 'Anda akan dialihkan ke DOKU Gateway untuk menyelesaikan pembayaran secara aman.'}
                       </p>
                     </div>
 
@@ -521,7 +591,9 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                         {isLoading ? <Loader2 className="size-5 animate-spin" /> : (
                           finalTotal === 0
                             ? 'Terbitkan Voucher Sekarang'
-                            : 'Lanjutkan'
+                            : paymentMethod === 'WALLET' && canPayWithWallet
+                              ? `Bayar Instan (${formatCurrency(finalTotal)})`
+                              : 'Lanjutkan'
                         )}
                       </button>
                       <button 

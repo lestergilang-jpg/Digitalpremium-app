@@ -2,11 +2,13 @@ import axios from 'axios'
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000'
 
+export const CUSTOMER_TOKEN_STORAGE_KEY = 'customer_auth_token'
+
 export const api = axios.create({
   baseURL: API_BASE_URL,
 })
 
-// Add interceptor to automatically add the x-tenant-id header
+// Add interceptor to automatically add the x-tenant-id and customer Authorization headers
 api.interceptors.request.use((config) => {
   if (typeof window !== 'undefined') {
     const hostname = window.location.hostname
@@ -26,6 +28,11 @@ api.interceptors.request.use((config) => {
         config.headers['x-tenant-id'] = tenant
         localStorage.setItem('last_tenant', tenant)
       }
+    }
+
+    const customerToken = localStorage.getItem(CUSTOMER_TOKEN_STORAGE_KEY)
+    if (customerToken && !config.headers['Authorization']) {
+      config.headers['Authorization'] = `Bearer ${customerToken}`
     }
   }
   return config

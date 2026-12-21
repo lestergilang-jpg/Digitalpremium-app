@@ -95,13 +95,15 @@ function SuccessContent() {
             const bundleName = bundleOrder.bundle?.name || 'Paket Bundling'
             addNotification({
               type: 'success',
-              title: 'Pembayaran Bundle Berhasil!',
-              message: `Kode bundle ${bundleName} siap diklaim.`,
+              title: res.data?.is_cart_order ? 'Pembayaran Keranjang Berhasil!' : 'Pembayaran Bundle Berhasil!',
+              message: res.data?.is_cart_order
+                ? `${bundleName} siap diklaim.`
+                : `Kode bundle ${bundleName} siap diklaim.`,
               data: {
                 orderId: targetOrderId || undefined,
                 productName: bundleName,
                 voucherCode: code,
-                price: bundleOrder.bundle?.bundle_price || 0,
+                price: res.data?.order?.total_amount ?? bundleOrder.bundle?.bundle_price ?? 0,
               },
             })
             return

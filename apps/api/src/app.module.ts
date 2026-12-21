@@ -49,6 +49,7 @@ import { ShiftModule } from './modules/shift/shift.module';
 import { ShopModule } from './modules/shop/shop.module';
 import { SocketModule } from './modules/socket/socket.module';
 import { StatisticModule } from './modules/statistic/statistic.module';
+import { StorefrontModule } from './modules/storefront/storefront.module';
 import { TaskQueueModule } from './modules/task-queue/task-queue.module';
 import { TenantModule } from './modules/tenant/tenant.module';
 import { TransactionModule } from './modules/transaction/transaction.module';
@@ -103,6 +104,7 @@ import { WithdrawalModule } from './modules/withdrawal/withdrawal.module';
     StatisticModule,
     EmailForwardModule,
     PublicModule,
+    StorefrontModule,
     VoucherModule,
     SettingModule,
     EmailMessageModule,

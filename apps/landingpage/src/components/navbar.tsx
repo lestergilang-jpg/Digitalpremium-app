@@ -2,17 +2,21 @@
 
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Menu, X, ShoppingBag, Home, Package, Key, Crown, BookOpen, FileText, Bell, Clock } from 'lucide-react'
+import { Menu, X, ShoppingBag, Home, Package, Key, Crown, BookOpen, FileText, Bell, Clock, ShoppingCart, Wallet, User } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useTenant } from '@/hooks/use-tenant'
+import { useCustomerAuth } from '@/hooks/use-customer-auth'
+import { useCart } from '@/hooks/use-cart'
 import { useSettings } from '@/hooks/use-settings'
+import { formatCurrency } from '@/lib/format'
 import { sanitizeSvgMarkup } from '@/lib/sanitize'
 import { api } from '@/lib/api'
 import type { LandingNavbarConfig } from '@volvecapital/shared/types'
 import { useNotification } from '@/hooks/use-notification'
 import { NotificationPopover } from './notification-popover'
 import { ThemeToggle } from './theme-toggle'
+import { GoogleLoginButton } from './google-login-button'
 import dynamic from 'next/dynamic'
 import { Product, ProductVariant } from '@/hooks/use-products'
 
@@ -30,6 +34,8 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
   const [heroBg, setHeroBg] = useState<string | null>(null)
   const pathname = usePathname()
   const { tenantId } = useTenant()
+  const { customer } = useCustomerAuth()
+  const { totalItems, setIsOpen: setCartOpen } = useCart()
   const [isNotifOpen, setIsNotifOpen] = useState(false)
   const { unreadCount } = useNotification()
 
@@ -199,9 +205,26 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
             ))}
           </div>
           
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
             {/* Theme Toggle */}
             <ThemeToggle />
+
+            {/* Cart Button */}
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              aria-label="Keranjang Belanja"
+              className={`size-11 flex items-center justify-center rounded-xl transition-all relative cursor-pointer ${
+                isTransparent ? 'text-white bg-background/10 hover:bg-background/20' : 'text-foreground bg-muted/50 hover:bg-muted'
+              }`}
+            >
+              <ShoppingCart className="size-5" />
+              {totalItems > 0 && (
+                <span className="absolute -top-1 -right-1 size-5 bg-primary text-primary-foreground text-[10px] font-black flex items-center justify-center rounded-full border-2 border-background">
+                  {totalItems}
+                </span>
+              )}
+            </button>
 
             {/* Notification Bell */}
             <div className="relative">
@@ -226,19 +249,66 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
               />
             </div>
 
+            {customer ? (
+              <Link
+                href="/account"
+                className="flex items-center gap-2.5 px-3.5 py-2 rounded-2xl border border-border bg-background/80 hover:bg-muted transition-all"
+              >
+                {customer.avatar_url ? (
+                  <img
+                    src={customer.avatar_url}
+                    alt={customer.full_name}
+                    referrerPolicy="no-referrer"
+                    className="size-7 rounded-full object-cover"
+                  />
+                ) : (
+                  <div className="size-7 rounded-full bg-primary/15 text-primary flex items-center justify-center">
+                    <User className="size-4" />
+                  </div>
+                )}
+                <div className="text-left leading-tight">
+                  <p className="text-[11px] font-black text-foreground max-w-[96px] truncate">
+                    {customer.full_name}
+                  </p>
+                  <p className="text-[10px] font-bold text-primary flex items-center gap-1">
+                    <Wallet className="size-2.5" />
+                    {formatCurrency(customer.wallet_balance || 0)}
+                  </p>
+                </div>
+              </Link>
+            ) : (
+              <GoogleLoginButton label="Masuk" className="px-3.5 py-2.5 rounded-2xl" />
+            )}
+
             <Link 
               href="/product"
-              className="flex items-center gap-2 px-6 py-3 bg-gradient-to-br from-primary to-primary/80 text-primary-foreground rounded-2xl font-black text-xs tracking-widest shadow-xl shadow-primary/20 hover:scale-105 active:scale-95 transition-all"
+              className="flex items-center gap-2 px-5 py-3 bg-gradient-to-br from-primary to-primary/80 text-primary-foreground rounded-2xl font-black text-xs tracking-widest shadow-xl shadow-primary/20 hover:scale-105 active:scale-95 transition-all"
             >
               <ShoppingBag className="size-4" />
-              MULAI BELI
+              BELI
             </Link>
           </div>
         </div>
 
         {/* Mobile Toggle */}
-        <div className="flex items-center gap-3 lg:hidden">
+        <div className="flex items-center gap-2.5 lg:hidden">
           <ThemeToggle />
+
+          <button
+            type="button"
+            onClick={() => setCartOpen(true)}
+            aria-label="Keranjang Belanja"
+            className={`size-11 flex items-center justify-center rounded-xl transition-all relative cursor-pointer ${
+              isTransparent ? 'text-white bg-background/10 hover:bg-background/20' : 'text-foreground bg-muted/50 hover:bg-muted'
+            }`}
+          >
+            <ShoppingCart className="size-5" />
+            {totalItems > 0 && (
+              <span className="absolute -top-1 -right-1 size-5 bg-primary text-primary-foreground text-[10px] font-black flex items-center justify-center rounded-full border-2 border-background">
+                {totalItems}
+              </span>
+            )}
+          </button>
           
           <div className="relative">
             <button 
@@ -294,6 +364,30 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
                   {link.name}
                 </Link>
               ))}
+              {customer ? (
+                <Link
+                  href="/account"
+                  onClick={() => setIsOpen(false)}
+                  className="flex items-center justify-between p-4 rounded-3xl border border-primary/20 bg-primary/5"
+                >
+                  <div className="flex items-center gap-3">
+                    {customer.avatar_url ? (
+                      <img src={customer.avatar_url} alt={customer.full_name} referrerPolicy="no-referrer" className="size-10 rounded-full object-cover" />
+                    ) : (
+                      <div className="size-10 rounded-full bg-primary/15 text-primary flex items-center justify-center">
+                        <User className="size-5" />
+                      </div>
+                    )}
+                    <div>
+                      <p className="font-black text-sm text-foreground">{customer.full_name}</p>
+                      <p className="text-xs font-bold text-primary">Saldo: {formatCurrency(customer.wallet_balance || 0)}</p>
+                    </div>
+                  </div>
+                  <span className="text-xs font-black text-primary uppercase tracking-wider">Akun Saya</span>
+                </Link>
+              ) : (
+                <GoogleLoginButton label="Masuk dengan Google" className="w-full py-4 rounded-2xl" />
+              )}
               <Link 
                 href="/product"
                 onClick={() => setIsOpen(false)}

@@ -1,0 +1,177 @@
+'use client'
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { api, CUSTOMER_TOKEN_STORAGE_KEY } from '@/lib/api'
+import { useTenant } from '@/hooks/use-tenant'
+
+export interface CustomerProfile {
+  id: string
+  email: string
+  full_name: string
+  avatar_url?: string | null
+  whatsapp?: string | null
+  wallet_balance: number
+  status: string
+  paid_orders_count?: number
+  pending_reviews_count?: number
+}
+
+interface GoogleAuthConfig {
+  google_enabled: boolean
+  google_client_id: string | null
+  oauth_redirect_enabled: boolean
+}
+
+interface CustomerAuthContextValue {
+  customer: CustomerProfile | null
+  token: string | null
+  isLoading: boolean
+  authConfig: GoogleAuthConfig | null
+  refreshProfile: () => Promise<CustomerProfile | null>
+  startGoogleLogin: (returnPath?: string) => void
+  loginWithGoogleIdToken: (credential: string) => Promise<CustomerProfile>
+  exchangeOAuthCode: (code: string) => Promise<CustomerProfile>
+  updateProfile: (payload: { full_name?: string; whatsapp?: string }) => Promise<CustomerProfile>
+  logout: () => void
+}
+
+const CustomerAuthContext = createContext<CustomerAuthContextValue | null>(null)
+
+export function CustomerAuthProvider({ children }: { children: React.ReactNode }) {
+  const { tenantId } = useTenant()
+  const [customer, setCustomer] = useState<CustomerProfile | null>(null)
+  const [token, setToken] = useState<string | null>(null)
+  const [isLoading, setIsLoading] = useState(true)
+  const [authConfig, setAuthConfig] = useState<GoogleAuthConfig | null>(null)
+
+  const refreshProfile = useCallback(async (): Promise<CustomerProfile | null> => {
+    if (typeof window === 'undefined') return null
+    const storedToken = localStorage.getItem(CUSTOMER_TOKEN_STORAGE_KEY)
+    if (!storedToken) {
+      setToken(null)
+      setCustomer(null)
+      return null
+    }
+    try {
+      const { data } = await api.get<CustomerProfile>('/public/customer/me')
+      setToken(storedToken)
+      setCustomer(data)
+      return data
+    } catch {
+      localStorage.removeItem(CUSTOMER_TOKEN_STORAGE_KEY)
+      setToken(null)
+      setCustomer(null)
+      return null
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      setIsLoading(true)
+      try {
+        const cfgRes = await api.get<GoogleAuthConfig>('/public/customer/auth/config')
+        if (active) setAuthConfig(cfgRes.data)
+      } catch {
+        // ignore config errors
+      }
+      await refreshProfile()
+      if (active) setIsLoading(false)
+    })()
+    return () => {
+      active = false
+    }
+  }, [tenantId, refreshProfile])
+
+  const startGoogleLogin = useCallback(
+    (returnPath?: string) => {
+      if (typeof window === 'undefined') return
+      if (returnPath) {
+        sessionStorage.setItem('customer_auth_return_to', returnPath)
+      }
+      const apiBase = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000').replace(/\/$/, '')
+      const resolvedTenant = tenantId || localStorage.getItem('last_tenant') || ''
+      const params = new URLSearchParams({
+        origin: window.location.origin,
+        ...(resolvedTenant ? { tenant: resolvedTenant } : {}),
+      })
+      window.location.href = `${apiBase}/public/customer/auth/google?${params.toString()}`
+    },
+    [tenantId],
+  )
+
+  const loginWithGoogleIdToken = useCallback(async (credential: string): Promise<CustomerProfile> => {
+    const { data } = await api.post<{ access_token: string; customer: CustomerProfile }>(
+      '/public/customer/auth/google/token',
+      { credential },
+    )
+    localStorage.setItem(CUSTOMER_TOKEN_STORAGE_KEY, data.access_token)
+    setToken(data.access_token)
+    setCustomer(data.customer)
+    return data.customer
+  }, [])
+
+  const exchangeOAuthCode = useCallback(async (code: string): Promise<CustomerProfile> => {
+    const { data } = await api.post<{ access_token: string; customer: CustomerProfile }>(
+      '/public/customer/auth/exchange',
+      { code },
+    )
+    localStorage.setItem(CUSTOMER_TOKEN_STORAGE_KEY, data.access_token)
+    setToken(data.access_token)
+    setCustomer(data.customer)
+    return data.customer
+  }, [])
+
+  const updateProfile = useCallback(async (payload: { full_name?: string; whatsapp?: string }) => {
+    const { data } = await api.patch<CustomerProfile>('/public/customer/me', payload)
+    setCustomer((prev) => (prev ? { ...prev, ...data } : data))
+    return data
+  }, [])
+
+  const logout = useCallback(() => {
+    localStorage.removeItem(CUSTOMER_TOKEN_STORAGE_KEY)
+    setToken(null)
+    setCustomer(null)
+  }, [])
+
+  const value = useMemo<CustomerAuthContextValue>(
+    () => ({
+      customer,
+      token,
+      isLoading,
+      authConfig,
+      refreshProfile,
+      startGoogleLogin,
+      loginWithGoogleIdToken,
+      exchangeOAuthCode,
+      updateProfile,
+      logout,
+    }),
+    [
+      customer,
+      token,
+      isLoading,
+      authConfig,
+      refreshProfile,
+      startGoogleLogin,
+      loginWithGoogleIdToken,
+      exchangeOAuthCode,
+      updateProfile,
+      logout,
+    ],
+  )
+
+  return (
+    <CustomerAuthContext.Provider value={value}>
+      {children}
+    </CustomerAuthContext.Provider>
+  )
+}
+
+export function useCustomerAuth() {
+  const ctx = useContext(CustomerAuthContext)
+  if (!ctx) {
+    throw new Error('useCustomerAuth must be used inside CustomerAuthProvider')
+  }
+  return ctx
+}
