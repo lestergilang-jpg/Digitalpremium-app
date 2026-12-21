@@ -5,7 +5,6 @@ import { Providers } from "@/components/providers";
 import { WhatsAppFloating } from "@/components/whatsapp-floating";
 import { FlashSalePopup } from "@/components/flash-sale-popup";
 import { LivePurchaseNotification } from "@/components/live-purchase-notification";
-import Script from "next/script";
 import { headers } from "next/headers";
 import { extractTenantFromHost, fetchServerSettings } from "@/lib/server-api";
 import { sanitizeThemeCss } from "@/lib/sanitize";
@@ -83,15 +82,6 @@ export default async function RootLayout({
           <WhatsAppFloating />
           <FlashSalePopup />
           <LivePurchaseNotification />
-          {/* DOKU Checkout Scripts */}
-          {
-            // @ts-ignore Next.js Script types are incomplete in this version
-            <Script src="https://sandbox.doku.com/jokul-checkout-js/v1/jokul-checkout-1.0.0.js" strategy="lazyOnload" />
-          }
-          {
-            // @ts-ignore Next.js Script types are incomplete in this version
-            <Script src="https://doku.com/jokul-checkout-js/v1/jokul-checkout-1.0.0.js" strategy="lazyOnload" />
-          }
         </Providers>
       </body>
     </html>

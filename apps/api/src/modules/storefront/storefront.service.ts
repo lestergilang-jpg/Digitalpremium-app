@@ -6,6 +6,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'node:crypto';
 import * as nodemailer from 'nodemailer';
@@ -34,6 +35,7 @@ import { CrmSyncService } from '../crm/crm-sync.service';
 import { FlashSaleService } from '../flash-sale/flash-sale.service';
 import { AppLoggerService } from '../logger/logger.service';
 import {
+  allocateBundleVoucherPrices,
   BundleItemPricingInput,
   calculateBundlePricing,
   computeBundleStock,
@@ -42,6 +44,16 @@ import { queryVariantStockMap } from '../utility/stock-query.util';
 import { TokenProvider } from '../utility/token.provider';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { getCustomerJwtSecret } from './customer-auth.guard';
+import {
+  calculateReviewRewardAmount,
+  calculateReviewRewardOptions,
+  normalizeRewardOption,
+  parseReviewRewardConfig,
+  ReviewRewardConfig,
+  RewardDurationOption,
+} from './review-reward.util';
+import { computeMemberLevelDiscount, EvaluatedCustomerLevel } from './member-level.util';
+import { MemberLevelService } from './member-level.service';
 import { requestDokuCheckoutUrl } from './doku-checkout.helper';
 import {
   CartItemInputDto,
@@ -59,6 +71,11 @@ interface GoogleVerifiedUser {
   picture?: string | null;
 }
 
+export interface PointHoldSlice {
+  lotId: string;
+  amount: number;
+}
+
 @Injectable()
 export class StorefrontService {
   private ensuredSchemas = new Set<string>();
@@ -70,6 +87,7 @@ export class StorefrontService {
     private readonly flashSaleService: FlashSaleService,
     private readonly crmSyncService: CrmSyncService,
     private readonly whatsappService: WhatsappService,
+    private readonly memberLevelService: MemberLevelService,
     private readonly logger: AppLoggerService,
     @Inject(VOUCHER_REPOSITORY) private readonly voucherRepository: typeof Voucher,
     @Inject(PRODUCT_VARIANT_REPOSITORY) private readonly productVariantRepository: typeof ProductVariant,
@@ -110,6 +128,107 @@ export class StorefrontService {
     if (digits.startsWith('62')) return digits;
     if (digits.startsWith('8')) return `62${digits}`;
     return digits;
+  }
+
+  private buildPhoneVariants(normalizedWa: string): string[] {
+    const digits = String(normalizedWa || '').replace(/\D/g, '');
+    if (!digits) return [];
+    const variants = new Set<string>([digits, `+${digits}`]);
+    if (digits.startsWith('62')) {
+      const localNoZero = digits.slice(2);
+      variants.add(`0${localNoZero}`);
+      variants.add(localNoZero);
+    } else if (digits.startsWith('0')) {
+      const localNoZero = digits.slice(1);
+      variants.add(`62${localNoZero}`);
+      variants.add(`+62${localNoZero}`);
+      variants.add(localNoZero);
+    }
+    return Array.from(variants);
+  }
+
+  private async syncGuestVouchersByEmail(
+    tx: SequelizeTransaction,
+    customerId: string,
+    email: string,
+  ): Promise<number> {
+    if (!email) return 0;
+    const syncedRows = (await this.postgresProvider.rawQuery(
+      `
+        UPDATE voucher
+        SET customer_account_id = :customerId
+        WHERE customer_account_id IS NULL
+          AND payment_status = 'PAID'
+          AND LOWER(buyer_email) = LOWER(:email)
+        RETURNING id
+      `,
+      {
+        replacements: { customerId, email },
+        type: QueryTypes.SELECT,
+        transaction: tx,
+      },
+    )) as unknown as any[];
+
+    return Array.isArray(syncedRows) ? syncedRows.length : 0;
+  }
+
+  private async syncGuestVouchersByPhone(
+    tx: SequelizeTransaction,
+    customerId: string,
+    normalizedWa?: string | null,
+  ): Promise<number> {
+    if (!normalizedWa) return 0;
+    const variants = this.buildPhoneVariants(normalizedWa);
+    if (variants.length === 0) return 0;
+
+    const syncedRows = (await this.postgresProvider.rawQuery(
+      `
+        UPDATE voucher
+        SET customer_account_id = :customerId
+        WHERE customer_account_id IS NULL
+          AND payment_status = 'PAID'
+          AND status = 'USED'
+          AND buyer_whatsapp IN (:variants)
+        RETURNING id
+      `,
+      {
+        replacements: { customerId, variants },
+        type: QueryTypes.SELECT,
+        transaction: tx,
+      },
+    )) as unknown as any[];
+
+    return Array.isArray(syncedRows) ? syncedRows.length : 0;
+  }
+
+  private assertAllowedDisplayName(name: string): string {
+    const cleaned = name.replace(/\s+/g, ' ').trim();
+    if (cleaned.length < 2 || !/[a-zA-Z0-9\u00C0-\u024F]/.test(cleaned)) {
+      throw new BadRequestException('Nama tampilan minimal 2 karakter huruf atau angka');
+    }
+    const lower = cleaned.toLowerCase();
+    const forbiddenWords = [
+      'admin',
+      'administrator',
+      'customer service',
+      'official',
+      'moderator',
+      'owner',
+      'staff',
+      'support',
+      'sistem',
+      'system',
+    ];
+    if (
+      lower === 'cs' ||
+      /^cs[\s._-]|[\s._-]cs$/.test(lower) ||
+      forbiddenWords.some((word) => new RegExp(`(^|\\b)${word}(\\b|$)`, 'i').test(lower))
+    ) {
+      throw new BadRequestException(
+        'Nama tampilan tidak boleh menggunakan kata resmi seperti Admin, CS, Owner, atau Support.',
+      );
+    }
+    return cleaned;
   }
 
   private maskDisplayName(name: string): string {
@@ -162,6 +281,79 @@ export class StorefrontService {
     } catch {
       return 'Volve Capital';
     }
+  }
+
+  async getReviewRewardConfig(tenantId: string, tx?: SequelizeTransaction): Promise<ReviewRewardConfig> {
+    try {
+      const rows = (await this.postgresProvider.rawQuery(
+        `SELECT value FROM "${tenantId}"."tenant_setting" WHERE key = 'STOREFRONT_REVIEW_REWARD_CONFIG' LIMIT 1`,
+        { type: QueryTypes.SELECT, ...(tx ? { transaction: tx } : {}) },
+      )) as unknown as any[];
+      return parseReviewRewardConfig(rows?.[0]?.value || null);
+    } catch {
+      return parseReviewRewardConfig(null);
+    }
+  }
+
+  private getCleanCommentCharLength(comment?: string | null): number {
+    if (!comment) return 0;
+    return comment.replace(/\s+/g, ' ').trim().length;
+  }
+
+  private evaluateVoucherRewardEligibility(params: {
+    config: ReviewRewardConfig;
+    paidAmount: number;
+    paymentStatus: string;
+    voucherStatus: string;
+    voucherCreatedAt: Date | string;
+    rewardGrantedAt?: Date | string | null;
+    isFirstRewardedReview: boolean;
+    todayGrantedCount: number;
+  }) {
+    const {
+      config,
+      paidAmount,
+      paymentStatus,
+      voucherStatus,
+      voucherCreatedAt,
+      rewardGrantedAt,
+      isFirstRewardedReview,
+      todayGrantedCount,
+    } = params;
+
+    const { baseReward, firstReviewBonus, totalReward } = calculateReviewRewardAmount(
+      paidAmount,
+      config,
+      isFirstRewardedReview,
+    );
+
+    if (!config.enabled) {
+      return { eligible: false, reason: 'DISABLED', baseReward: 0, firstReviewBonus: 0, totalReward: 0 };
+    }
+    if (rewardGrantedAt) {
+      return { eligible: false, reason: 'ALREADY_GRANTED', baseReward: 0, firstReviewBonus: 0, totalReward: 0 };
+    }
+    if (paymentStatus !== 'PAID') {
+      return { eligible: false, reason: 'UNPAID', baseReward: 0, firstReviewBonus: 0, totalReward: 0 };
+    }
+    if (paidAmount <= 0 || baseReward <= 0) {
+      return { eligible: false, reason: 'FREE_ORDER', baseReward: 0, firstReviewBonus: 0, totalReward: 0 };
+    }
+    if (config.require_used_status && voucherStatus !== 'USED') {
+      return { eligible: false, reason: 'REDEEM_REQUIRED', baseReward, firstReviewBonus, totalReward };
+    }
+    if (config.eligible_after_iso) {
+      const cutoff = new Date(config.eligible_after_iso);
+      const orderDate = new Date(voucherCreatedAt);
+      if (!Number.isNaN(cutoff.getTime()) && !Number.isNaN(orderDate.getTime()) && orderDate < cutoff) {
+        return { eligible: false, reason: 'BEFORE_PROMO_PERIOD', baseReward: 0, firstReviewBonus: 0, totalReward: 0 };
+      }
+    }
+    if (todayGrantedCount >= config.daily_reward_limit) {
+      return { eligible: false, reason: 'DAILY_LIMIT', baseReward, firstReviewBonus, totalReward };
+    }
+
+    return { eligible: true, reason: null, baseReward, firstReviewBonus, totalReward };
   }
 
   // ─── GOOGLE AUTH ────────────────────────────────────────────────────────────
@@ -392,14 +584,14 @@ export class StorefrontService {
 
       let customerRow = existingRows?.[0] || null;
 
-      // Link ke CRM customer jika ada email cocok
+      // Link crm_customer_id jika ada email cocok di CRM (whatsapp tetap menunggu input/konfirmasi user sendiri)
       let crmCustomerId: number | null = customerRow?.crm_customer_id ?? null;
-      let existingWhatsapp: string | null = customerRow?.whatsapp ?? null;
+      const existingWhatsapp: string | null = customerRow?.whatsapp ?? null;
 
-      if (!crmCustomerId || !existingWhatsapp) {
+      if (!crmCustomerId) {
         try {
           const crmRows = (await this.postgresProvider.rawQuery(
-            `SELECT id, wa_e164 FROM customer WHERE LOWER(email) = LOWER(:email) LIMIT 1`,
+            `SELECT id FROM customer WHERE LOWER(email) = LOWER(:email) LIMIT 1`,
             {
               replacements: { email: googleUser.email },
               type: QueryTypes.SELECT,
@@ -407,8 +599,7 @@ export class StorefrontService {
             },
           )) as unknown as any[];
           if (crmRows?.[0]) {
-            crmCustomerId = crmCustomerId ?? Number(crmRows[0].id);
-            existingWhatsapp = existingWhatsapp ?? crmRows[0].wa_e164 ?? null;
+            crmCustomerId = Number(crmRows[0].id);
           }
         } catch {
           // CRM table mungkin belum ada di tenant lama
@@ -470,22 +661,48 @@ export class StorefrontService {
         customerRow = insertedRows?.[0];
       }
 
-      // Sinkronkan voucher lama milik email terverifikasi Google ini
-      await this.postgresProvider.rawQuery(
-        `
-          UPDATE voucher
-          SET customer_account_id = :customerId
-          WHERE LOWER(buyer_email) = LOWER(:email)
-            AND customer_account_id IS NULL
-        `,
-        {
-          replacements: { customerId: customerRow.id, email: googleUser.email },
-          transaction: tx,
-        },
+      // Sinkronkan voucher lama milik email terverifikasi Google ini terlebih dahulu.
+      // Jika sudah tersinkron via email Google, tidak perlu & dilarang sinkron via No. HP.
+      const emailSyncedCount = await this.syncGuestVouchersByEmail(
+        tx,
+        String(customerRow.id),
+        googleUser.email,
       );
+      const hasSyncedViaEmail = Boolean(customerRow.synced_via_email) || emailSyncedCount > 0;
 
+      if (hasSyncedViaEmail && !customerRow.synced_via_email) {
+        const markRows = (await this.postgresProvider.rawQuery(
+          `UPDATE customer_account SET synced_via_email = TRUE, updated_at = NOW() WHERE id = :id RETURNING *`,
+          { replacements: { id: customerRow.id }, type: QueryTypes.SELECT, transaction: tx },
+        )) as unknown as any[];
+        if (markRows?.[0]) customerRow = markRows[0];
+      }
+
+      if (!hasSyncedViaEmail && customerRow?.whatsapp) {
+        const phoneSyncedCount = await this.syncGuestVouchersByPhone(
+          tx,
+          String(customerRow.id),
+          String(customerRow.whatsapp),
+        );
+        if (phoneSyncedCount > 0 && !customerRow.whatsapp_locked) {
+          const lockRows = (await this.postgresProvider.rawQuery(
+            `UPDATE customer_account SET whatsapp_locked = TRUE, updated_at = NOW() WHERE id = :id RETURNING *`,
+            { replacements: { id: customerRow.id }, type: QueryTypes.SELECT, transaction: tx },
+          )) as unknown as any[];
+          if (lockRows?.[0]) customerRow = lockRows[0];
+        }
+      }
+
+      const [pointOverview, memberLevel] = await Promise.all([
+        this.getPointOverviewInTx(tx, String(customerRow.id)),
+        this.memberLevelService.resolveCustomerMemberLevelInTx(tx, tenantId, String(customerRow.id)),
+      ]);
       await tx.commit();
-      return this.formatCustomerProfile(customerRow);
+      return {
+        ...this.formatCustomerProfile(rowOrCustomer(customerRow), pointOverview),
+        member_level: memberLevel,
+      };
+      function rowOrCustomer(r: any) { return r; }
     } catch (error) {
       await tx.rollback();
       throw error;
@@ -516,17 +733,64 @@ export class StorefrontService {
     };
   }
 
-  private formatCustomerProfile(row: any) {
+  private formatCustomerProfile(
+    row: any,
+    pointOverview?: {
+      active_points: number;
+      expiring_soon_points: number;
+      nearest_expires_at: string | null;
+    },
+  ) {
     return {
       id: String(row.id),
       email: String(row.email),
       full_name: String(row.full_name || '-'),
       avatar_url: row.avatar_url || null,
       whatsapp: row.whatsapp || null,
+      whatsapp_locked: Boolean(row.whatsapp_locked),
+      synced_via_email: Boolean(row.synced_via_email),
       wallet_balance: Number(row.wallet_balance || 0),
+      points_balance: Number(pointOverview?.active_points || 0),
+      expiring_soon_points: Number(pointOverview?.expiring_soon_points || 0),
+      nearest_points_expires_at: pointOverview?.nearest_expires_at || null,
       status: String(row.status || 'ACTIVE'),
       last_login_at: row.last_login_at || null,
       created_at: row.created_at || null,
+    };
+  }
+
+  private async getPointOverviewInTx(
+    tx: SequelizeTransaction,
+    customerId: string,
+  ): Promise<{
+    active_points: number;
+    expiring_soon_points: number;
+    nearest_expires_at: string | null;
+  }> {
+    const rows = (await this.postgresProvider.rawQuery(
+      `
+        SELECT
+          COALESCE(SUM(amount_remaining), 0)::bigint AS active_points,
+          COALESCE(
+            SUM(amount_remaining) FILTER (
+              WHERE expires_at IS NOT NULL AND expires_at > NOW() AND expires_at <= NOW() + INTERVAL '48 hours'
+            ),
+            0
+          )::bigint AS expiring_soon_points,
+          MIN(expires_at) FILTER (WHERE expires_at IS NOT NULL AND expires_at > NOW()) AS nearest_expires_at
+        FROM point_lot
+        WHERE customer_account_id = :customerId
+          AND status = 'ACTIVE'
+          AND amount_remaining > 0
+          AND (expires_at IS NULL OR expires_at > NOW())
+      `,
+      { replacements: { customerId }, type: QueryTypes.SELECT, transaction: tx },
+    )) as unknown as any[];
+    const row = rows?.[0];
+    return {
+      active_points: Number(row?.active_points || 0),
+      expiring_soon_points: Number(row?.expiring_soon_points || 0),
+      nearest_expires_at: row?.nearest_expires_at ? new Date(row.nearest_expires_at).toISOString() : null,
     };
   }
 
@@ -537,6 +801,7 @@ export class StorefrontService {
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
       await this.ensureStorefrontSchema(tenantId, tx);
+      await this.expireStalePendingCartOrders(tenantId, tx, customerId);
 
       const rows = (await this.postgresProvider.rawQuery(
         `SELECT * FROM customer_account WHERE id = :id LIMIT 1`,
@@ -547,23 +812,31 @@ export class StorefrontService {
         throw new NotFoundException('Akun pelanggan tidak ditemukan');
       }
 
-      const statsRows = (await this.postgresProvider.rawQuery(
-        `
-          SELECT
-            COUNT(*) FILTER (WHERE payment_status = 'PAID')::int AS paid_orders_count,
-            COUNT(*) FILTER (
-              WHERE payment_status = 'PAID'
-                AND id NOT IN (SELECT voucher_id FROM product_review WHERE customer_account_id = :id)
-            )::int AS pending_reviews_count
-          FROM voucher
-          WHERE customer_account_id = :id
-        `,
-        { replacements: { id: customerId }, type: QueryTypes.SELECT, transaction: tx },
-      )) as unknown as any[];
+      const [statsRows, pointOverview, rewardConfig, memberLevel] = await Promise.all([
+        this.postgresProvider.rawQuery(
+          `
+            SELECT
+              COUNT(*) FILTER (WHERE payment_status = 'PAID')::int AS paid_orders_count,
+              COUNT(*) FILTER (
+                WHERE payment_status = 'PAID'
+                  AND id NOT IN (SELECT voucher_id FROM product_review WHERE customer_account_id = :id)
+              )::int AS pending_reviews_count
+            FROM voucher
+            WHERE customer_account_id = :id
+          `,
+          { replacements: { id: customerId }, type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+        this.getPointOverviewInTx(tx, customerId),
+        this.getReviewRewardConfig(tenantId, tx),
+        this.memberLevelService.resolveCustomerMemberLevelInTx(tx, tenantId, customerId),
+      ]);
 
       await tx.commit();
       return {
-        ...this.formatCustomerProfile(row),
+        ...this.formatCustomerProfile(row, pointOverview),
+        max_points_discount_percent: rewardConfig.max_points_discount_percent,
+        min_order_for_points: rewardConfig.min_order_for_points,
+        member_level: memberLevel,
         paid_orders_count: Number(statsRows?.[0]?.paid_orders_count || 0),
         pending_reviews_count: Number(statsRows?.[0]?.pending_reviews_count || 0),
       };
@@ -574,31 +847,85 @@ export class StorefrontService {
   }
 
   async updateCustomerProfile(tenantId: string, customerId: string, dto: UpdateCustomerProfileDto) {
-    const normalizedWa = dto.whatsapp !== undefined ? this.normalizeWhatsapp(dto.whatsapp) : undefined;
+    const normalizedWa =
+      dto.whatsapp !== undefined && dto.whatsapp.trim() !== ''
+        ? this.normalizeWhatsapp(dto.whatsapp)
+        : undefined;
+    const cleanName =
+      dto.full_name !== undefined ? this.assertAllowedDisplayName(dto.full_name) : undefined;
+
     const tx = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
       await this.ensureStorefrontSchema(tenantId, tx);
 
-      let crmCustomerId: number | null = null;
+      const currentRows = (await this.postgresProvider.rawQuery(
+        `SELECT * FROM customer_account WHERE id = :id LIMIT 1 FOR UPDATE`,
+        { replacements: { id: customerId }, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+      const current = currentRows?.[0];
+      if (!current) throw new NotFoundException('Akun pelanggan tidak ditemukan');
+
+      const existingWa = current.whatsapp ? String(current.whatsapp) : null;
+      const existingLocked = Boolean(current.whatsapp_locked);
+      const isChangingWa = Boolean(normalizedWa && existingWa && normalizedWa !== existingWa);
+
+      if (isChangingWa && existingLocked) {
+        throw new BadRequestException(
+          'Nomor WhatsApp sudah terkunci untuk keamanan akun. Hubungi admin jika perlu mengganti nomor.',
+        );
+      }
+
+      let resolvedCrmCustomerId: number | null | undefined = undefined;
       if (normalizedWa) {
-        try {
-          const crmRows = (await this.postgresProvider.rawQuery(
-            `SELECT id FROM customer WHERE wa_e164 = :wa LIMIT 1`,
-            { replacements: { wa: normalizedWa }, type: QueryTypes.SELECT, transaction: tx },
-          )) as unknown as any[];
-          if (crmRows?.[0]) crmCustomerId = Number(crmRows[0].id);
-        } catch {
-          // ignore
+        const waOwnerRows = (await this.postgresProvider.rawQuery(
+          `SELECT id FROM customer_account WHERE whatsapp = :wa AND id <> :id LIMIT 1`,
+          { replacements: { wa: normalizedWa, id: customerId }, type: QueryTypes.SELECT, transaction: tx },
+        )) as unknown as any[];
+        if (waOwnerRows?.[0]) {
+          throw new BadRequestException('Nomor WhatsApp ini sudah ditautkan ke akun Google lain.');
+        }
+
+        if (!existingWa || isChangingWa) {
+          resolvedCrmCustomerId = null;
+          try {
+            const crmRows = (await this.postgresProvider.rawQuery(
+              `SELECT id FROM customer WHERE wa_e164 = :wa LIMIT 1`,
+              { replacements: { wa: normalizedWa }, type: QueryTypes.SELECT, transaction: tx },
+            )) as unknown as any[];
+            if (crmRows?.[0]) resolvedCrmCustomerId = Number(crmRows[0].id);
+          } catch {
+            // ignore
+          }
         }
       }
+
+      const emailSyncedCount = await this.syncGuestVouchersByEmail(
+        tx,
+        customerId,
+        String(current.email),
+      );
+      const hasSyncedViaEmail = Boolean(current.synced_via_email) || emailSyncedCount > 0;
+
+      const finalWa = normalizedWa ?? existingWa;
+      const phoneSyncedCount =
+        !hasSyncedViaEmail && finalWa
+          ? await this.syncGuestVouchersByPhone(tx, customerId, finalWa)
+          : 0;
+      const syncedOrdersCount = emailSyncedCount + phoneSyncedCount;
+      const nextLocked = Boolean(existingLocked || isChangingWa || phoneSyncedCount > 0);
+
+      const crmUpdateSql =
+        resolvedCrmCustomerId !== undefined ? ', crm_customer_id = :crmCustomerId' : '';
 
       const rows = (await this.postgresProvider.rawQuery(
         `
           UPDATE customer_account
           SET full_name = COALESCE(:fullName, full_name),
               whatsapp = COALESCE(:whatsapp, whatsapp),
-              crm_customer_id = COALESCE(crm_customer_id, :crmCustomerId),
+              whatsapp_locked = :whatsappLocked,
+              synced_via_email = :syncedViaEmail
+              ${crmUpdateSql},
               updated_at = NOW()
           WHERE id = :id
           RETURNING *
@@ -606,29 +933,94 @@ export class StorefrontService {
         {
           replacements: {
             id: customerId,
-            fullName: dto.full_name?.trim() || null,
+            fullName: cleanName || null,
             whatsapp: normalizedWa ?? null,
-            crmCustomerId,
+            whatsappLocked: nextLocked,
+            syncedViaEmail: hasSyncedViaEmail,
+            ...(resolvedCrmCustomerId !== undefined ? { crmCustomerId: resolvedCrmCustomerId } : {}),
           },
           type: QueryTypes.SELECT,
           transaction: tx,
         },
       )) as unknown as any[];
 
-      if (!rows?.[0]) throw new NotFoundException('Akun pelanggan tidak ditemukan');
       await tx.commit();
-      return this.formatCustomerProfile(rows[0]);
+      return {
+        ...this.formatCustomerProfile(rows[0]),
+        synced_orders_count: syncedOrdersCount,
+      };
     } catch (error) {
       await tx.rollback();
       throw error;
     }
   }
 
-  async getCustomerPurchases(tenantId: string, customerId: string) {
+  async getCustomerPurchases(
+    tenantId: string,
+    customerId: string,
+    pagination?: { limit?: number; offset?: number },
+  ) {
+    const safeLimit = Math.min(50, Math.max(1, Number(pagination?.limit || 20)));
+    const safeOffset = Math.max(0, Number(pagination?.offset || 0));
+
     const tx = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
       await this.ensureStorefrontSchema(tenantId, tx);
+
+      const custRows = (await this.postgresProvider.rawQuery(
+        `SELECT email, whatsapp, synced_via_email, whatsapp_locked FROM customer_account WHERE id = :customerId LIMIT 1`,
+        { replacements: { customerId }, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+      const cust = custRows?.[0];
+      await this.expireStalePendingCartOrders(tenantId, tx, customerId);
+      if (cust?.email) {
+        const emailSynced = await this.syncGuestVouchersByEmail(tx, customerId, String(cust.email));
+        const hasEmailSync = Boolean(cust.synced_via_email) || emailSynced > 0;
+        if (hasEmailSync && !cust.synced_via_email) {
+          await this.postgresProvider.rawQuery(
+            `UPDATE customer_account SET synced_via_email = TRUE WHERE id = :customerId`,
+            { replacements: { customerId }, transaction: tx },
+          );
+        } else if (!hasEmailSync && cust.whatsapp) {
+          const phoneSynced = await this.syncGuestVouchersByPhone(tx, customerId, String(cust.whatsapp));
+          if (phoneSynced > 0 && !cust.whatsapp_locked) {
+            await this.postgresProvider.rawQuery(
+              `UPDATE customer_account SET whatsapp_locked = TRUE WHERE id = :customerId`,
+              { replacements: { customerId }, transaction: tx },
+            );
+          }
+        }
+      }
+
+      const countRows = (await this.postgresProvider.rawQuery(
+        `SELECT COUNT(*)::int AS total FROM voucher WHERE customer_account_id = :customerId`,
+        { replacements: { customerId }, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+      const total = Number(countRows?.[0]?.total || 0);
+
+      const baseRewardConfig = await this.getReviewRewardConfig(tenantId, tx);
+      const memberLevelForReward = await this.memberLevelService.resolveCustomerMemberLevelInTx(tx, tenantId, customerId);
+      const reviewBonusPct = Math.max(0, Number(memberLevelForReward.current_level?.review_bonus_percent || 0));
+      const rewardConfig: ReviewRewardConfig =
+        reviewBonusPct > 0
+          ? {
+              ...baseRewardConfig,
+              multiplier: Number(baseRewardConfig.multiplier || 1) * (1 + reviewBonusPct / 100),
+            }
+          : baseRewardConfig;
+      const rewardStatsRows = (await this.postgresProvider.rawQuery(
+        `
+          SELECT
+            COUNT(*) FILTER (WHERE reward_granted_at IS NOT NULL)::int AS total_rewarded,
+            COUNT(*) FILTER (WHERE reward_granted_at >= DATE_TRUNC('day', NOW()))::int AS today_rewarded
+          FROM product_review
+          WHERE customer_account_id = :customerId
+        `,
+        { replacements: { customerId }, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+      const hasPriorRewardedReview = Number(rewardStatsRows?.[0]?.total_rewarded || 0) > 0;
+      const todayGrantedCount = Number(rewardStatsRows?.[0]?.today_rewarded || 0);
 
       const rows = (await this.postgresProvider.rawQuery(
         `
@@ -644,9 +1036,14 @@ export class StorefrontService {
             v.payment_method,
             v.allocated_price,
             v.discount_amount,
+            v.member_discount_amount,
             v.expired_at,
             v.created_at,
             v.storefront_order_id,
+            so.order_number AS storefront_order_number,
+            so.payment_status AS storefront_payment_status,
+            so.payment_url AS storefront_payment_url,
+            so.wallet_amount_used AS storefront_wallet_used,
             pv.id AS product_variant_id,
             pv.name AS variant_name,
             pv.price AS variant_price,
@@ -656,18 +1053,26 @@ export class StorefrontService {
             pr.id AS review_id,
             pr.rating AS review_rating,
             pr.comment AS review_comment,
+            pr.quick_tags AS review_quick_tags,
+            pr.is_anonymous AS review_is_anonymous,
             pr.admin_reply AS review_admin_reply,
-            pr.created_at AS review_created_at
+            pr.reward_amount AS review_reward_amount,
+            pr.reward_granted_at AS review_reward_granted_at,
+            pr.reward_duration_choice AS review_reward_duration_choice,
+            pr.reward_expires_at AS review_reward_expires_at,
+            pr.created_at AS review_created_at,
+            pr.updated_at AS review_updated_at
           FROM voucher v
+          LEFT JOIN storefront_order so ON so.id = v.storefront_order_id
           LEFT JOIN product_variant pv ON pv.id = v.product_variant_id
           LEFT JOIN product p ON p.id = pv.product_id
           LEFT JOIN product_review pr ON pr.voucher_id = v.id
           WHERE v.customer_account_id = :customerId
           ORDER BY v.created_at DESC
-          LIMIT 50
+          LIMIT :limit OFFSET :offset
         `,
         {
-          replacements: { customerId },
+          replacements: { customerId, limit: safeLimit, offset: safeOffset },
           type: QueryTypes.SELECT,
           transaction: tx,
         },
@@ -675,35 +1080,86 @@ export class StorefrontService {
 
       await tx.commit();
 
-      return rows.map((r) => ({
-        id: r.id,
-        payment_id: r.payment_id,
-        transaction_id: r.transaction_id,
-        status: r.status,
-        payment_status: r.payment_status,
-        payment_method: r.payment_method || 'GATEWAY',
-        price: Number(r.allocated_price ?? r.variant_price ?? 0),
-        discount_amount: Number(r.discount_amount || 0),
-        expired_at: r.expired_at,
-        created_at: r.created_at,
-        storefront_order_id: r.storefront_order_id || null,
-        product: r.product_id
-          ? { id: r.product_id, name: r.product_name, slug: r.product_slug }
-          : null,
-        variant: r.product_variant_id
-          ? { id: r.product_variant_id, name: r.variant_name }
-          : null,
-        can_review: r.payment_status === 'PAID' && !r.review_id && Boolean(r.product_id),
-        review: r.review_id
-          ? {
-              id: r.review_id,
-              rating: Number(r.review_rating),
-              comment: r.review_comment,
-              admin_reply: r.review_admin_reply,
-              created_at: r.review_created_at,
-            }
-          : null,
-      }));
+      const items = rows.map((r) => {
+        const paidAmount = Number(
+          r.allocated_price ??
+            Math.max(
+              0,
+              Number(r.variant_price || 0) -
+                Number(r.discount_amount || 0) -
+                Number(r.member_discount_amount || 0),
+            ),
+        );
+        const rewardEval = this.evaluateVoucherRewardEligibility({
+          config: rewardConfig,
+          paidAmount,
+          paymentStatus: r.payment_status,
+          voucherStatus: r.status,
+          voucherCreatedAt: r.created_at,
+          rewardGrantedAt: r.review_reward_granted_at,
+          isFirstRewardedReview: !hasPriorRewardedReview,
+          todayGrantedCount,
+        });
+
+        const rewardOptions =
+          rewardEval.eligible || rewardEval.reason === 'REDEEM_REQUIRED' || rewardEval.reason === 'DAILY_LIMIT'
+            ? calculateReviewRewardOptions(paidAmount, rewardConfig, !hasPriorRewardedReview)
+            : null;
+
+        return {
+          id: r.id,
+          payment_id: r.payment_id,
+          transaction_id: r.transaction_id,
+          status: r.status,
+          payment_status: r.payment_status,
+          payment_method: r.payment_method || 'GATEWAY',
+          price: paidAmount,
+          discount_amount: Number(r.discount_amount || 0),
+          expired_at: r.expired_at,
+          created_at: r.created_at,
+          storefront_order_id: r.storefront_order_id || null,
+          storefront_order_number: r.storefront_order_number || null,
+          storefront_payment_status: r.storefront_payment_status || null,
+          storefront_payment_url: r.storefront_payment_url || null,
+          storefront_wallet_used: Number(r.storefront_wallet_used || 0),
+          product: r.product_id
+            ? { id: r.product_id, name: r.product_name, slug: r.product_slug }
+            : null,
+          variant: r.product_variant_id
+            ? { id: r.product_variant_id, name: r.variant_name }
+            : null,
+          can_review: r.payment_status === 'PAID' && Boolean(r.product_id),
+          estimated_review_reward: rewardOptions ? rewardOptions.max_total : 0,
+          review_reward_base: rewardEval.baseReward,
+          review_reward_first_bonus: rewardEval.firstReviewBonus,
+          reward_options: rewardOptions,
+          review_reward_eligible: rewardEval.eligible,
+          review_reward_reason: rewardEval.reason,
+          min_comment_length: rewardConfig.min_comment_length,
+          review: r.review_id
+            ? {
+                id: r.review_id,
+                rating: Number(r.review_rating),
+                comment: r.review_comment,
+                quick_tags: Array.isArray(r.review_quick_tags) ? r.review_quick_tags : [],
+                is_anonymous: Boolean(r.review_is_anonymous),
+                admin_reply: r.review_admin_reply,
+                reward_amount: Number(r.review_reward_amount || 0),
+                reward_granted_at: r.review_reward_granted_at || null,
+                reward_duration_choice: r.review_reward_duration_choice || null,
+                reward_expires_at: r.review_reward_expires_at || null,
+                created_at: r.review_created_at,
+                updated_at: r.review_updated_at,
+              }
+            : null,
+        };
+      });
+
+      return {
+        items,
+        total,
+        has_more: safeOffset + items.length < total,
+      };
     } catch (error) {
       await tx.rollback();
       throw error;
@@ -717,7 +1173,7 @@ export class StorefrontService {
     params: {
       customerId: string;
       amount: number;
-      type: 'TOPUP' | 'REFUND' | 'REVERSAL' | 'ADMIN_ADJUSTMENT';
+      type: 'TOPUP' | 'REFUND' | 'REVERSAL' | 'REVIEW_REWARD' | 'ADMIN_ADJUSTMENT';
       referenceType: string;
       referenceId: string;
       idempotencyKey: string;
@@ -852,6 +1308,7 @@ export class StorefrontService {
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
       await this.ensureStorefrontSchema(tenantId, tx);
+      await this.expireStalePendingCartOrders(tenantId, tx, customerId);
 
       const accRows = (await this.postgresProvider.rawQuery(
         `SELECT wallet_balance FROM customer_account WHERE id = :id LIMIT 1`,
@@ -893,6 +1350,518 @@ export class StorefrontService {
         topups: topups.map((t) => ({
           ...t,
           amount: Number(t.amount),
+        })),
+      };
+    } catch (error) {
+      await tx.rollback();
+      throw error;
+    }
+  }
+
+  // ─── POINTS ENGINE (FEFO LOT & LEDGER) ─────────────────────────────────────
+
+  async expirePointLotsInTx(tx: SequelizeTransaction, customerId?: string): Promise<number> {
+    const customerFilter = customerId ? 'AND customer_account_id = :customerId' : '';
+    const expiredLots = (await this.postgresProvider.rawQuery(
+      `
+        SELECT id, customer_account_id, amount_remaining
+        FROM point_lot
+        WHERE status = 'ACTIVE'
+          AND amount_remaining > 0
+          AND expires_at IS NOT NULL
+          AND expires_at <= NOW()
+          ${customerFilter}
+        FOR UPDATE SKIP LOCKED
+      `,
+      {
+        replacements: { ...(customerId ? { customerId } : {}) },
+        type: QueryTypes.SELECT,
+        transaction: tx,
+      },
+    )) as unknown as any[];
+
+    if (!expiredLots || expiredLots.length === 0) return 0;
+
+    const customerIds = Array.from(new Set(expiredLots.map((l) => String(l.customer_account_id))));
+    for (const cid of customerIds) {
+      await this.postgresProvider.rawQuery(
+        `SELECT id FROM customer_account WHERE id = :cid FOR UPDATE`,
+        { replacements: { cid }, type: QueryTypes.SELECT, transaction: tx },
+      );
+      const ov = await this.getPointOverviewInTx(tx, cid);
+      const custLots = expiredLots.filter((l) => String(l.customer_account_id) === cid);
+      const sumExpiring = custLots.reduce((s, l) => s + Number(l.amount_remaining || 0), 0);
+      let runningBal = ov.active_points + sumExpiring;
+
+      for (const lot of custLots) {
+        const amt = Number(lot.amount_remaining || 0);
+        if (amt <= 0) continue;
+        const nextBal = Math.max(0, runningBal - amt);
+        await this.postgresProvider.rawQuery(
+          `UPDATE point_lot SET status = 'EXPIRED', amount_remaining = 0, updated_at = NOW() WHERE id = :lotId`,
+          { replacements: { lotId: lot.id }, transaction: tx },
+        );
+        await this.postgresProvider.rawQuery(
+          `
+            INSERT INTO point_ledger (
+              customer_account_id, point_lot_id, type, direction, amount,
+              balance_before, balance_after, reference_type, reference_id,
+              idempotency_key, description
+            )
+            VALUES (
+              :customerId, :lotId, 'EXPIRE', 'DEBIT', :amount,
+              :balanceBefore, :balanceAfter, 'POINT_LOT', :lotIdText,
+              :idemKey, :desc
+            )
+            ON CONFLICT (idempotency_key) DO NOTHING
+          `,
+          {
+            replacements: {
+              customerId: cid,
+              lotId: lot.id,
+              amount: amt,
+              balanceBefore: runningBal,
+              balanceAfter: nextBal,
+              lotIdText: String(lot.id),
+              idemKey: `expire-lot:${lot.id}`,
+              desc: `Poin kadaluarsa (${amt.toLocaleString('id-ID')} Poin)`,
+            },
+            transaction: tx,
+          },
+        );
+        runningBal = nextBal;
+      }
+    }
+
+    return expiredLots.length;
+  }
+
+  async creditPointLotInTx(
+    tx: SequelizeTransaction,
+    params: {
+      customerId: string;
+      sourceType: string;
+      sourceReferenceId?: string | null;
+      multiplierChoice: RewardDurationOption;
+      amount: number;
+      durationDays: number | null;
+      ledgerType: string;
+      referenceType: string;
+      referenceId: string;
+      idempotencyKey: string;
+      description: string;
+    },
+  ): Promise<{ skipped: boolean; lotId: string | null; expiresAt: string | null; balanceAfter: number }> {
+    const {
+      customerId,
+      sourceType,
+      sourceReferenceId,
+      multiplierChoice,
+      amount,
+      durationDays,
+      ledgerType,
+      referenceType,
+      referenceId,
+      idempotencyKey,
+      description,
+    } = params;
+
+    await this.postgresProvider.rawQuery(
+      `SELECT id FROM customer_account WHERE id = :customerId FOR UPDATE`,
+      { replacements: { customerId }, type: QueryTypes.SELECT, transaction: tx },
+    );
+
+    const existingLedger = (await this.postgresProvider.rawQuery(
+      `SELECT id, point_lot_id FROM point_ledger WHERE idempotency_key = :idempotencyKey LIMIT 1`,
+      { replacements: { idempotencyKey }, type: QueryTypes.SELECT, transaction: tx },
+    )) as unknown as any[];
+
+    if (existingLedger?.[0] || amount <= 0) {
+      const ov = await this.getPointOverviewInTx(tx, customerId);
+      return {
+        skipped: true,
+        lotId: existingLedger?.[0]?.point_lot_id || null,
+        expiresAt: null,
+        balanceAfter: ov.active_points,
+      };
+    }
+
+    if (sourceReferenceId) {
+      const existingLot = (await this.postgresProvider.rawQuery(
+        `SELECT id, expires_at FROM point_lot WHERE source_type = :sourceType AND source_reference_id = :sourceReferenceId LIMIT 1`,
+        {
+          replacements: { sourceType, sourceReferenceId },
+          type: QueryTypes.SELECT,
+          transaction: tx,
+        },
+      )) as unknown as any[];
+      if (existingLot?.[0]) {
+        const ov = await this.getPointOverviewInTx(tx, customerId);
+        return {
+          skipped: true,
+          lotId: String(existingLot[0].id),
+          expiresAt: existingLot[0].expires_at ? new Date(existingLot[0].expires_at).toISOString() : null,
+          balanceAfter: ov.active_points,
+        };
+      }
+    }
+
+    const ovBefore = await this.getPointOverviewInTx(tx, customerId);
+    const balanceBefore = ovBefore.active_points;
+    const balanceAfter = balanceBefore + amount;
+    const expiresAtDate = durationDays ? new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000) : null;
+
+    const insertedLot = (await this.postgresProvider.rawQuery(
+      `
+        INSERT INTO point_lot (
+          customer_account_id, source_type, source_reference_id, multiplier_choice,
+          amount_initial, amount_remaining, status, expires_at
+        )
+        VALUES (
+          :customerId, :sourceType, :sourceReferenceId, :multiplierChoice,
+          :amount, :amount, 'ACTIVE', :expiresAt
+        )
+        RETURNING id, expires_at
+      `,
+      {
+        replacements: {
+          customerId,
+          sourceType,
+          sourceReferenceId: sourceReferenceId || null,
+          multiplierChoice,
+          amount,
+          expiresAt: expiresAtDate,
+        },
+        type: QueryTypes.SELECT,
+        transaction: tx,
+      },
+    )) as unknown as any[];
+
+    const lotId = String(insertedLot[0].id);
+    const expiresAtIso = insertedLot[0].expires_at
+      ? new Date(insertedLot[0].expires_at).toISOString()
+      : null;
+
+    await this.postgresProvider.rawQuery(
+      `
+        INSERT INTO point_ledger (
+          customer_account_id, point_lot_id, type, direction, amount,
+          balance_before, balance_after, reference_type, reference_id,
+          idempotency_key, description
+        )
+        VALUES (
+          :customerId, :lotId, :ledgerType, 'CREDIT', :amount,
+          :balanceBefore, :balanceAfter, :referenceType, :referenceId,
+          :idempotencyKey, :description
+        )
+      `,
+      {
+        replacements: {
+          customerId,
+          lotId,
+          ledgerType,
+          amount,
+          balanceBefore,
+          balanceAfter,
+          referenceType,
+          referenceId,
+          idempotencyKey,
+          description,
+        },
+        transaction: tx,
+      },
+    );
+
+    return { skipped: false, lotId, expiresAt: expiresAtIso, balanceAfter };
+  }
+
+  async debitPointsFefoInTx(
+    tx: SequelizeTransaction,
+    params: {
+      customerId: string;
+      maxAllowedPoints: number;
+      referenceType: string;
+      referenceId: string;
+      idempotencyPrefix: string;
+      description: string;
+    },
+  ): Promise<{ pointsUsed: number; holdSnapshot: PointHoldSlice[]; balanceAfter: number }> {
+    const {
+      customerId,
+      maxAllowedPoints,
+      referenceType,
+      referenceId,
+      idempotencyPrefix,
+      description,
+    } = params;
+
+    await this.postgresProvider.rawQuery(
+      `SELECT id FROM customer_account WHERE id = :customerId FOR UPDATE`,
+      { replacements: { customerId }, type: QueryTypes.SELECT, transaction: tx },
+    );
+    await this.expirePointLotsInTx(tx, customerId);
+
+    const lots = (await this.postgresProvider.rawQuery(
+      `
+        SELECT id, amount_remaining, expires_at
+        FROM point_lot
+        WHERE customer_account_id = :customerId
+          AND status = 'ACTIVE'
+          AND amount_remaining > 0
+          AND (expires_at IS NULL OR expires_at > NOW())
+        ORDER BY expires_at ASC NULLS LAST, created_at ASC
+        FOR UPDATE
+      `,
+      { replacements: { customerId }, type: QueryTypes.SELECT, transaction: tx },
+    )) as unknown as any[];
+
+    const totalAvailable = lots.reduce((s, l) => s + Number(l.amount_remaining || 0), 0);
+    const targetDebit = Math.min(totalAvailable, Math.max(0, Math.floor(maxAllowedPoints)));
+    if (targetDebit <= 0) {
+      return { pointsUsed: 0, holdSnapshot: [], balanceAfter: totalAvailable };
+    }
+
+    let remainingNeeded = targetDebit;
+    let runningBalance = totalAvailable;
+    const holdSnapshot: PointHoldSlice[] = [];
+
+    for (const lot of lots) {
+      if (remainingNeeded <= 0) break;
+      const lotRem = Number(lot.amount_remaining || 0);
+      if (lotRem <= 0) continue;
+
+      const take = Math.min(lotRem, remainingNeeded);
+      const nextLotRem = lotRem - take;
+      const nextLotStatus = nextLotRem === 0 ? 'DEPLETED' : 'ACTIVE';
+      const nextBal = Math.max(0, runningBalance - take);
+
+      await this.postgresProvider.rawQuery(
+        `
+          UPDATE point_lot
+          SET amount_remaining = :nextLotRem,
+              status = :nextLotStatus,
+              updated_at = NOW()
+          WHERE id = :lotId
+        `,
+        {
+          replacements: { nextLotRem, nextLotStatus, lotId: lot.id },
+          transaction: tx,
+        },
+      );
+
+      await this.postgresProvider.rawQuery(
+        `
+          INSERT INTO point_ledger (
+            customer_account_id, point_lot_id, type, direction, amount,
+            balance_before, balance_after, reference_type, reference_id,
+            idempotency_key, description
+          )
+          VALUES (
+            :customerId, :lotId, 'REDEEM', 'DEBIT', :amount,
+            :balanceBefore, :balanceAfter, :referenceType, :referenceId,
+            :idemKey, :description
+          )
+          ON CONFLICT (idempotency_key) DO NOTHING
+        `,
+        {
+          replacements: {
+            customerId,
+            lotId: lot.id,
+            amount: take,
+            balanceBefore: runningBalance,
+            balanceAfter: nextBal,
+            referenceType,
+            referenceId,
+            idemKey: `${idempotencyPrefix}:${lot.id}`,
+            description,
+          },
+          transaction: tx,
+        },
+      );
+
+      holdSnapshot.push({ lotId: String(lot.id), amount: take });
+      runningBalance = nextBal;
+      remainingNeeded -= take;
+    }
+
+    return {
+      pointsUsed: targetDebit - remainingNeeded,
+      holdSnapshot,
+      balanceAfter: runningBalance,
+    };
+  }
+
+  async refundPointsHoldInTx(
+    tx: SequelizeTransaction,
+    params: {
+      customerId: string;
+      holdSnapshot: any;
+      referenceType: string;
+      referenceId: string;
+      idempotencyPrefix: string;
+      description: string;
+    },
+  ): Promise<number> {
+    const {
+      customerId,
+      holdSnapshot,
+      referenceType,
+      referenceId,
+      idempotencyPrefix,
+      description,
+    } = params;
+
+    let slices: PointHoldSlice[] = [];
+    if (Array.isArray(holdSnapshot)) {
+      slices = holdSnapshot;
+    } else if (typeof holdSnapshot === 'string') {
+      try {
+        const parsed = JSON.parse(holdSnapshot);
+        if (Array.isArray(parsed)) slices = parsed;
+      } catch {
+        slices = [];
+      }
+    }
+
+    const validSlices = slices.filter((s) => s && s.lotId && Number(s.amount) > 0);
+    if (validSlices.length === 0) return 0;
+
+    await this.postgresProvider.rawQuery(
+      `SELECT id FROM customer_account WHERE id = :customerId FOR UPDATE`,
+      { replacements: { customerId }, type: QueryTypes.SELECT, transaction: tx },
+    );
+
+    const ovBefore = await this.getPointOverviewInTx(tx, customerId);
+    let runningBalance = ovBefore.active_points;
+    let totalRefunded = 0;
+
+    for (const slice of validSlices) {
+      const lotId = String(slice.lotId);
+      const take = Math.max(0, Math.round(Number(slice.amount)));
+      if (!lotId || take <= 0) continue;
+
+      const idemKey = `${idempotencyPrefix}:${lotId}`;
+      const existingLedger = (await this.postgresProvider.rawQuery(
+        `SELECT id FROM point_ledger WHERE idempotency_key = :idemKey LIMIT 1`,
+        { replacements: { idemKey }, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+      if (existingLedger?.[0]) continue;
+
+      const lotRows = (await this.postgresProvider.rawQuery(
+        `SELECT id, amount_remaining, expires_at FROM point_lot WHERE id = :lotId AND customer_account_id = :customerId LIMIT 1 FOR UPDATE`,
+        { replacements: { lotId, customerId }, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+      const lot = lotRows?.[0];
+      if (!lot) continue;
+
+      // Jangan menghidupkan kembali lot poin yang masa aktifnya memang sudah lewat
+      if (lot.expires_at && new Date(lot.expires_at) <= new Date()) {
+        await this.postgresProvider.rawQuery(
+          `UPDATE point_lot SET status = 'EXPIRED', amount_remaining = 0, updated_at = NOW() WHERE id = :lotId`,
+          { replacements: { lotId }, transaction: tx },
+        );
+        continue;
+      }
+
+      const nextBal = runningBalance + take;
+      await this.postgresProvider.rawQuery(
+        `
+          UPDATE point_lot
+          SET amount_remaining = amount_remaining + :take,
+              status = 'ACTIVE',
+              updated_at = NOW()
+          WHERE id = :lotId
+        `,
+        { replacements: { take, lotId }, transaction: tx },
+      );
+
+      await this.postgresProvider.rawQuery(
+        `
+          INSERT INTO point_ledger (
+            customer_account_id, point_lot_id, type, direction, amount,
+            balance_before, balance_after, reference_type, reference_id,
+            idempotency_key, description
+          )
+          VALUES (
+            :customerId, :lotId, 'REFUND', 'CREDIT', :take,
+            :balanceBefore, :balanceAfter, :referenceType, :referenceId,
+            :idemKey, :description
+          )
+        `,
+        {
+          replacements: {
+            customerId,
+            lotId,
+            take,
+            balanceBefore: runningBalance,
+            balanceAfter: nextBal,
+            referenceType,
+            referenceId,
+            idemKey,
+            description,
+          },
+          transaction: tx,
+        },
+      );
+
+      runningBalance = nextBal;
+      totalRefunded += take;
+    }
+
+    return totalRefunded;
+  }
+
+  async getCustomerPointsSummary(tenantId: string, customerId: string) {
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+      await this.ensureStorefrontSchema(tenantId, tx);
+      await this.expireStalePendingCartOrders(tenantId, tx, customerId);
+
+      const [overview, rewardConfig, lots, ledger] = await Promise.all([
+        this.getPointOverviewInTx(tx, customerId),
+        this.getReviewRewardConfig(tenantId, tx),
+        this.postgresProvider.rawQuery(
+          `
+            SELECT id, source_type, source_reference_id, multiplier_choice, amount_initial, amount_remaining, status, expires_at, created_at
+            FROM point_lot
+            WHERE customer_account_id = :id
+              AND status = 'ACTIVE'
+              AND amount_remaining > 0
+              AND (expires_at IS NULL OR expires_at > NOW())
+            ORDER BY expires_at ASC NULLS LAST, created_at ASC
+          `,
+          { replacements: { id: customerId }, type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+        this.postgresProvider.rawQuery(
+          `
+            SELECT id, point_lot_id, type, direction, amount, balance_before, balance_after, reference_type, reference_id, description, created_at
+            FROM point_ledger
+            WHERE customer_account_id = :id
+            ORDER BY created_at DESC
+            LIMIT 50
+          `,
+          { replacements: { id: customerId }, type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+      ]);
+
+      await tx.commit();
+      return {
+        active_points: overview.active_points,
+        expiring_soon_points: overview.expiring_soon_points,
+        nearest_expires_at: overview.nearest_expires_at,
+        max_points_discount_percent: rewardConfig.max_points_discount_percent,
+        min_order_for_points: rewardConfig.min_order_for_points,
+        active_lots: lots.map((l) => ({
+          ...l,
+          amount_initial: Number(l.amount_initial),
+          amount_remaining: Number(l.amount_remaining),
+        })),
+        ledger: ledger.map((l) => ({
+          ...l,
+          amount: Number(l.amount),
+          balance_before: Number(l.balance_before),
+          balance_after: Number(l.balance_after),
         })),
       };
     } catch (error) {
@@ -1281,7 +2250,6 @@ export class StorefrontService {
   }
 
   async checkoutCart(tenantId: string, customerId: string, dto: CheckoutCartDto) {
-    const cleanWa = this.normalizeWhatsapp(dto.buyer_whatsapp) || dto.buyer_whatsapp.trim();
     const orderNumber = `CART-${tenantId.toUpperCase()}-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
     const tx = await this.postgresProvider.transaction();
@@ -1289,7 +2257,16 @@ export class StorefrontService {
     const emailJobs: Array<{ voucherCode: string; productName: string; expiredAt: Date }> = [];
     const flashSaleIncrements: Array<{ flashSaleItemId: string; qty: number }> = [];
     let siteName = 'Volve Capital';
+    let resolvedName = '';
+    let resolvedEmail = '';
+    let resolvedWa = '';
     let totalAmount = 0;
+    let memberDiscountAmount = 0;
+    let appliedMemberLevelId: string | null = null;
+    let appliedMemberLevelName: string | null = null;
+    let pointsUsed = 0;
+    let pointsHoldSnapshot: PointHoldSlice[] = [];
+    let payableAfterPoints = 0;
     let walletUsed = 0;
     let gatewayDue = 0;
     let storefrontOrderId = '';
@@ -1297,6 +2274,10 @@ export class StorefrontService {
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
       await this.ensureStorefrontSchema(tenantId, tx);
+      await this.postgresProvider.rawQuery(
+        `SELECT pg_advisory_xact_lock(hashtext(:stockLock))`,
+        { replacements: { stockLock: `${tenantId}:stock` }, transaction: tx },
+      );
       siteName = await this.getSiteName(tenantId, tx);
 
       const cartRows = (await this.postgresProvider.rawQuery(
@@ -1418,32 +2399,88 @@ export class StorefrontService {
         throw new BadRequestException('Tidak ada item valid di keranjang');
       }
 
-      // Hitung split/wallet payment
-      const custRows = (await this.postgresProvider.rawQuery(
-        `SELECT wallet_balance FROM customer_account WHERE id = :customerId FOR UPDATE`,
-        { replacements: { customerId }, type: QueryTypes.SELECT, transaction: tx },
-      )) as unknown as any[];
-      const currentBalance = Number(custRows?.[0]?.wallet_balance || 0);
+      // Resolusi & kunci profil customer sebagai sumber kebenaran
+      const resolvedCustomer = await this.resolveCustomerForCheckoutInTx(tx, customerId, {
+        name: dto.buyer_name,
+        email: dto.buyer_email,
+        whatsapp: dto.buyer_whatsapp,
+      });
+      const currentBalance = resolvedCustomer.walletBalance;
+      resolvedName = resolvedCustomer.name;
+      resolvedEmail = resolvedCustomer.email;
+      resolvedWa = resolvedCustomer.whatsapp;
 
-      if (dto.payment_method === 'WALLET') {
-        if (currentBalance < totalAmount) {
+      const evaluatedMemberLevel = await this.memberLevelService.resolveCustomerMemberLevelInTx(
+        tx,
+        tenantId,
+        customerId,
+      );
+      const allowStackFlash = Boolean(evaluatedMemberLevel.current_level?.allow_stack_flash_sale);
+      const levelEligibleSubtotal = preparedLineItems.reduce((sum, item) => {
+        if (item.flashSaleItemId && !allowStackFlash) return sum;
+        return sum + item.unitPrice * item.qty;
+      }, 0);
+      const memberDiscountRes = computeMemberLevelDiscount({
+        subtotal: levelEligibleSubtotal,
+        hasFlashSale: false,
+        level: evaluatedMemberLevel.current_level,
+      });
+      memberDiscountAmount = memberDiscountRes.discountAmount;
+      appliedMemberLevelId = memberDiscountRes.appliedLevelId;
+      appliedMemberLevelName = memberDiscountRes.appliedLevelName;
+      const totalAfterMemberLevel = Math.max(0, totalAmount - memberDiscountAmount);
+
+      const rewardConfig = await this.getReviewRewardConfig(tenantId, tx);
+      if (dto.use_points && totalAfterMemberLevel >= rewardConfig.min_order_for_points) {
+        const maxPointsAllowed = Math.floor(
+          (totalAfterMemberLevel * rewardConfig.max_points_discount_percent) / 100,
+        );
+        if (maxPointsAllowed > 0) {
+          const debitPts = await this.debitPointsFefoInTx(tx, {
+            customerId,
+            maxAllowedPoints: maxPointsAllowed,
+            referenceType: 'STOREFRONT_ORDER',
+            referenceId: orderNumber,
+            idempotencyPrefix: `cart:${orderNumber}:pts`,
+            description: `Pemakaian Poin untuk Keranjang (${orderNumber})`,
+          });
+          pointsUsed = debitPts.pointsUsed;
+          pointsHoldSnapshot = debitPts.holdSnapshot;
+        }
+      }
+
+      payableAfterPoints = Math.max(0, totalAfterMemberLevel - pointsUsed);
+
+      if (payableAfterPoints === 0) {
+        walletUsed = 0;
+        gatewayDue = 0;
+      } else if (dto.payment_method === 'WALLET') {
+        if (currentBalance < payableAfterPoints) {
           throw new BadRequestException(
-            `Saldo akun tidak mencukupi (Saldo: Rp ${currentBalance.toLocaleString('id-ID')}, Total: Rp ${totalAmount.toLocaleString('id-ID')})`,
+            `Saldo akun tidak mencukupi (Saldo: Rp ${currentBalance.toLocaleString('id-ID')}, Sisa Tagihan: Rp ${payableAfterPoints.toLocaleString('id-ID')})`,
           );
         }
-        walletUsed = totalAmount;
+        walletUsed = payableAfterPoints;
         gatewayDue = 0;
       } else if (dto.payment_method === 'SPLIT') {
-        walletUsed = Math.min(currentBalance, totalAmount);
-        gatewayDue = Math.max(0, totalAmount - walletUsed);
+        walletUsed = Math.min(currentBalance, payableAfterPoints);
+        gatewayDue = Math.max(0, payableAfterPoints - walletUsed);
       } else {
         walletUsed = 0;
-        gatewayDue = totalAmount;
+        gatewayDue = payableAfterPoints;
       }
 
       const isInstantPaid = gatewayDue === 0;
       const effectiveMethod =
-        walletUsed > 0 && gatewayDue > 0 ? 'SPLIT' : walletUsed > 0 ? 'WALLET' : 'GATEWAY';
+        payableAfterPoints === 0 && pointsUsed > 0
+          ? 'POINTS'
+          : payableAfterPoints === 0 && memberDiscountAmount > 0
+            ? 'PROMO'
+            : walletUsed > 0 && gatewayDue > 0
+              ? 'SPLIT'
+              : walletUsed > 0
+                ? 'WALLET'
+                : 'GATEWAY';
 
       if (walletUsed > 0) {
         await this.debitWalletInTx(tx, {
@@ -1459,6 +2496,8 @@ export class StorefrontService {
         });
       }
 
+      const pointsRatio = totalAfterMemberLevel > 0 ? payableAfterPoints / totalAfterMemberLevel : 0;
+
       const snapshot = preparedLineItems.map((i) => ({
         kind: i.kind,
         name: i.displayName,
@@ -1470,13 +2509,15 @@ export class StorefrontService {
         `
           INSERT INTO storefront_order (
             order_number, customer_account_id, buyer_name, buyer_email, buyer_whatsapp,
-            total_amount, wallet_amount_used, gateway_amount_due, payment_method, payment_status,
-            items_snapshot, paid_at
+            total_amount, wallet_amount_used, gateway_amount_due, points_used, points_hold_snapshot,
+            member_level_id, member_level_name, member_discount_amount,
+            payment_method, payment_status, items_snapshot, paid_at
           )
           VALUES (
             :orderNumber, :customerId, :buyerName, :buyerEmail, :buyerWhatsapp,
-            :totalAmount, :walletUsed, :gatewayDue, :paymentMethod, :paymentStatus,
-            :snapshot::jsonb, :paidAt
+            :totalAmount, :walletUsed, :gatewayDue, :pointsUsed, :pointsHoldSnapshot::jsonb,
+            :memberLevelId, :memberLevelName, :memberDiscountAmount,
+            :paymentMethod, :paymentStatus, :snapshot::jsonb, :paidAt
           )
           RETURNING id
         `,
@@ -1484,12 +2525,17 @@ export class StorefrontService {
           replacements: {
             orderNumber,
             customerId,
-            buyerName: dto.buyer_name.trim(),
-            buyerEmail: dto.buyer_email.trim(),
-            buyerWhatsapp: cleanWa,
-            totalAmount,
+            buyerName: resolvedName,
+            buyerEmail: resolvedEmail,
+            buyerWhatsapp: resolvedWa,
+            totalAmount: totalAfterMemberLevel,
             walletUsed,
             gatewayDue,
+            pointsUsed,
+            pointsHoldSnapshot: JSON.stringify(pointsHoldSnapshot),
+            memberLevelId: appliedMemberLevelId,
+            memberLevelName: appliedMemberLevelName,
+            memberDiscountAmount,
             paymentMethod: effectiveMethod,
             paymentStatus: isInstantPaid ? 'PAID' : 'PENDING',
             snapshot: JSON.stringify(snapshot),
@@ -1504,17 +2550,18 @@ export class StorefrontService {
       const txn = await this.transactionRepository.create(
         {
           id: orderNumber,
-          customer: dto.buyer_name.trim(),
+          customer: resolvedName,
           platform: 'landing',
-          total_price: totalAmount,
+          total_price: payableAfterPoints,
           mdr_fee: 0,
           platform_fee: 0,
-          net_profit: totalAmount,
+          net_profit: payableAfterPoints,
         },
         { transaction: tx },
       );
 
       for (const item of preparedLineItems) {
+        const itemIsEligible = !item.flashSaleItemId || allowStackFlash;
         if (item.kind === 'VARIANT' && item.variant) {
           for (let q = 0; q < item.qty; q++) {
             const txnItem = await this.transactionItemRepository.create(
@@ -1524,13 +2571,22 @@ export class StorefrontService {
             const vcCode = `VC-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
             const expiryHours = item.variant.voucher_expiry_hours ?? 24;
             const expiredAt = new Date(Date.now() + expiryHours * 60 * 60 * 1000);
+            const itemMemberDisc =
+              itemIsEligible && memberDiscountAmount > 0 && levelEligibleSubtotal > 0
+                ? Math.round((item.unitPrice / levelEligibleSubtotal) * memberDiscountAmount)
+                : 0;
+            const itemAfterMember = Math.max(0, item.unitPrice - itemMemberDisc);
+            const itemAllocatedPrice =
+              pointsUsed > 0 || itemMemberDisc > 0
+                ? Math.round(itemAfterMember * pointsRatio)
+                : item.unitPrice;
 
             await this.voucherRepository.create(
               {
                 id: vcCode,
-                buyer_name: dto.buyer_name.trim(),
-                buyer_email: dto.buyer_email.trim(),
-                buyer_whatsapp: cleanWa,
+                buyer_name: resolvedName,
+                buyer_email: resolvedEmail,
+                buyer_whatsapp: resolvedWa,
                 product_variant_id: item.variant.id,
                 payment_id: orderNumber,
                 transaction_id: txn.id,
@@ -1538,11 +2594,16 @@ export class StorefrontService {
                 payment_status: isInstantPaid ? 'PAID' : 'PENDING',
                 status: isInstantPaid ? 'UNUSED' : 'PENDING',
                 expired_at: expiredAt,
-                allocated_price: item.unitPrice,
+                allocated_price: itemAllocatedPrice,
                 flash_sale_item_id: item.flashSaleItemId || null,
                 customer_account_id: customerId,
                 storefront_order_id: storefrontOrderId,
                 payment_method: effectiveMethod,
+                points_used: 0,
+                points_hold_snapshot: [],
+                member_level_id: itemIsEligible ? appliedMemberLevelId : null,
+                member_level_name: itemIsEligible ? appliedMemberLevelName : null,
+                member_discount_amount: itemMemberDisc,
               },
               { transaction: tx },
             );
@@ -1555,46 +2616,71 @@ export class StorefrontService {
             flashSaleIncrements.push({ flashSaleItemId: item.flashSaleItemId, qty: item.qty });
           }
         } else if (item.kind === 'BUNDLE' && item.bundle && item.bundleItems) {
-          // Expand tiap item bundle menjadi voucher individual agar bisa langsung diredeem per produk
+          // Expand tiap item bundle menjadi voucher individual dengan proporsi harga bundle & 1 flash_sale_item_id per paket
+          const expandedBundleVariants: ProductVariant[] = [];
+          for (const bi of item.bundleItems) {
+            const v = variantMap.get(String(bi.product_variant_id));
+            if (!v) continue;
+            for (let bq = 0; bq < Number(bi.quantity || 1); bq++) {
+              expandedBundleVariants.push(v);
+            }
+          }
+          const allocatedBundlePrices = allocateBundleVoucherPrices(
+            expandedBundleVariants.map((v) => Number(v.price || 0)),
+            item.unitPrice,
+          );
+
           for (let q = 0; q < item.qty; q++) {
-            for (const bi of item.bundleItems) {
-              const v = variantMap.get(String(bi.product_variant_id));
-              if (!v) continue;
+            for (let idx = 0; idx < expandedBundleVariants.length; idx++) {
+              const v = expandedBundleVariants[idx];
               const lineName = `${(v as any).product?.name || 'Produk'} - ${v.name} (Bundle: ${item.bundle.name})`;
-              for (let bq = 0; bq < Number(bi.quantity || 1); bq++) {
-                const txnItem = await this.transactionItemRepository.create(
-                  { name: lineName, transaction_id: txn.id },
-                  { transaction: tx },
-                );
-                const vcCode = `VC-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-                const expiryHours = v.voucher_expiry_hours ?? 24;
-                const expiredAt = new Date(Date.now() + expiryHours * 60 * 60 * 1000);
+              const txnItem = await this.transactionItemRepository.create(
+                { name: lineName, transaction_id: txn.id },
+                { transaction: tx },
+              );
+              const vcCode = `VC-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+              const expiryHours = v.voucher_expiry_hours ?? 24;
+              const expiredAt = new Date(Date.now() + expiryHours * 60 * 60 * 1000);
+              const childBasePrice = allocatedBundlePrices[idx] ?? Number(v.price || 0);
+              const itemMemberDisc =
+                itemIsEligible && memberDiscountAmount > 0 && levelEligibleSubtotal > 0
+                  ? Math.round((childBasePrice / levelEligibleSubtotal) * memberDiscountAmount)
+                  : 0;
+              const itemAfterMember = Math.max(0, childBasePrice - itemMemberDisc);
+              const itemAllocatedPrice =
+                pointsUsed > 0 || itemMemberDisc > 0
+                  ? Math.round(itemAfterMember * pointsRatio)
+                  : childBasePrice;
 
-                await this.voucherRepository.create(
-                  {
-                    id: vcCode,
-                    buyer_name: dto.buyer_name.trim(),
-                    buyer_email: dto.buyer_email.trim(),
-                    buyer_whatsapp: cleanWa,
-                    product_variant_id: v.id,
-                    payment_id: orderNumber,
-                    transaction_id: txn.id,
-                    transaction_item_id: txnItem.id,
-                    payment_status: isInstantPaid ? 'PAID' : 'PENDING',
-                    status: isInstantPaid ? 'UNUSED' : 'PENDING',
-                    expired_at: expiredAt,
-                    allocated_price: Number(v.price || 0),
-                    flash_sale_item_id: item.flashSaleItemId || null,
-                    customer_account_id: customerId,
-                    storefront_order_id: storefrontOrderId,
-                    payment_method: effectiveMethod,
-                  },
-                  { transaction: tx },
-                );
+              await this.voucherRepository.create(
+                {
+                  id: vcCode,
+                  buyer_name: resolvedName,
+                  buyer_email: resolvedEmail,
+                  buyer_whatsapp: resolvedWa,
+                  product_variant_id: v.id,
+                  payment_id: orderNumber,
+                  transaction_id: txn.id,
+                  transaction_item_id: txnItem.id,
+                  payment_status: isInstantPaid ? 'PAID' : 'PENDING',
+                  status: isInstantPaid ? 'UNUSED' : 'PENDING',
+                  expired_at: expiredAt,
+                  allocated_price: itemAllocatedPrice,
+                  flash_sale_item_id: idx === 0 ? (item.flashSaleItemId || null) : null,
+                  customer_account_id: customerId,
+                  storefront_order_id: storefrontOrderId,
+                  payment_method: effectiveMethod,
+                  points_used: 0,
+                  points_hold_snapshot: [],
+                  member_level_id: itemIsEligible ? appliedMemberLevelId : null,
+                  member_level_name: itemIsEligible ? appliedMemberLevelName : null,
+                  member_discount_amount: itemMemberDisc,
+                },
+                { transaction: tx },
+              );
 
-                createdVoucherIds.push(vcCode);
-                emailJobs.push({ voucherCode: vcCode, productName: lineName, expiredAt });
-              }
+              createdVoucherIds.push(vcCode);
+              emailJobs.push({ voucherCode: vcCode, productName: lineName, expiredAt });
             }
           }
           if (isInstantPaid && item.flashSaleItemId) {
@@ -1639,8 +2725,8 @@ export class StorefrontService {
               auto_redirect: true,
             },
             customer: {
-              name: dto.buyer_name.trim(),
-              email: dto.buyer_email.trim(),
+              name: resolvedName,
+              email: resolvedEmail,
             },
           },
           60,
@@ -1664,6 +2750,9 @@ export class StorefrontService {
           is_instant_paid: false,
           payment_url: dokuRes.payment_url,
           total_amount: totalAmount,
+          member_level_name: appliedMemberLevelName,
+          member_discount_amount: memberDiscountAmount,
+          points_used: pointsUsed,
           wallet_amount_used: walletUsed,
           gateway_amount_due: gatewayDue,
           voucher_codes: createdVoucherIds,
@@ -1677,9 +2766,9 @@ export class StorefrontService {
     // Instant paid via WALLET: kirim WA + Email + CRM non-blocking
     this.dispatchCartOrderNotifications(tenantId, {
       orderNumber,
-      buyerName: dto.buyer_name.trim(),
-      buyerEmail: dto.buyer_email.trim(),
-      buyerWhatsapp: cleanWa,
+      buyerName: resolvedName,
+      buyerEmail: resolvedEmail,
+      buyerWhatsapp: resolvedWa,
       totalAmount,
       siteName,
       vouchers: emailJobs,
@@ -1691,11 +2780,371 @@ export class StorefrontService {
       is_instant_paid: true,
       payment_url: null,
       total_amount: totalAmount,
+      member_level_name: appliedMemberLevelName,
+      member_discount_amount: memberDiscountAmount,
+      points_used: pointsUsed,
       wallet_amount_used: walletUsed,
       gateway_amount_due: 0,
       voucher_codes: createdVoucherIds,
       voucher_code: createdVoucherIds[0] || null,
     };
+  }
+
+  async resolveCustomerForCheckoutInTx(
+    tx: SequelizeTransaction,
+    customerId: string,
+    fallback: { name?: string; email?: string; whatsapp?: string },
+  ): Promise<{ name: string; email: string; whatsapp: string; walletBalance: number }> {
+    const custRows = (await this.postgresProvider.rawQuery(
+      `SELECT id, full_name, email, whatsapp, status, synced_via_email, wallet_balance FROM customer_account WHERE id = :customerId FOR UPDATE`,
+      { replacements: { customerId }, type: QueryTypes.SELECT, transaction: tx },
+    )) as unknown as any[];
+    const custRow = custRows?.[0];
+    if (!custRow) {
+      throw new NotFoundException('Akun pelanggan tidak ditemukan');
+    }
+    if (String(custRow.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
+      throw new UnauthorizedException('Akun pelanggan sedang dinonaktifkan');
+    }
+
+    const email = String(custRow.email);
+    const name =
+      custRow.full_name && String(custRow.full_name).trim() !== '-'
+        ? String(custRow.full_name).trim()
+        : (fallback.name || '').trim() || email.split('@')[0] || 'Pelanggan';
+
+    const providedWa = fallback.whatsapp?.trim()
+      ? this.normalizeWhatsapp(fallback.whatsapp)
+      : null;
+    const profileWa = custRow.whatsapp ? String(custRow.whatsapp) : null;
+    const whatsapp = profileWa || providedWa;
+    if (!whatsapp) {
+      throw new BadRequestException('Nomor WhatsApp wajib dilengkapi sekali sebelum checkout');
+    }
+
+    if (!profileWa && providedWa) {
+      const waTaken = (await this.postgresProvider.rawQuery(
+        `SELECT id FROM customer_account WHERE whatsapp = :wa AND id <> :customerId LIMIT 1`,
+        { replacements: { wa: providedWa, customerId }, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+      if (waTaken?.[0]) {
+        throw new BadRequestException('Nomor WhatsApp ini sudah ditautkan ke akun Google lain');
+      }
+      const syncedFromCheckout = custRow.synced_via_email
+        ? 0
+        : await this.syncGuestVouchersByPhone(tx, customerId, providedWa);
+      await this.postgresProvider.rawQuery(
+        `UPDATE customer_account SET whatsapp = :wa, whatsapp_locked = :locked, updated_at = NOW() WHERE id = :customerId`,
+        { replacements: { wa: providedWa, locked: syncedFromCheckout > 0, customerId }, transaction: tx },
+      );
+    }
+
+    return {
+      name,
+      email,
+      whatsapp,
+      walletBalance: Number(custRow.wallet_balance || 0),
+    };
+  }
+
+  private async refundAndClosePendingCartOrderInTx(
+    tx: SequelizeTransaction,
+    order: any,
+    nextPaymentStatus: 'FAILED' | 'EXPIRED',
+    reasonLabel: string,
+  ): Promise<void> {
+    await this.postgresProvider.rawQuery(
+      `UPDATE storefront_order SET payment_status = :status, updated_at = NOW() WHERE id = :id`,
+      { replacements: { id: order.id, status: nextPaymentStatus }, transaction: tx },
+    );
+    await this.voucherRepository.update(
+      { payment_status: 'FAILED', status: 'EXPIRED' },
+      { where: { storefront_order_id: order.id }, transaction: tx },
+    );
+
+    if (Number(order.wallet_amount_used || 0) > 0 && order.customer_account_id) {
+      await this.creditWalletInTx(tx, {
+        customerId: order.customer_account_id,
+        amount: Number(order.wallet_amount_used),
+        type: 'REVERSAL',
+        referenceType: 'STOREFRONT_ORDER',
+        referenceId: order.order_number,
+        idempotencyKey: `cart:${order.order_number}:reversal`,
+        description: `${reasonLabel} (${order.order_number})`,
+      });
+    }
+
+    if (Number(order.points_used || 0) > 0 && order.customer_account_id) {
+      await this.refundPointsHoldInTx(tx, {
+        customerId: order.customer_account_id,
+        holdSnapshot: order.points_hold_snapshot,
+        referenceType: 'STOREFRONT_ORDER',
+        referenceId: order.order_number,
+        idempotencyPrefix: `cart:${order.order_number}:pts-refund`,
+        description: `Pengembalian Poin ${reasonLabel} (${order.order_number})`,
+      });
+    }
+  }
+
+  async expireStalePendingCartOrders(
+    tenantId: string,
+    tx: SequelizeTransaction,
+    customerId?: string,
+  ): Promise<number> {
+    await this.ensureStorefrontSchema(tenantId, tx);
+    await this.expirePointLotsInTx(tx, customerId);
+    const customerFilter = customerId ? 'AND customer_account_id = :customerId' : '';
+    const staleOrders = (await this.postgresProvider.rawQuery(
+      `
+        SELECT * FROM storefront_order
+        WHERE payment_status = 'PENDING'
+          AND created_at <= NOW() - INTERVAL '65 minutes'
+          ${customerFilter}
+        FOR UPDATE SKIP LOCKED
+      `,
+      {
+        replacements: { ...(customerId ? { customerId } : {}) },
+        type: QueryTypes.SELECT,
+        transaction: tx,
+      },
+    )) as unknown as any[];
+
+    for (const order of staleOrders) {
+      await this.refundAndClosePendingCartOrderInTx(
+        tx,
+        order,
+        'EXPIRED',
+        'Pengembalian Saldo Split Payment Kadaluarsa',
+      );
+    }
+
+    // Release expired pending bundle orders (created_at > 65m ago) before single vouchers
+    const staleBundles = (await this.postgresProvider.rawQuery(
+      `
+        SELECT id, payment_id
+        FROM bundle_order
+        WHERE payment_status = 'PENDING'
+          AND created_at <= NOW() - INTERVAL '65 minutes'
+        FOR UPDATE SKIP LOCKED
+      `,
+      { type: QueryTypes.SELECT, transaction: tx },
+    )) as unknown as Array<{ id: string; payment_id: string }>;
+
+    for (const sb of staleBundles) {
+      await this.postgresProvider.rawQuery(
+        `UPDATE bundle_order SET payment_status = 'FAILED', status = 'EXPIRED', updated_at = NOW() WHERE id = :id`,
+        { replacements: { id: sb.id }, transaction: tx },
+      );
+      const bundleChildFilter = customerId ? 'AND customer_account_id = :customerId' : '';
+      const childVouchers = (await this.postgresProvider.rawQuery(
+        `
+          SELECT id, payment_id, customer_account_id, points_used, points_hold_snapshot
+          FROM voucher
+          WHERE bundle_order_id = :bundleOrderId
+            ${bundleChildFilter}
+          FOR UPDATE
+        `,
+        {
+          replacements: { bundleOrderId: sb.id, ...(customerId ? { customerId } : {}) },
+          type: QueryTypes.SELECT,
+          transaction: tx,
+        },
+      )) as unknown as any[];
+
+      await this.voucherRepository.update(
+        { payment_status: 'FAILED', status: 'EXPIRED' },
+        { where: { bundle_order_id: sb.id }, transaction: tx },
+      );
+
+      for (const cv of childVouchers) {
+        if (cv.customer_account_id && Number(cv.points_used || 0) > 0) {
+          await this.refundPointsHoldInTx(tx, {
+            customerId: String(cv.customer_account_id),
+            holdSnapshot: cv.points_hold_snapshot,
+            referenceType: 'ORDER',
+            referenceId: String(cv.payment_id || sb.payment_id || sb.id),
+            idempotencyPrefix: `order:${cv.payment_id || sb.payment_id || sb.id}:pts-refund`,
+            description: `Pengembalian Poin Bundle Kadaluarsa (${sb.payment_id || sb.id})`,
+          });
+        }
+      }
+
+      const reservedBundlePromos = (await this.postgresProvider.rawQuery(
+        `SELECT id, promo_code_id, amount_used FROM promo_balance_usage WHERE voucher_id = :bundleOrderId AND status = 'RESERVED' FOR UPDATE`,
+        { replacements: { bundleOrderId: sb.id }, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+      for (const usage of reservedBundlePromos) {
+        const refundAmount = Number(usage.amount_used || 0);
+        if (refundAmount > 0) {
+          await this.postgresProvider.rawQuery(
+            `UPDATE promo_code SET remaining_balance = COALESCE(remaining_balance, 0) + :refundAmount, updated_at = NOW() WHERE id = :promoId`,
+            { replacements: { refundAmount, promoId: usage.promo_code_id }, transaction: tx },
+          );
+        }
+        await this.postgresProvider.rawQuery(
+          `UPDATE promo_balance_usage SET status = 'RELEASED', updated_at = NOW() WHERE id = :usageId`,
+          { replacements: { usageId: usage.id }, transaction: tx },
+        );
+      }
+    }
+
+    // Release points hold on expired single-item DOKU orders (created_at > 65m ago)
+    const staleSingleVouchers = (await this.postgresProvider.rawQuery(
+      `
+        SELECT id, payment_id, customer_account_id, points_used, points_hold_snapshot
+        FROM voucher
+        WHERE storefront_order_id IS NULL
+          AND bundle_order_id IS NULL
+          AND payment_status = 'PENDING'
+          AND points_used > 0
+          AND created_at <= NOW() - INTERVAL '65 minutes'
+          ${customerFilter}
+        FOR UPDATE SKIP LOCKED
+      `,
+      {
+        replacements: { ...(customerId ? { customerId } : {}) },
+        type: QueryTypes.SELECT,
+        transaction: tx,
+      },
+    )) as unknown as any[];
+
+    for (const sv of staleSingleVouchers) {
+      await this.voucherRepository.update(
+        { payment_status: 'FAILED', status: 'EXPIRED' },
+        { where: { id: sv.id }, transaction: tx },
+      );
+      if (sv.customer_account_id && Number(sv.points_used || 0) > 0) {
+        await this.refundPointsHoldInTx(tx, {
+          customerId: String(sv.customer_account_id),
+          holdSnapshot: sv.points_hold_snapshot,
+          referenceType: 'ORDER',
+          referenceId: String(sv.payment_id || sv.id),
+          idempotencyPrefix: `order:${sv.payment_id || sv.id}:pts-refund`,
+          description: `Pengembalian Poin Checkout Kadaluarsa (${sv.payment_id || sv.id})`,
+        });
+      }
+      const reservedPromoUsages = (await this.postgresProvider.rawQuery(
+        `SELECT id, promo_code_id, amount_used FROM promo_balance_usage WHERE voucher_id = :voucherId AND status = 'RESERVED' FOR UPDATE`,
+        { replacements: { voucherId: sv.id }, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+      for (const usage of reservedPromoUsages) {
+        const refundAmount = Number(usage.amount_used || 0);
+        if (refundAmount > 0) {
+          await this.postgresProvider.rawQuery(
+            `UPDATE promo_code SET remaining_balance = COALESCE(remaining_balance, 0) + :refundAmount, updated_at = NOW() WHERE id = :promoId`,
+            { replacements: { refundAmount, promoId: usage.promo_code_id }, transaction: tx },
+          );
+        }
+        await this.postgresProvider.rawQuery(
+          `UPDATE promo_balance_usage SET status = 'RELEASED', updated_at = NOW() WHERE id = :usageId`,
+          { replacements: { usageId: usage.id }, transaction: tx },
+        );
+      }
+    }
+
+    await this.postgresProvider.rawQuery(
+      `
+        UPDATE wallet_topup
+        SET status = 'EXPIRED', updated_at = NOW()
+        WHERE status = 'PENDING'
+          AND expired_at IS NOT NULL
+          AND expired_at <= NOW() - INTERVAL '5 minutes'
+          ${customerFilter}
+      `,
+      {
+        replacements: { ...(customerId ? { customerId } : {}) },
+        transaction: tx,
+      },
+    );
+
+    return staleOrders.length;
+  }
+
+  @Cron(CronExpression.EVERY_5_MINUTES)
+  async handleExpiredStorefrontOrdersCron() {
+    let tenants: Array<{ id: string }> = [];
+    const masterTx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema('master', masterTx);
+      tenants = (await this.postgresProvider.rawQuery(
+        `SELECT id FROM master.tenant WHERE is_active = TRUE`,
+        { type: QueryTypes.SELECT, transaction: masterTx },
+      )) as unknown as Array<{ id: string }>;
+      await masterTx.commit();
+    } catch {
+      await masterTx.rollback();
+      return;
+    }
+
+    for (const tenant of tenants) {
+      if (!tenant?.id || !/^[a-z0-9_]+$/i.test(tenant.id)) continue;
+      const tx = await this.postgresProvider.transaction();
+      try {
+        await this.postgresProvider.setSchema(tenant.id, tx);
+        const released = await this.expireStalePendingCartOrders(tenant.id, tx);
+        await tx.commit();
+        if (released > 0) {
+          this.logger.log(
+            `[StorefrontCron] Released ${released} expired pending split cart order(s) for tenant ${tenant.id}`,
+          );
+        }
+      } catch {
+        await tx.rollback();
+      }
+    }
+  }
+
+  async cancelPendingCartOrder(tenantId: string, customerId: string, orderNumber: string) {
+    const cleanOrderNo = String(orderNumber || '').trim().toUpperCase();
+    if (!cleanOrderNo.startsWith('CART-')) {
+      throw new BadRequestException('Nomor pesanan keranjang tidak valid');
+    }
+
+    const tx = await this.postgresProvider.transaction();
+    try {
+      await this.postgresProvider.setSchema(tenantId, tx);
+      await this.ensureStorefrontSchema(tenantId, tx);
+
+      const rows = (await this.postgresProvider.rawQuery(
+        `
+          SELECT * FROM storefront_order
+          WHERE UPPER(order_number) = :orderNumber AND customer_account_id = :customerId
+          LIMIT 1
+          FOR UPDATE
+        `,
+        { replacements: { orderNumber: cleanOrderNo, customerId }, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+
+      const order = rows?.[0];
+      if (!order) {
+        throw new NotFoundException('Pesanan keranjang tidak ditemukan');
+      }
+      if (order.payment_status !== 'PENDING') {
+        throw new BadRequestException('Hanya pesanan berstatus PENDING yang dapat dibatalkan');
+      }
+
+      await this.refundAndClosePendingCartOrderInTx(
+        tx,
+        order,
+        'FAILED',
+        'Pembatalan Split Payment oleh Pembeli',
+      );
+      await tx.commit();
+
+      const refundedAmount = Number(order.wallet_amount_used || 0);
+      return {
+        ok: true,
+        order_number: order.order_number,
+        refunded_wallet_amount: refundedAmount,
+        message:
+          refundedAmount > 0
+            ? `Pesanan dibatalkan dan saldo Rp ${refundedAmount.toLocaleString('id-ID')} dikembalikan ke dompet.`
+            : 'Pesanan keranjang berhasil dibatalkan.',
+      };
+    } catch (error) {
+      await tx.rollback();
+      throw error;
+    }
   }
 
   private async failCartOrderAndRefundHold(tenantId: string, orderNumber: string) {
@@ -1712,26 +3161,12 @@ export class StorefrontService {
         return;
       }
 
-      await this.postgresProvider.rawQuery(
-        `UPDATE storefront_order SET payment_status = 'FAILED', updated_at = NOW() WHERE id = :id`,
-        { replacements: { id: order.id }, transaction: tx },
+      await this.refundAndClosePendingCartOrderInTx(
+        tx,
+        order,
+        'FAILED',
+        'Pengembalian Saldo Split Payment',
       );
-      await this.voucherRepository.update(
-        { payment_status: 'FAILED', status: 'EXPIRED' },
-        { where: { storefront_order_id: order.id }, transaction: tx },
-      );
-
-      if (Number(order.wallet_amount_used || 0) > 0 && order.customer_account_id) {
-        await this.creditWalletInTx(tx, {
-          customerId: order.customer_account_id,
-          amount: Number(order.wallet_amount_used),
-          type: 'REVERSAL',
-          referenceType: 'STOREFRONT_ORDER',
-          referenceId: orderNumber,
-          idempotencyKey: `cart:${orderNumber}:reversal`,
-          description: `Pengembalian Saldo Split Payment (${orderNumber})`,
-        });
-      }
 
       await tx.commit();
     } catch {
@@ -1798,25 +3233,12 @@ export class StorefrontService {
     }
 
     if (isFailed && order.payment_status !== 'PAID') {
-      await this.postgresProvider.rawQuery(
-        `UPDATE storefront_order SET payment_status = 'FAILED', updated_at = NOW() WHERE id = :id`,
-        { replacements: { id: order.id }, transaction: tx },
+      await this.refundAndClosePendingCartOrderInTx(
+        tx,
+        order,
+        'FAILED',
+        'Pengembalian Saldo Split Payment',
       );
-      await this.voucherRepository.update(
-        { payment_status: 'FAILED', status: 'EXPIRED' },
-        { where: { storefront_order_id: order.id }, transaction: tx },
-      );
-      if (Number(order.wallet_amount_used || 0) > 0 && order.customer_account_id) {
-        await this.creditWalletInTx(tx, {
-          customerId: order.customer_account_id,
-          amount: Number(order.wallet_amount_used),
-          type: 'REVERSAL',
-          referenceType: 'STOREFRONT_ORDER',
-          referenceId: order.order_number,
-          idempotencyKey: `cart:${order.order_number}:reversal`,
-          description: `Pengembalian Saldo Split Payment (${order.order_number})`,
-        });
-      }
     }
 
     return { handled: true };
@@ -2164,15 +3586,207 @@ export class StorefrontService {
     }
   }
 
+  private async tryGrantReviewRewardInTx(
+    tx: SequelizeTransaction,
+    params: {
+      tenantId: string;
+      customerId: string;
+      voucher: any;
+      reviewRow: any;
+      comment?: string | null;
+      config: ReviewRewardConfig;
+      rewardOption?: RewardDurationOption;
+    },
+  ): Promise<{
+    rewardGranted: number;
+    rewardNote: string | null;
+    rewardDurationChoice: RewardDurationOption | null;
+    rewardExpiresAt: string | null;
+  }> {
+    const { customerId, voucher, reviewRow, comment, config } = params;
+    const rewardOption = normalizeRewardOption(params.rewardOption);
+    if (reviewRow?.reward_granted_at) {
+      return {
+        rewardGranted: 0,
+        rewardNote: null,
+        rewardDurationChoice: reviewRow.reward_duration_choice || null,
+        rewardExpiresAt: reviewRow.reward_expires_at ? new Date(reviewRow.reward_expires_at).toISOString() : null,
+      };
+    }
+
+    const paidAmount = Number(
+      voucher.allocated_price ??
+        Math.max(
+          0,
+          Number(voucher.variant_price || 0) -
+            Number(voucher.discount_amount || 0) -
+            Number(voucher.member_discount_amount || 0),
+        ),
+    );
+
+    const statsRows = (await this.postgresProvider.rawQuery(
+      `
+        SELECT
+          COUNT(*) FILTER (WHERE reward_granted_at IS NOT NULL)::int AS total_rewarded,
+          COUNT(*) FILTER (WHERE reward_granted_at >= DATE_TRUNC('day', NOW()))::int AS today_rewarded
+        FROM product_review
+        WHERE customer_account_id = :customerId
+      `,
+      { replacements: { customerId }, type: QueryTypes.SELECT, transaction: tx },
+    )) as unknown as any[];
+
+    const isFirstRewardedReview = Number(statsRows?.[0]?.total_rewarded || 0) === 0;
+    const todayGrantedCount = Number(rewardStatsRowsOrZero(statsRows));
+
+    function rewardStatsRowsOrZero(r: any[]) {
+      return r?.[0]?.today_rewarded || 0;
+    }
+
+    const evalResult = this.evaluateVoucherRewardEligibility({
+      config,
+      paidAmount,
+      paymentStatus: voucher.payment_status,
+      voucherStatus: voucher.status,
+      voucherCreatedAt: voucher.created_at,
+      rewardGrantedAt: reviewRow?.reward_granted_at,
+      isFirstRewardedReview,
+      todayGrantedCount,
+    });
+
+    const chosenCalc = calculateReviewRewardAmount(paidAmount, config, isFirstRewardedReview, rewardOption);
+
+    if (!evalResult.eligible || chosenCalc.totalReward <= 0) {
+      if (evalResult.reason === 'REDEEM_REQUIRED') {
+        return {
+          rewardGranted: 0,
+          rewardNote: 'Redeem voucher terlebih dahulu untuk mengklaim bonus Poin.',
+          rewardDurationChoice: null,
+          rewardExpiresAt: null,
+        };
+      }
+      if (evalResult.reason === 'DAILY_LIMIT') {
+        return {
+          rewardGranted: 0,
+          rewardNote: `Batas harian (${config.daily_reward_limit}x bonus/hari) sudah tercapai. Ulasan tetap tersimpan.`,
+          rewardDurationChoice: null,
+          rewardExpiresAt: null,
+        };
+      }
+      return { rewardGranted: 0, rewardNote: null, rewardDurationChoice: null, rewardExpiresAt: null };
+    }
+
+    const cleanCommentLen = this.getCleanCommentCharLength(comment);
+    if (cleanCommentLen < config.min_comment_length) {
+      return {
+        rewardGranted: 0,
+        rewardNote: `Tambahkan komentar minimal ${config.min_comment_length} karakter untuk mengklaim bonus Poin +${chosenCalc.totalReward.toLocaleString('id-ID')} Poin.`,
+        rewardDurationChoice: null,
+        rewardExpiresAt: null,
+      };
+    }
+
+    const durationText =
+      rewardOption === '3D' ? 'berlaku 3 hari (3x)' : rewardOption === '7D' ? 'berlaku 7 hari (2x)' : 'Lifetime (1x)';
+
+    const mainLot = await this.creditPointLotInTx(tx, {
+      customerId,
+      sourceType: 'REVIEW_REWARD',
+      sourceReferenceId: String(voucher.id),
+      multiplierChoice: rewardOption,
+      amount: chosenCalc.baseReward,
+      durationDays: chosenCalc.durationDays,
+      ledgerType: 'EARN_REVIEW',
+      referenceType: 'PRODUCT_REVIEW',
+      referenceId: String(voucher.id),
+      idempotencyKey: `review-reward-pts:${voucher.id}`,
+      description: `Apresiasi Poin Ulasan (${voucher.id}) · ${durationText}`,
+    });
+
+    let firstBonusGranted = 0;
+    if (chosenCalc.firstReviewBonus > 0) {
+      const firstLot = await this.creditPointLotInTx(tx, {
+        customerId,
+        sourceType: 'FIRST_REVIEW_BONUS',
+        sourceReferenceId: customerId,
+        multiplierChoice: 'LIFETIME',
+        amount: chosenCalc.firstReviewBonus,
+        durationDays: null,
+        ledgerType: 'EARN_FIRST_BONUS',
+        referenceType: 'PRODUCT_REVIEW',
+        referenceId: String(voucher.id),
+        idempotencyKey: `first-review-bonus-pts:${customerId}`,
+        description: `Ekstra Poin Ulasan Pertama · Lifetime (${voucher.id})`,
+      });
+      if (!firstLot.skipped) {
+        firstBonusGranted = chosenCalc.firstReviewBonus;
+      }
+    }
+
+    const totalGranted = (!mainLot.skipped ? chosenCalc.baseReward : 0) + firstBonusGranted;
+    if (totalGranted > 0) {
+      await this.postgresProvider.rawQuery(
+        `
+          UPDATE product_review
+          SET reward_amount = :amount,
+              reward_granted_at = NOW(),
+              reward_duration_choice = :rewardOption,
+              reward_expires_at = :expiresAt
+          WHERE id = :reviewId
+        `,
+        {
+          replacements: {
+            amount: totalGranted,
+            rewardOption,
+            expiresAt: mainLot.expiresAt ? new Date(mainLot.expiresAt) : null,
+            reviewId: reviewRow.id,
+          },
+          transaction: tx,
+        },
+      );
+      return {
+        rewardGranted: totalGranted,
+        rewardDurationChoice: rewardOption,
+        rewardExpiresAt: mainLot.expiresAt,
+        rewardNote:
+          firstBonusGranted > 0
+            ? `+${totalGranted.toLocaleString('id-ID')} Poin masuk (${chosenCalc.baseReward.toLocaleString('id-ID')} ${durationText} + ${firstBonusGranted.toLocaleString('id-ID')} Poin Ekstra Pertama Lifetime)!`
+            : `+${totalGranted.toLocaleString('id-ID')} Poin (${durationText}) berhasil masuk ke akun Anda!`,
+      };
+    }
+
+    return { rewardGranted: 0, rewardNote: null, rewardDurationChoice: null, rewardExpiresAt: null };
+  }
+
   async createReview(tenantId: string, customerId: string, dto: CreateProductReviewDto) {
     const tx = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
       await this.ensureStorefrontSchema(tenantId, tx);
+      const baseRewardConfig = await this.getReviewRewardConfig(tenantId, tx);
+      const memberLevelForReward = await this.memberLevelService.resolveCustomerMemberLevelInTx(tx, tenantId, customerId);
+      const reviewBonusPct = Math.max(0, Number(memberLevelForReward.current_level?.review_bonus_percent || 0));
+      const rewardConfig: ReviewRewardConfig =
+        reviewBonusPct > 0
+          ? {
+              ...baseRewardConfig,
+              multiplier: Number(baseRewardConfig.multiplier || 1) * (1 + reviewBonusPct / 100),
+            }
+          : baseRewardConfig;
 
       const rows = (await this.postgresProvider.rawQuery(
         `
-          SELECT v.id, v.customer_account_id, v.payment_status, v.product_variant_id, pv.product_id
+          SELECT
+            v.id,
+            v.customer_account_id,
+            v.payment_status,
+            v.status,
+            v.allocated_price,
+            v.discount_amount,
+            v.member_discount_amount,
+            v.created_at,
+            v.product_variant_id,
+            pv.product_id,
+            pv.price AS variant_price
           FROM voucher v
           JOIN product_variant pv ON pv.id = v.product_variant_id
           WHERE v.id = :voucherId
@@ -2193,47 +3807,105 @@ export class StorefrontService {
         throw new BadRequestException('Hanya pesanan yang sudah dibayar lunas yang dapat diulas');
       }
 
-      const dup = (await this.postgresProvider.rawQuery(
-        `SELECT id FROM product_review WHERE voucher_id = :voucherId LIMIT 1`,
-        { replacements: { voucherId: dto.voucher_id }, type: QueryTypes.SELECT, transaction: tx },
-      )) as unknown as any[];
-      if (dup?.[0]) {
-        throw new BadRequestException('Pembelian ini sudah pernah diulas sebelumnya');
-      }
-
       const tags = Array.isArray(dto.quick_tags)
         ? dto.quick_tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 5)
         : [];
+      const cleanComment = dto.comment?.trim() || null;
 
-      const inserted = (await this.postgresProvider.rawQuery(
-        `
-          INSERT INTO product_review (
-            product_id, product_variant_id, customer_account_id, voucher_id,
-            rating, comment, quick_tags, is_anonymous
-          )
-          VALUES (:productId, :variantId, :customerId, :voucherId, :rating, :comment, :tags::jsonb, :isAnon)
-          RETURNING *
-        `,
-        {
-          replacements: {
-            productId: v.product_id,
-            variantId: v.product_variant_id,
-            customerId,
-            voucherId: v.id,
-            rating: dto.rating,
-            comment: dto.comment?.trim() || null,
-            tags: JSON.stringify(tags),
-            isAnon: Boolean(dto.is_anonymous),
-          },
-          type: QueryTypes.SELECT,
-          transaction: tx,
-        },
+      const existingReviewRows = (await this.postgresProvider.rawQuery(
+        `SELECT * FROM product_review WHERE voucher_id = :voucherId LIMIT 1 FOR UPDATE`,
+        { replacements: { voucherId: dto.voucher_id }, type: QueryTypes.SELECT, transaction: tx },
       )) as unknown as any[];
+
+      let savedReview: any;
+      const isUpdated = Boolean(existingReviewRows?.[0]);
+
+      if (isUpdated) {
+        const updated = (await this.postgresProvider.rawQuery(
+          `
+            UPDATE product_review
+            SET rating = :rating,
+                comment = :comment,
+                quick_tags = :tags::jsonb,
+                is_anonymous = :isAnon,
+                updated_at = NOW()
+            WHERE id = :reviewId AND customer_account_id = :customerId
+            RETURNING *
+          `,
+          {
+            replacements: {
+              reviewId: existingReviewRows[0].id,
+              customerId,
+              rating: dto.rating,
+              comment: cleanComment,
+              tags: JSON.stringify(tags),
+              isAnon: Boolean(dto.is_anonymous),
+            },
+            type: QueryTypes.SELECT,
+            transaction: tx,
+          },
+        )) as unknown as any[];
+        savedReview = updated[0];
+      } else {
+        const inserted = (await this.postgresProvider.rawQuery(
+          `
+            INSERT INTO product_review (
+              product_id, product_variant_id, customer_account_id, voucher_id,
+              rating, comment, quick_tags, is_anonymous
+            )
+            VALUES (:productId, :variantId, :customerId, :voucherId, :rating, :comment, :tags::jsonb, :isAnon)
+            RETURNING *
+          `,
+          {
+            replacements: {
+              productId: v.product_id,
+              variantId: v.product_variant_id,
+              customerId,
+              voucherId: v.id,
+              rating: dto.rating,
+              comment: cleanComment,
+              tags: JSON.stringify(tags),
+              isAnon: Boolean(dto.is_anonymous),
+            },
+            type: QueryTypes.SELECT,
+            transaction: tx,
+          },
+        )) as unknown as any[];
+        savedReview = inserted[0];
+      }
+
+      const {
+        rewardGranted,
+        rewardNote,
+        rewardDurationChoice,
+        rewardExpiresAt,
+      } = await this.tryGrantReviewRewardInTx(tx, {
+        tenantId,
+        customerId,
+        voucher: v,
+        reviewRow: savedReview,
+        comment: cleanComment,
+        config: rewardConfig,
+        rewardOption: normalizeRewardOption(dto.reward_option),
+      });
 
       await tx.commit();
       return {
-        message: 'Terima kasih! Ulasan Anda berhasil dikirim.',
-        review: inserted[0],
+        message:
+          rewardGranted > 0
+            ? `Ulasan terbit & +${rewardGranted.toLocaleString('id-ID')} Poin masuk ke akun Anda!`
+            : isUpdated
+              ? 'Ulasan Anda berhasil diperbarui!'
+              : 'Terima kasih! Ulasan Anda berhasil dikirim.',
+        is_updated: isUpdated,
+        reward_granted: rewardGranted,
+        reward_note: rewardNote,
+        reward_duration_choice: rewardDurationChoice,
+        reward_expires_at: rewardExpiresAt,
+        review: {
+          ...savedReview,
+          reward_amount: rewardGranted > 0 ? rewardGranted : Number(savedReview?.reward_amount || 0),
+        },
       };
     } catch (error) {
       await tx.rollback();

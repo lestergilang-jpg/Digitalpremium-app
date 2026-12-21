@@ -26,9 +26,10 @@ export class VoucherController {
     @Query('limit') limit: number = 10,
     @Query('search') search?: string,
     @Query('status') status?: string,
+    @Query('account_type') accountType?: string,
   ) {
     const offset = (page - 1) * limit;
-    return this.voucherService.getVouchers(tenantId, { limit, offset, search, status });
+    return this.voucherService.getVouchers(tenantId, { limit, offset, search, status, accountType });
   }
 
   @Get('statistics')

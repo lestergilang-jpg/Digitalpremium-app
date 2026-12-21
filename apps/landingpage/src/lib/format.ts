@@ -18,3 +18,15 @@ export function formatCurrency(amount: number): string {
     minimumFractionDigits: 0,
   }).format(amount).replace('IDR', 'Rp');
 }
+
+export function formatCompactSoldCount(count: number): string {
+  const safe = Math.max(0, Math.floor(Number(count || 0)));
+  if (safe >= 10000) {
+    return `${Math.floor(safe / 1000)}rb+`;
+  }
+  if (safe >= 1000) {
+    const k = Math.floor(safe / 100) / 10;
+    return `${Number.isInteger(k) ? k : String(k).replace('.', ',')}rb+`;
+  }
+  return safe.toLocaleString('id-ID');
+}

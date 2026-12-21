@@ -73,6 +73,8 @@ import { TaskQueueService } from '../task-queue/task-queue.service';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { SocketGateway } from '../socket/socket.gateway';
 import { StorefrontService } from '../storefront/storefront.service';
+import { MemberLevelService } from '../storefront/member-level.service';
+import { computeMemberLevelDiscount } from '../storefront/member-level.util';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { CreateBundlePaymentDto } from './dto/create-bundle-payment.dto';
 import {
@@ -140,6 +142,7 @@ export class PublicService {
     private readonly taskQueueService: TaskQueueService,
     private readonly flashSaleService: FlashSaleService,
     private readonly storefrontService: StorefrontService,
+    private readonly memberLevelService: MemberLevelService,
     @Inject(SHORT_URL_REPOSITORY)
     private readonly shortUrlRepository: typeof ShortUrl,
     @Inject(ACCOUNT_SESSION_REPOSITORY)
@@ -746,16 +749,29 @@ export class PublicService {
     }
   }
 
-  async createBundlePayment(tenantId: string, dto: CreateBundlePaymentDto) {
-    const stockStatus = await this.getStockStatus(tenantId);
-    const stockMap = new Map<string, number>();
-    for (const s of stockStatus) {
-      stockMap.set(String(s.product_variant_id), Number(s.stock || 0));
-    }
-
+  async createBundlePayment(tenantId: string, dto: CreateBundlePaymentDto, customerAccountId?: string) {
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
+      await this.storefrontService.ensureStorefrontSchema(tenantId, transaction);
+      await this.postgresProvider.rawQuery(
+        `SELECT pg_advisory_xact_lock(hashtext(:stockLock))`,
+        { replacements: { stockLock: `${tenantId}:stock` }, transaction },
+      );
+
+      let buyerName = dto.buyer_name;
+      let buyerEmail = dto.buyer_email;
+      let buyerWhatsapp = dto.buyer_whatsapp;
+      if (customerAccountId) {
+        const resolved = await this.storefrontService.resolveCustomerForCheckoutInTx(
+          transaction,
+          customerAccountId,
+          { name: dto.buyer_name, email: dto.buyer_email, whatsapp: dto.buyer_whatsapp },
+        );
+        buyerName = resolved.name;
+        buyerEmail = resolved.email;
+        buyerWhatsapp = resolved.whatsapp;
+      }
 
       const bundle = await this.productBundleRepository.findByPk(dto.bundle_id, {
         include: [
@@ -811,6 +827,12 @@ export class PublicService {
         }
       }
 
+      const stockMap = await queryVariantStockMap(
+        this.postgresProvider,
+        transaction,
+        Array.from(requiredByVariant.keys()),
+      );
+
       let minBundleStock = Number.MAX_SAFE_INTEGER;
       for (const [vId, req] of requiredByVariant.entries()) {
         const available = stockMap.get(vId) ?? 0;
@@ -849,8 +871,35 @@ export class PublicService {
       let promoCodeId: string | null = null;
       let isBalancePromo = false;
       let promoRemainingBalance: number | null = null;
+      let memberDiscountAmount = 0;
+      let memberLevelId: string | null = null;
+      let memberLevelName: string | null = null;
+      let memberAllowStackPromo = true;
+
+      if (customerAccountId) {
+        const evaluatedLevel = await this.memberLevelService.resolveCustomerMemberLevelInTx(
+          transaction,
+          tenantId,
+          customerAccountId,
+        );
+        const memberDisc = computeMemberLevelDiscount({
+          subtotal: grossAmount,
+          hasFlashSale: Boolean(flashSaleItemId),
+          level: evaluatedLevel.current_level,
+        });
+        memberDiscountAmount = memberDisc.discountAmount;
+        memberLevelId = memberDisc.appliedLevelId;
+        memberLevelName = memberDisc.appliedLevelName;
+        memberAllowStackPromo = evaluatedLevel.current_level?.allow_stack_promo !== false;
+        grossAmount = Math.max(0, grossAmount - memberDiscountAmount);
+      }
 
       if (dto.promo_code) {
+        if (memberDiscountAmount > 0 && !memberAllowStackPromo) {
+          throw new BadRequestException(
+            `Diskon ${memberLevelName || 'Member'} tidak dapat digabung dengan kode promo.`,
+          );
+        }
         const promoResult = await this.promoService.validate(
           tenantId,
           dto.promo_code,
@@ -921,9 +970,57 @@ export class PublicService {
         }
       }
 
+      // Points FEFO & Wallet Instant Payment for Bundle
+      let pointsUsed = 0;
+      let pointsHoldSnapshot: any[] = [];
+      if (dto.use_points) {
+        if (!customerAccountId) {
+          throw new UnauthorizedException('Silakan login dengan akun Google untuk menggunakan Poin');
+        }
+        const rewardConfig = await this.storefrontService.getReviewRewardConfig(tenantId, transaction);
+        if (grossAmount >= rewardConfig.min_order_for_points && grossAmount > 0) {
+          const maxPointsAllowed = Math.floor(
+            (grossAmount * rewardConfig.max_points_discount_percent) / 100,
+          );
+          if (maxPointsAllowed > 0) {
+            const debitPts = await this.storefrontService.debitPointsFefoInTx(transaction, {
+              customerId: customerAccountId,
+              maxAllowedPoints: maxPointsAllowed,
+              referenceType: 'ORDER',
+              referenceId: orderId,
+              idempotencyPrefix: `order:${orderId}:pts`,
+              description: `Pemakaian Poin untuk Bundle ${bundle.name} (${orderId})`,
+            });
+            pointsUsed = debitPts.pointsUsed;
+            pointsHoldSnapshot = debitPts.holdSnapshot;
+            grossAmount = Math.max(0, grossAmount - pointsUsed);
+          }
+        }
+      }
+
+      let paidWithWalletAmount = 0;
+      if (dto.payment_method === 'WALLET') {
+        if (!customerAccountId) {
+          throw new UnauthorizedException('Silakan login dengan akun Google untuk membayar menggunakan Saldo Akun');
+        }
+        if (grossAmount > 0) {
+          await this.storefrontService.debitWalletInTx(transaction, {
+            customerId: customerAccountId,
+            amount: grossAmount,
+            type: 'PURCHASE',
+            referenceType: 'ORDER',
+            referenceId: orderId,
+            idempotencyKey: `order:${orderId}:wallet`,
+            description: `Pembelian Bundle ${bundle.name} (${orderId})`,
+          });
+          paidWithWalletAmount = grossAmount;
+          grossAmount = 0;
+        }
+      }
+
       const allocatedPrices = allocateBundleVoucherPrices(
         expandedVariants.map(v => Number(v.price || 0)),
-        grossAmount,
+        paidWithWalletAmount > 0 ? paidWithWalletAmount : grossAmount,
       );
 
       let bundleCode = this.generateBundleCode();
@@ -934,15 +1031,16 @@ export class PublicService {
       }
 
       const isFreeCheckout = grossAmount === 0;
+      const recordedPrice = paidWithWalletAmount > 0 ? paidWithWalletAmount : grossAmount;
       const txn = await this.transactionRepository.create(
         {
           id: orderId,
-          customer: dto.buyer_name,
+          customer: buyerName,
           platform: 'landing',
-          total_price: grossAmount,
+          total_price: recordedPrice,
           mdr_fee: 0,
           platform_fee: 0,
-          net_profit: grossAmount,
+          net_profit: recordedPrice,
         },
         { transaction },
       );
@@ -957,9 +1055,9 @@ export class PublicService {
           bundle_id: bundle.id,
           transaction_id: txn.id,
           payment_id: orderId,
-          buyer_name: dto.buyer_name,
-          buyer_email: dto.buyer_email,
-          buyer_whatsapp: dto.buyer_whatsapp,
+          buyer_name: buyerName,
+          buyer_email: buyerEmail,
+          buyer_whatsapp: buyerWhatsapp,
           status: isFreeCheckout ? 'UNUSED' : 'PENDING',
           payment_status: isFreeCheckout ? 'PAID' : 'PENDING',
           promo_code_id: promoCodeId,
@@ -991,9 +1089,9 @@ export class PublicService {
         await this.voucherRepository.create(
           {
             id: childVoucherCode,
-            buyer_name: dto.buyer_name,
-            buyer_email: dto.buyer_email,
-            buyer_whatsapp: dto.buyer_whatsapp,
+            buyer_name: buyerName,
+            buyer_email: buyerEmail,
+            buyer_whatsapp: buyerWhatsapp,
             product_variant_id: v.id,
             payment_id: orderId,
             transaction_id: txn.id,
@@ -1006,6 +1104,15 @@ export class PublicService {
             bundle_order_id: bundleOrder.id,
             allocated_price: allocatedPrices[i] ?? 0,
             flash_sale_item_id: flashSaleItemId,
+            customer_account_id: customerAccountId || null,
+            payment_method: isFreeCheckout
+              ? (paidWithWalletAmount > 0 ? 'WALLET' : pointsUsed > 0 ? 'POINTS' : 'PROMO')
+              : 'GATEWAY',
+            points_used: i === 0 ? pointsUsed : 0,
+            points_hold_snapshot: i === 0 ? pointsHoldSnapshot : [],
+            member_level_id: memberLevelId,
+            member_level_name: memberLevelName,
+            member_discount_amount: i === 0 ? memberDiscountAmount : 0,
           },
           { transaction },
         );
@@ -1067,8 +1174,8 @@ export class PublicService {
               auto_redirect: true,
             },
             customer: {
-              name: dto.buyer_name,
-              email: dto.buyer_email,
+              name: buyerName,
+              email: buyerEmail,
             },
           };
           const dokuResponse = await this.requestDokuCheckout(
@@ -1084,20 +1191,20 @@ export class PublicService {
       }
 
       if (isFreeCheckout) {
-        if (dto.buyer_whatsapp) {
+        if (buyerWhatsapp) {
           this.crmSyncService
             .handleOrderEvent(tenantId, {
-              buyerWhatsapp: dto.buyer_whatsapp,
+              buyerWhatsapp,
               transactionId: txn.id,
-              totalPrice: 0,
+              totalPrice: paidWithWalletAmount,
               isPaid: true,
             })
             .catch(() => {});
 
           this.whatsappService
             .sendVoucherCode({
-              buyerPhone: dto.buyer_whatsapp,
-              buyerName: dto.buyer_name,
+              buyerPhone: buyerWhatsapp,
+              buyerName,
               voucherCode: bundleOrder.id,
               productName: `Paket Bundle: ${bundle.name}`,
               expiredAt: bundleExpiry,
@@ -1110,8 +1217,8 @@ export class PublicService {
 
         this.sendPaymentConfirmationEmail(
           tenantId,
-          dto.buyer_email,
-          dto.buyer_name,
+          buyerEmail,
+          buyerName,
           bundleOrder.id,
           `Paket Bundle: ${bundle.name}`,
           bundleExpiry,
@@ -1125,16 +1232,21 @@ export class PublicService {
           voucher_code: bundleOrder.id,
           is_bundle: true,
           is_free_checkout: true,
+          is_wallet_payment: paidWithWalletAmount > 0,
+          is_points_payment: pointsUsed > 0,
+          points_used: pointsUsed,
+          member_level_name: memberLevelName,
+          member_level_discount: memberDiscountAmount,
           payment_url: null,
           qris_string: '',
-          amount: 0,
+          amount: paidWithWalletAmount,
           promo_remaining_balance: promoRemainingBalance,
         };
       }
 
       this.sendInvoiceEmail(
-        dto.buyer_email,
-        dto.buyer_name,
+        buyerEmail,
+        buyerName,
         paymentUrl!,
         `Paket Bundle: ${bundle.name}`,
         grossAmount,
@@ -1142,10 +1254,10 @@ export class PublicService {
         this.logger.error(`[CreateBundlePayment] Failed to send invoice email: ${err.message}`);
       });
 
-      if (dto.buyer_whatsapp) {
+      if (buyerWhatsapp) {
         this.crmSyncService
           .handleOrderEvent(tenantId, {
-            buyerWhatsapp: dto.buyer_whatsapp,
+            buyerWhatsapp,
             transactionId: txn.id,
             totalPrice: grossAmount,
             isPaid: false,
@@ -1157,6 +1269,9 @@ export class PublicService {
         order_id: orderId,
         is_bundle: true,
         is_free_checkout: false,
+        member_level_name: memberLevelName,
+        member_level_discount: memberDiscountAmount,
+        points_used: pointsUsed,
         payment_url: paymentUrl,
         qris_string: '',
         amount: grossAmount,
@@ -1177,6 +1292,25 @@ export class PublicService {
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
       await this.storefrontService.ensureStorefrontSchema(tenantId, transaction);
+      await this.postgresProvider.rawQuery(
+        `SELECT pg_advisory_xact_lock(hashtext(:stockLock))`,
+        { replacements: { stockLock: `${tenantId}:stock` }, transaction },
+      );
+
+      let buyerName = dto.buyer_name;
+      let buyerEmail = dto.buyer_email;
+      let buyerWhatsapp = dto.buyer_whatsapp;
+
+      if (customerAccountId) {
+        const resolved = await this.storefrontService.resolveCustomerForCheckoutInTx(
+          transaction,
+          customerAccountId,
+          { name: dto.buyer_name, email: dto.buyer_email, whatsapp: dto.buyer_whatsapp },
+        );
+        buyerName = resolved.name;
+        buyerEmail = resolved.email;
+        buyerWhatsapp = resolved.whatsapp;
+      }
 
       // 1. Get variant
       const variant = await this.productVariantRepository.findByPk(
@@ -1188,10 +1322,14 @@ export class PublicService {
       );
       if (!variant) throw new NotFoundException('Varian produk tidak ditemukan');
 
-      // 2. Check stock
-      const stockStatus = await this.getStockStatus(tenantId);
-      const variantStock = stockStatus.find(s => s.product_variant_id === variant.id);
-      if (!variantStock || variantStock.stock <= 0) {
+      // 2. Check stock under advisory lock
+      const stockMap = await queryVariantStockMap(
+        this.postgresProvider,
+        transaction,
+        [String(variant.id)],
+      );
+      const variantAvailableStock = stockMap.get(String(variant.id)) ?? 0;
+      if (variantAvailableStock <= 0) {
         const fullVariantName = (variant as any).product?.name ? `${(variant as any).product.name} ${variant.name}` : variant.name;
         throw new ServiceUnavailableException(`Stok untuk ${fullVariantName} habis silahkan hubungi admin untuk restock`);
       }
@@ -1206,7 +1344,7 @@ export class PublicService {
         transaction,
         {
           expectedFlashSaleItemId: dto.flash_sale_item_id,
-          availableStock: variantStock.stock,
+          availableStock: variantAvailableStock,
         },
       );
       let grossAmount = activeVariantFlashSale
@@ -1217,9 +1355,36 @@ export class PublicService {
       let promoCodeId: string | null = null;
       let isBalancePromo = false;
       let promoRemainingBalance: number | null = null;
+      let memberDiscountAmount = 0;
+      let memberLevelId: string | null = null;
+      let memberLevelName: string | null = null;
+      let memberAllowStackPromo = true;
+
+      if (customerAccountId) {
+        const evaluatedLevel = await this.memberLevelService.resolveCustomerMemberLevelInTx(
+          transaction,
+          tenantId,
+          customerAccountId,
+        );
+        const memberDisc = computeMemberLevelDiscount({
+          subtotal: grossAmount,
+          hasFlashSale: Boolean(flashSaleItemId),
+          level: evaluatedLevel.current_level,
+        });
+        memberDiscountAmount = memberDisc.discountAmount;
+        memberLevelId = memberDisc.appliedLevelId;
+        memberLevelName = memberDisc.appliedLevelName;
+        memberAllowStackPromo = evaluatedLevel.current_level?.allow_stack_promo !== false;
+        grossAmount = Math.max(0, grossAmount - memberDiscountAmount);
+      }
 
       // Validate promo code if provided
       if (dto.promo_code) {
+        if (memberDiscountAmount > 0 && !memberAllowStackPromo) {
+          throw new BadRequestException(
+            `Diskon ${memberLevelName || 'Member'} tidak dapat digabung dengan kode promo.`,
+          );
+        }
         try {
           const promoResult = await this.promoService.validate(
             tenantId,
@@ -1277,6 +1442,34 @@ export class PublicService {
 
       const productFullName = `${(variant as any).product?.name ?? 'Produk'} - ${variant.name}`;
 
+      // 2b. Redeem Poin FEFO (bila user login dan memilih use_points)
+      let pointsUsed = 0;
+      let pointsHoldSnapshot: any[] = [];
+      if (dto.use_points) {
+        if (!customerAccountId) {
+          throw new UnauthorizedException('Silakan login dengan akun Google untuk menggunakan Poin');
+        }
+        const rewardConfig = await this.storefrontService.getReviewRewardConfig(tenantId, transaction);
+        if (grossAmount >= rewardConfig.min_order_for_points && grossAmount > 0) {
+          const maxPointsAllowed = Math.floor(
+            (grossAmount * rewardConfig.max_points_discount_percent) / 100,
+          );
+          if (maxPointsAllowed > 0) {
+            const debitPts = await this.storefrontService.debitPointsFefoInTx(transaction, {
+              customerId: customerAccountId,
+              maxAllowedPoints: maxPointsAllowed,
+              referenceType: 'ORDER',
+              referenceId: orderId,
+              idempotencyPrefix: `order:${orderId}:pts`,
+              description: `Pemakaian Poin untuk ${productFullName} (${orderId})`,
+            });
+            pointsUsed = debitPts.pointsUsed;
+            pointsHoldSnapshot = debitPts.holdSnapshot;
+            grossAmount = Math.max(0, grossAmount - pointsUsed);
+          }
+        }
+      }
+
       // 3a. Wallet Instant Payment (jika user login dan memilih WALLET)
       let paidWithWalletAmount = 0;
       if (dto.payment_method === 'WALLET') {
@@ -1304,7 +1497,7 @@ export class PublicService {
         const txn = await this.transactionRepository.create(
           {
             id: orderId,
-            customer: dto.buyer_name,
+            customer: buyerName,
             platform: 'landing',
             total_price: finalRecordedPrice,
             mdr_fee: 0,
@@ -1327,9 +1520,9 @@ export class PublicService {
         const createdVoucher = await this.voucherRepository.create(
           {
             id: `VC-${Date.now().toString(36).toUpperCase()}`,
-            buyer_name: dto.buyer_name,
-            buyer_email: dto.buyer_email,
-            buyer_whatsapp: dto.buyer_whatsapp,
+            buyer_name: buyerName,
+            buyer_email: buyerEmail,
+            buyer_whatsapp: buyerWhatsapp,
             product_variant_id: variant.id,
             payment_id: orderId,
             transaction_id: txn.id,
@@ -1339,10 +1532,16 @@ export class PublicService {
             expired_at: voucherExpiry,
             promo_code_id: promoCodeId,
             discount_amount: discountAmount,
-            allocated_price: paidWithWalletAmount > 0 ? paidWithWalletAmount : (flashSaleItemId ? 0 : null),
+            allocated_price: paidWithWalletAmount > 0 ? paidWithWalletAmount : 0,
             flash_sale_item_id: flashSaleItemId,
             customer_account_id: customerAccountId || null,
-            payment_method: paidWithWalletAmount > 0 ? 'WALLET' : 'PROMO',
+            payment_method:
+              paidWithWalletAmount > 0 ? 'WALLET' : pointsUsed > 0 ? 'POINTS' : 'PROMO',
+            points_used: pointsUsed,
+            points_hold_snapshot: pointsHoldSnapshot,
+            member_level_id: memberLevelId,
+            member_level_name: memberLevelName,
+            member_discount_amount: memberDiscountAmount,
           },
           { transaction },
         );
@@ -1388,10 +1587,10 @@ export class PublicService {
 
         await transaction.commit();
 
-        if (dto.buyer_whatsapp) {
+        if (buyerWhatsapp) {
           this.crmSyncService
             .handleOrderEvent(tenantId, {
-              buyerWhatsapp: dto.buyer_whatsapp,
+              buyerWhatsapp,
               transactionId: txn.id,
               totalPrice: paidWithWalletAmount,
               isPaid: true,
@@ -1400,8 +1599,8 @@ export class PublicService {
 
           this.whatsappService
             .sendVoucherCode({
-              buyerPhone: dto.buyer_whatsapp,
-              buyerName: dto.buyer_name,
+              buyerPhone: buyerWhatsapp,
+              buyerName,
               voucherCode: String(createdVoucher.id),
               productName: productFullName,
               expiredAt: createdVoucher.expired_at,
@@ -1414,8 +1613,8 @@ export class PublicService {
 
         this.sendPaymentConfirmationEmail(
           tenantId,
-          dto.buyer_email,
-          dto.buyer_name,
+          buyerEmail,
+          buyerName,
           createdVoucher.id,
           productFullName,
           createdVoucher.expired_at,
@@ -1429,6 +1628,8 @@ export class PublicService {
           voucher_code: createdVoucher.id,
           is_free_checkout: true,
           is_wallet_payment: paidWithWalletAmount > 0,
+          is_points_payment: pointsUsed > 0,
+          points_used: pointsUsed,
           payment_url: null,
           qris_string: '',
           amount: paidWithWalletAmount,
@@ -1443,7 +1644,7 @@ export class PublicService {
       const txn = await this.transactionRepository.create(
         {
           id: orderId,
-          customer: dto.buyer_name,
+          customer: buyerName,
           platform: 'landing',
           total_price: grossAmount,
           mdr_fee: 0,
@@ -1471,9 +1672,9 @@ export class PublicService {
       const createdVoucher = await this.voucherRepository.create(
         {
           id: voucherCode,
-          buyer_name: dto.buyer_name,
-          buyer_email: dto.buyer_email,
-          buyer_whatsapp: dto.buyer_whatsapp,
+          buyer_name: buyerName,
+          buyer_email: buyerEmail,
+          buyer_whatsapp: buyerWhatsapp,
           product_variant_id: variant.id,
           payment_id: orderId,
           transaction_id: txn.id,
@@ -1483,10 +1684,15 @@ export class PublicService {
           expired_at: voucherExpiry,
           promo_code_id: promoCodeId,
           discount_amount: discountAmount,
-          allocated_price: flashSaleItemId ? grossAmount : null,
+          allocated_price: grossAmount,
           flash_sale_item_id: flashSaleItemId,
           customer_account_id: customerAccountId || null,
           payment_method: 'GATEWAY',
+          points_used: pointsUsed,
+          points_hold_snapshot: pointsHoldSnapshot,
+          member_level_id: memberLevelId,
+          member_level_name: memberLevelName,
+          member_discount_amount: memberDiscountAmount,
         },
         { transaction },
       );
@@ -1521,8 +1727,8 @@ export class PublicService {
             auto_redirect: true,
           },
           customer: {
-            name: dto.buyer_name,
-            email: dto.buyer_email,
+            name: buyerName,
+            email: buyerEmail,
           },
         };
 
@@ -1539,8 +1745,8 @@ export class PublicService {
 
       // 7. Send invoice email (non-blocking)
       this.sendInvoiceEmail(
-        dto.buyer_email,
-        dto.buyer_name,
+        buyerEmail,
+        buyerName,
         paymentUrl,
         `${(variant as any).product?.name ?? 'Produk'} - ${variant.name}`,
         grossAmount,
@@ -1548,10 +1754,10 @@ export class PublicService {
         this.logger.error(`[CreatePayment] Failed to send invoice email: ${err.message}`);
       });
 
-      if (dto.buyer_whatsapp) {
+      if (buyerWhatsapp) {
         this.crmSyncService
           .handleOrderEvent(tenantId, {
-            buyerWhatsapp: dto.buyer_whatsapp,
+            buyerWhatsapp,
             transactionId: txn.id,
             totalPrice: grossAmount,
             isPaid: false,
@@ -1564,6 +1770,7 @@ export class PublicService {
         payment_url: paymentUrl,
         qris_string: qrisString,
         amount: grossAmount,
+        points_used: pointsUsed,
       };
     }
     catch (error) {
@@ -1766,11 +1973,27 @@ export class PublicService {
           { payment_status: 'FAILED', status: 'EXPIRED' },
           { transaction: cleanupTx },
         );
+        const childVouchers = await this.voucherRepository.findAll({
+          where: { bundle_order_id: bundleOrder.id },
+          transaction: cleanupTx,
+        });
         await this.voucherRepository.update(
           { payment_status: 'FAILED', status: 'EXPIRED' },
           { where: { bundle_order_id: bundleOrder.id }, transaction: cleanupTx },
         );
         await this.releaseReservedPromoBalances(bundleOrder.id, cleanupTx);
+        for (const cv of childVouchers) {
+          if (Number(cv.points_used || 0) > 0 && cv.customer_account_id) {
+            await this.storefrontService.refundPointsHoldInTx(cleanupTx, {
+              customerId: cv.customer_account_id,
+              holdSnapshot: cv.points_hold_snapshot,
+              referenceType: 'ORDER',
+              referenceId: orderId,
+              idempotencyPrefix: `order:${orderId}:pts-refund`,
+              description: `Pengembalian Poin Bundle Gagal (${orderId})`,
+            });
+          }
+        }
       }
       else {
         const voucher = await this.voucherRepository.findOne({
@@ -1784,6 +2007,16 @@ export class PublicService {
             { transaction: cleanupTx },
           );
           await this.releaseReservedPromoBalances(voucher.id, cleanupTx);
+          if (Number(voucher.points_used || 0) > 0 && voucher.customer_account_id) {
+            await this.storefrontService.refundPointsHoldInTx(cleanupTx, {
+              customerId: voucher.customer_account_id,
+              holdSnapshot: voucher.points_hold_snapshot,
+              referenceType: 'ORDER',
+              referenceId: orderId,
+              idempotencyPrefix: `order:${orderId}:pts-refund`,
+              description: `Pengembalian Poin Checkout Gagal (${orderId})`,
+            });
+          }
         }
       }
       await cleanupTx.commit();
@@ -2181,12 +2414,28 @@ export class PublicService {
             { payment_status: 'FAILED', status: 'EXPIRED' },
             { transaction: dbTransaction },
           );
+          const childVouchers = await this.voucherRepository.findAll({
+            where: { bundle_order_id: bundleOrder.id },
+            transaction: dbTransaction,
+          });
           await this.voucherRepository.update(
             { payment_status: 'FAILED', status: 'EXPIRED' },
             { where: { bundle_order_id: bundleOrder.id }, transaction: dbTransaction },
           );
 
           await this.releaseReservedPromoBalances(bundleOrder.id, dbTransaction);
+          for (const cv of childVouchers) {
+            if (Number(cv.points_used || 0) > 0 && cv.customer_account_id) {
+              await this.storefrontService.refundPointsHoldInTx(dbTransaction, {
+                customerId: cv.customer_account_id,
+                holdSnapshot: cv.points_hold_snapshot,
+                referenceType: 'ORDER',
+                referenceId: orderId,
+                idempotencyPrefix: `order:${orderId}:pts-refund`,
+                description: `Pengembalian Poin Bundle Gagal/Kadaluarsa (${orderId})`,
+              });
+            }
+          }
         }
 
         let siteName = 'Volve Capital';
@@ -2315,6 +2564,16 @@ export class PublicService {
 
         // Release reserved promo balance if payment failed or expired
         await this.releaseReservedPromoBalances(voucher.id, dbTransaction);
+        if (Number(voucher.points_used || 0) > 0 && voucher.customer_account_id) {
+          await this.storefrontService.refundPointsHoldInTx(dbTransaction, {
+            customerId: voucher.customer_account_id,
+            holdSnapshot: voucher.points_hold_snapshot,
+            referenceType: 'ORDER',
+            referenceId: orderId,
+            idempotencyPrefix: `order:${orderId}:pts-refund`,
+            description: `Pengembalian Poin Pembayaran Gagal/Kadaluarsa (${orderId})`,
+          });
+        }
       }
 
       let siteName = 'Volve Capital';

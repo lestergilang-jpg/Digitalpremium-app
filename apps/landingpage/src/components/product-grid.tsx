@@ -1,8 +1,11 @@
 'use client'
 
-import { Package, Zap, ArrowRight, ShieldCheck, Star } from 'lucide-react'
+import { Package, Zap, ArrowRight, ShieldCheck, Star, Gift } from 'lucide-react'
 import { Product } from '@/hooks/use-products'
-import { formatDuration, formatCurrency } from '@/lib/format'
+import { useReviewRewardConfig } from '@/hooks/use-review-reward-config'
+import { useTenant } from '@/hooks/use-tenant'
+import { getMaxProductReviewReward } from '@/lib/review-reward'
+import { formatDuration, formatCurrency, formatCompactSoldCount } from '@/lib/format'
 import Link from 'next/link'
 import { motion } from 'framer-motion'
 import { useScrollReveal } from '@/hooks/use-scroll-reveal'
@@ -13,6 +16,8 @@ interface ProductGridProps {
 }
 
 export function ProductGrid({ products }: ProductGridProps) {
+  const { tenantId } = useTenant()
+  const { data: rewardConfig } = useReviewRewardConfig(tenantId)
   const popularProducts = products.slice(0, 3)
 
   // Dynamically find the product with most account_users generated (all channels)
@@ -83,18 +88,33 @@ export function ProductGrid({ products }: ProductGridProps) {
                   <h3 className="text-3xl font-black transition-colors text-foreground group-hover:text-primary">
                     {product.name}
                   </h3>
-                  <div className="flex items-center gap-3 mt-1.5 flex-wrap">
+                  <div className="flex items-center gap-2 mt-1.5 flex-wrap">
                     <div className="flex items-center gap-1.5">
                       <Zap className="size-3 fill-current text-primary" />
                       <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Aktivasi Instan</span>
                     </div>
+                    {(product.total_sales ?? 0) > 0 && (
+                      <span className="text-[10px] font-bold text-muted-foreground">
+                        • {formatCompactSoldCount(product.total_sales!)} terjual
+                      </span>
+                    )}
                     {(product.review_count ?? 0) > 0 && (
                       <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-500 text-[10px] font-black">
                         <Star className="size-3 fill-current" />
-                        <span>{Number(product.avg_rating || 0).toFixed(1)}</span>
-                        <span className="text-muted-foreground font-semibold">({product.review_count})</span>
+                        <span>{Number(product.avg_rating || 0).toFixed(1)}/5</span>
+                        <span className="text-muted-foreground font-semibold">({Number(product.review_count || 0).toLocaleString('id-ID')} ulasan)</span>
                       </div>
                     )}
+                    {(() => {
+                      const maxReward = getMaxProductReviewReward(product.variants || [], rewardConfig)
+                      if (maxReward <= 0) return null
+                      return (
+                        <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 text-[10px] font-black">
+                          <Gift className="size-3" />
+                          <span>Ulas s/d +{maxReward.toLocaleString('id-ID')} Poin</span>
+                        </div>
+                      )
+                    })()}
                   </div>
                 </div>
 

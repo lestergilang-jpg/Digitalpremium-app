@@ -9,6 +9,7 @@ import {
   Blocks,
 
   ChevronDown,
+  Crown,
   House,
   Inbox,
   Layers,
@@ -98,6 +99,12 @@ const navGroups = [
         url: '/dashboard/crm',
         icon: MessageSquareHeart,
         permission: 'crm.view',
+      },
+      {
+        title: 'Level Nasabah',
+        url: '/dashboard/member-level',
+        icon: Crown,
+        permission: 'product.view',
       },
     ],
   },

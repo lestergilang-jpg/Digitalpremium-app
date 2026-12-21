@@ -9,6 +9,8 @@ import {
   CustomerTenantResolver,
   OptionalCustomerAuthGuard,
 } from './customer-auth.guard';
+import { MemberLevelAdminController } from './member-level.controller';
+import { MemberLevelService } from './member-level.service';
 import {
   StorefrontAdminReviewController,
   StorefrontPublicController,
@@ -17,15 +19,21 @@ import { StorefrontService } from './storefront.service';
 
 @Module({
   imports: [DatabaseModule, UtilityModule, FlashSaleModule, CrmModule, WhatsappModule],
-  controllers: [StorefrontPublicController, StorefrontAdminReviewController],
+  controllers: [
+    StorefrontPublicController,
+    StorefrontAdminReviewController,
+    MemberLevelAdminController,
+  ],
   providers: [
     StorefrontService,
+    MemberLevelService,
     CustomerTenantResolver,
     CustomerAuthGuard,
     OptionalCustomerAuthGuard,
   ],
   exports: [
     StorefrontService,
+    MemberLevelService,
     CustomerTenantResolver,
     CustomerAuthGuard,
     OptionalCustomerAuthGuard,

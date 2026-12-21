@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Search, Copy, Loader2, Key, BookOpen, Mail, User, Clock, Hash, AlertCircle, Layers } from 'lucide-react'
+import { Search, Copy, Loader2, Key, BookOpen, Mail, User, Clock, Hash, AlertCircle, Layers, Gift, ArrowRight } from 'lucide-react'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -372,6 +372,37 @@ export default function RedeemPage() {
     setTimeout(() => setCopied(false), 2000)
   }
 
+  const showReviewRewardBanner = Boolean(
+    result &&
+      ((result.is_bundle && (result.items || []).some((it: any) => it?.voucher?.status === 'USED')) ||
+        (!result.is_bundle && result.voucher?.status === 'USED')),
+  )
+
+  const reviewRewardBanner = showReviewRewardBanner ? (
+    <div className="p-6 rounded-3xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex items-start sm:items-center gap-3.5">
+        <div className="size-11 rounded-2xl bg-emerald-500/20 text-emerald-600 flex items-center justify-center shrink-0">
+          <Gift className="size-5" />
+        </div>
+        <div>
+          <p className="font-black text-sm text-foreground">
+            Produk sudah aktif! Tulis ulasan &amp; dapatkan bonus hingga 3x Poin Belanja
+          </p>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Masuk dengan Google dan beri rating di halaman Akun Saya untuk klaim Poin diskon belanja instan.
+          </p>
+        </div>
+      </div>
+      <Link
+        href="/account?tab=orders"
+        className="shrink-0 px-5 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
+      >
+        Tulis Ulasan
+        <ArrowRight className="size-4" />
+      </Link>
+    </div>
+  ) : null
+
   return (
     <main className="min-h-screen flex flex-col pt-40 pb-0 bg-background">
       <Navbar />
@@ -467,6 +498,8 @@ export default function RedeemPage() {
                       </button>
                     )}
                 </div>
+
+                {reviewRewardBanner}
 
                 <div className="space-y-6">
                   {(result.items || []).map((item: any, idx: number) => {
@@ -579,6 +612,8 @@ export default function RedeemPage() {
                     </button>
                   )}
                 </div>
+
+                {reviewRewardBanner}
 
                 <RedeemItemDetails
                   voucher={result.voucher}

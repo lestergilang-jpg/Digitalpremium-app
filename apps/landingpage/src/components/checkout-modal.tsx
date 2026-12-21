@@ -2,11 +2,15 @@
 
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { X, ShieldCheck, Loader2, AlertCircle, Shield, ReceiptText, Zap, Wallet } from 'lucide-react'
+import { X, ShieldCheck, Loader2, AlertCircle, Shield, ReceiptText, Zap, Wallet, Coins, Crown } from 'lucide-react'
 import { Product, ProductVariant } from '@/hooks/use-products'
 import { useCustomerAuth } from '@/hooks/use-customer-auth'
+import { CustomerRecipientCard } from '@/components/customer-recipient-card'
 import { GoogleLoginButton } from '@/components/google-login-button'
+import { GuestEmailInput } from '@/components/guest-email-input'
 import { api } from '@/lib/api'
+import { validateCheckoutEmail } from '@/lib/email-validation'
+import { calculateMemberLevelPreviewDiscount } from '@/lib/member-level'
 import { QrisModal } from './qris-modal'
 import { toast } from 'sonner'
 import { formatCurrency } from '@/lib/format'
@@ -46,8 +50,9 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
   const [showCloseConfirm, setShowCloseConfirm] = useState(false)
   const [qrisData, setQrisData] = useState<{ isOpen: boolean; qrString: string; orderId: string; amount: number; productName: string } | null>(null)
   const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'GATEWAY'>('GATEWAY')
+  const [usePoints, setUsePoints] = useState(false)
   const { addNotification } = useNotification()
-  const { customer, refreshProfile } = useCustomerAuth()
+  const { customer, refreshProfile, updateProfile } = useCustomerAuth()
   
   // Handle initial data population and local storage / logged-in Google account
   useEffect(() => {
@@ -90,6 +95,7 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
       setPromoCode('')
       setPromoData(null)
       setPromoError('')
+      setUsePoints(false)
       setStep(1)
     }
   }, [variant?.id, isOpen, initialData])
@@ -97,7 +103,25 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
 
   const flashSale = variant?.flash_sale ?? null
   const effectivePrice = flashSale ? flashSale.flash_price : (variant?.price || 0)
-  const finalTotal = Math.max(0, effectivePrice - (promoData?.discount_amount || 0))
+  const memberDiscountInfo = calculateMemberLevelPreviewDiscount({
+    subtotal: effectivePrice,
+    hasFlashSale: Boolean(flashSale),
+    level: customer?.member_level?.current_level ?? null,
+  })
+  const priceAfterMember = Math.max(0, effectivePrice - memberDiscountInfo.discountAmount)
+  const promoDisabledByMemberLevel = memberDiscountInfo.discountAmount > 0 && !memberDiscountInfo.allowStackPromo
+  const activePromoDiscount = promoDisabledByMemberLevel ? 0 : (promoData?.discount_amount || 0)
+  const baseAfterPromo = Math.max(0, priceAfterMember - activePromoDiscount)
+  const pointsBalance = customer?.points_balance || 0
+  const maxDiscountPct = customer?.max_points_discount_percent ?? 100
+  const minOrderForPoints = customer?.min_order_for_points ?? 0
+  const eligibleForPoints =
+    Boolean(customer) && pointsBalance > 0 && baseAfterPromo >= minOrderForPoints && baseAfterPromo > 0
+  const maxUsablePoints = eligibleForPoints
+    ? Math.min(pointsBalance, Math.floor((baseAfterPromo * maxDiscountPct) / 100))
+    : 0
+  const appliedPoints = usePoints && eligibleForPoints ? maxUsablePoints : 0
+  const finalTotal = Math.max(0, baseAfterPromo - appliedPoints)
   const canPayWithWallet = Boolean(customer) && (customer?.wallet_balance || 0) >= finalTotal && finalTotal > 0
 
   useEffect(() => {
@@ -111,12 +135,20 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
     transition: { duration: 0.4 }
   }
 
-  const handleStep1Submit = (e: React.FormEvent) => {
+  const handleStep1Submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    
-    if (!formData.name || !formData.email || !formData.whatsapp) {
+
+    const resolvedName = (
+      customer && customer.full_name && customer.full_name !== '-'
+        ? customer.full_name
+        : formData.name
+    ).trim()
+    const resolvedEmail = (customer?.email || formData.email).trim()
+    const resolvedWhatsapp = (customer?.whatsapp || formData.whatsapp).trim()
+
+    if (!resolvedName || !resolvedEmail || !resolvedWhatsapp) {
       setIsShaking(true)
-      toast.error('Silahkan isi form terlebih dahulu', {
+      toast.error(customer ? 'Mohon lengkapi nomor WhatsApp Anda terlebih dahulu' : 'Silahkan isi form terlebih dahulu', {
         position: 'top-center',
         className: 'font-bold uppercase text-[10px] tracking-widest'
       })
@@ -124,18 +156,20 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
       return
     }
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(formData.email)) {
-      setIsShaking(true)
-      toast.error('Mohon isi email dengan benar', {
-        position: 'top-center',
-        className: 'font-bold uppercase text-[10px] tracking-widest'
-      })
-      setTimeout(() => setIsShaking(false), 500)
-      return
+    if (!customer) {
+      const emailCheck = validateCheckoutEmail(resolvedEmail)
+      if (!emailCheck.valid) {
+        setIsShaking(true)
+        toast.error(emailCheck.errorMessage || 'Mohon isi email dengan benar', {
+          position: 'top-center',
+          className: 'font-bold uppercase text-[10px] tracking-widest'
+        })
+        setTimeout(() => setIsShaking(false), 500)
+        return
+      }
     }
 
-    if (!formData.whatsapp.startsWith('08') && !formData.whatsapp.startsWith('62')) {
+    if (!resolvedWhatsapp.startsWith('08') && !resolvedWhatsapp.startsWith('62')) {
       setIsShaking(true)
       toast.error('Nomor WhatsApp harus diawali 08 atau 62', {
         position: 'top-center',
@@ -145,17 +179,37 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
       return
     }
 
-    localStorage.setItem('checkout_buyer_info', JSON.stringify({
-      name: formData.name,
-      email: formData.email,
-      whatsapp: formData.whatsapp
-    }));
+    if (customer && !customer.whatsapp) {
+      try {
+        await updateProfile({ whatsapp: resolvedWhatsapp })
+      } catch (err: any) {
+        toast.error(err.response?.data?.message || 'Gagal menyimpan nomor WhatsApp ke profil')
+        return
+      }
+    }
+
+    const nextFormData = {
+      name: resolvedName,
+      email: resolvedEmail,
+      whatsapp: resolvedWhatsapp,
+    }
+    setFormData(nextFormData)
+
+    if (!customer) {
+      localStorage.setItem('checkout_buyer_info', JSON.stringify(nextFormData))
+    }
 
     setStep(2)
   }
 
   const handleValidatePromo = async () => {
     if (!promoCode || !variant) return
+    if (promoDisabledByMemberLevel) {
+      const msg = `Diskon ${memberDiscountInfo.levelName} tidak dapat digabung dengan kode promo`
+      setPromoError(msg)
+      toast.error(msg)
+      return
+    }
     
     setIsPromoLoading(true)
     setPromoError('')
@@ -164,7 +218,7 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
     try {
       const { data } = await api.post('/public/promo/validate', {
         code: promoCode,
-        total_purchase: effectivePrice,
+        total_purchase: priceAfterMember,
         product_variant_id: variant.id
       })
 
@@ -199,18 +253,14 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
 
     if (paymentUrl) {
       setIsLoading(true);
-      if (window.loadJokulCheckout) {
-        window.loadJokulCheckout(paymentUrl)
-      } else {
-        window.location.href = paymentUrl
-      }
+      window.location.href = paymentUrl;
       return;
     }
 
     setIsLoading(true)
     
     const finalVariantId = variant.id;
-    const finalPromoCode = (promoData && promoCode) ? promoCode : undefined;
+    const finalPromoCode = (!promoDisabledByMemberLevel && promoData && promoCode) ? promoCode : undefined;
 
     try {
       const { data } = await api.post(`/public/payment/create?t=${Date.now()}`, {
@@ -221,12 +271,17 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
         promo_code: finalPromoCode,
         flash_sale_item_id: variant.flash_sale?.flash_sale_item_id,
         payment_method: canPayWithWallet ? paymentMethod : 'GATEWAY',
+        use_points: Boolean(usePoints && appliedPoints > 0),
       })
 
       if (data.is_free_checkout && data.voucher_code) {
-        if (data.is_wallet_payment) {
+        if (data.is_wallet_payment || data.is_points_payment) {
           await refreshProfile()
-          toast.success('Pembayaran saldo berhasil! Voucher instan diterbitkan.')
+          toast.success(
+            data.is_wallet_payment
+              ? 'Pembayaran saldo & poin berhasil! Voucher instan diterbitkan.'
+              : 'Voucher berhasil diterbitkan 100% menggunakan Poin Belanja!',
+          )
         } else {
           toast.success('Voucher berhasil diterbitkan menggunakan saldo promo!')
         }
@@ -235,6 +290,9 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
         }
         window.location.href = `/success?order_id=${encodeURIComponent(data.order_id)}&voucher=${encodeURIComponent(data.voucher_code)}`
       } else if (data.qris_string) {
+        if (customer && !customer.whatsapp) {
+          await refreshProfile()
+        }
         setQrisData({
           isOpen: true,
           qrString: data.qris_string,
@@ -261,11 +319,7 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
           }
         });
 
-        if (window.loadJokulCheckout) {
-          window.loadJokulCheckout(data.payment_url)
-        } else {
-          window.location.href = data.payment_url
-        }
+        window.location.href = data.payment_url
       } else {
         toast.error('Gagal mendapatkan link pembayaran')
         setIsLoading(false);
@@ -337,49 +391,52 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                         animate={isShaking ? shakeAnimation : {}}
                         className="lg:col-span-3 space-y-6"
                       >
-                        <div className="space-y-8">
+                        <div className="space-y-6">
                           <h3 className="text-xl font-medium text-foreground">Data Pemesan</h3>
-                          
-                          <div className="space-y-4">
-                            <div className="space-y-2">
-                              <label className="text-sm font-semibold text-slate-700 ml-1">
-                                Nama Lengkap
-                              </label>
-                              <input 
-                                type="text"
-                                className="w-full bg-background border-2 border-border rounded-2xl py-4 px-5 text-foreground focus:outline-none focus:border-primary focus:bg-background transition-all font-medium placeholder:text-slate-400 text-base"
-                                placeholder="Masukkan nama Anda"
-                                value={formData.name}
-                                onChange={e => setFormData({...formData, name: e.target.value})}
-                              />
-                            </div>
 
-                            <div className="space-y-2">
-                              <label className="text-sm font-semibold text-slate-700 ml-1">
-                                Alamat Email
-                              </label>
-                              <input 
-                                type="email"
-                                className="w-full bg-background border-2 border-border rounded-2xl py-4 px-5 text-foreground focus:outline-none focus:border-primary focus:bg-background transition-all font-medium placeholder:text-slate-400 text-base"
-                                placeholder="email@contoh.com (Untuk kirim kode)"
+                          {customer ? (
+                            <CustomerRecipientCard
+                              customer={customer}
+                              whatsappValue={formData.whatsapp}
+                              onWhatsappChange={(val) => setFormData({ ...formData, whatsapp: val })}
+                              onEditClick={onClose}
+                              title="Sesuai Pengaturan Profil Akun"
+                            />
+                          ) : (
+                            <div className="space-y-4">
+                              <div className="space-y-2">
+                                <label className="text-sm font-semibold text-slate-700 ml-1">
+                                  Nama Lengkap
+                                </label>
+                                <input 
+                                  type="text"
+                                  className="w-full bg-background border-2 border-border rounded-2xl py-4 px-5 text-foreground focus:outline-none focus:border-primary focus:bg-background transition-all font-medium placeholder:text-slate-400 text-base"
+                                  placeholder="Masukkan nama Anda"
+                                  value={formData.name}
+                                  onChange={e => setFormData({...formData, name: e.target.value})}
+                                />
+                              </div>
+
+                              <GuestEmailInput
                                 value={formData.email}
-                                onChange={e => setFormData({...formData, email: e.target.value})}
+                                onChange={(val) => setFormData({ ...formData, email: val })}
+                                placeholder="email@gmail.com (Untuk kirim kode)"
                               />
-                            </div>
 
-                            <div className="space-y-2">
-                              <label className="text-sm font-semibold text-slate-700 ml-1">
-                                Nomor WhatsApp
-                              </label>
-                              <input 
-                                type="tel"
-                                className="w-full bg-background border-2 border-border rounded-2xl py-4 px-5 text-foreground focus:outline-none focus:border-primary focus:bg-background transition-all font-medium placeholder:text-slate-400 text-base"
-                                placeholder="0812..."
-                                value={formData.whatsapp}
-                                onChange={e => setFormData({...formData, whatsapp: e.target.value.replace(/[^0-9]/g, '')})}
-                              />
+                              <div className="space-y-2">
+                                <label className="text-sm font-semibold text-slate-700 ml-1">
+                                  Nomor WhatsApp
+                                </label>
+                                <input 
+                                  type="tel"
+                                  className="w-full bg-background border-2 border-border rounded-2xl py-4 px-5 text-foreground focus:outline-none focus:border-primary focus:bg-background transition-all font-medium placeholder:text-slate-400 text-base"
+                                  placeholder="0812..."
+                                  value={formData.whatsapp}
+                                  onChange={e => setFormData({...formData, whatsapp: e.target.value.replace(/[^0-9]/g, '')})}
+                                />
+                              </div>
                             </div>
-                          </div>
+                          )}
                         </div>
 
                         {!customer ? (
@@ -390,47 +447,80 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                             <GoogleLoginButton label="Masuk Google" className="shrink-0" />
                           </div>
                         ) : (
-                          <div className="p-4 bg-primary/5 rounded-2xl border border-primary/20 space-y-2.5">
-                            <p className="text-xs font-black uppercase tracking-wider text-foreground">
-                              Pilih Metode Pembayaran
-                            </p>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                              <button
-                                type="button"
-                                disabled={!canPayWithWallet}
-                                onClick={() => setPaymentMethod('WALLET')}
-                                className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                                  paymentMethod === 'WALLET'
-                                    ? 'border-primary bg-primary/10'
-                                    : 'border-border bg-background hover:bg-muted/40'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2">
-                                  <Wallet className="size-4 text-primary" />
-                                  <span className="text-xs font-black text-foreground">Saldo Akun (Instan)</span>
+                          <div className="p-4 bg-primary/5 rounded-2xl border border-primary/20 space-y-3">
+                            {pointsBalance > 0 && (
+                              <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-amber-500/25 bg-amber-500/10 cursor-pointer">
+                                <div className="flex items-center gap-2.5">
+                                  <Coins className="size-4 text-amber-500 shrink-0" />
+                                  <div>
+                                    <p className="text-xs font-black text-foreground">
+                                      Gunakan Poin Belanja ({pointsBalance.toLocaleString('id-ID')} Poin)
+                                    </p>
+                                    <p className="text-[11px] text-muted-foreground">
+                                      {eligibleForPoints
+                                        ? `Kurangi tagihan hingga ${formatCurrency(maxUsablePoints)} (FEFO)`
+                                        : `Minimal belanja ${formatCurrency(minOrderForPoints)}`}
+                                    </p>
+                                  </div>
                                 </div>
-                                <p className="text-[11px] text-muted-foreground mt-1">
-                                  Saldo: {formatCurrency(customer.wallet_balance || 0)}
+                                <input
+                                  type="checkbox"
+                                  disabled={!eligibleForPoints}
+                                  checked={usePoints && eligibleForPoints}
+                                  onChange={(e) => setUsePoints(e.target.checked)}
+                                  className="size-4 accent-amber-500 cursor-pointer"
+                                />
+                              </label>
+                            )}
+
+                            {finalTotal > 0 ? (
+                              <>
+                                <p className="text-xs font-black uppercase tracking-wider text-foreground">
+                                  Pilih Metode Pembayaran
                                 </p>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setPaymentMethod('GATEWAY')}
-                                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                                  paymentMethod === 'GATEWAY'
-                                    ? 'border-primary bg-primary/10'
-                                    : 'border-border bg-background hover:bg-muted/40'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2">
-                                  <ShieldCheck className="size-4 text-primary" />
-                                  <span className="text-xs font-black text-foreground">QRIS / DOKU</span>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                  <button
+                                    type="button"
+                                    disabled={!canPayWithWallet}
+                                    onClick={() => setPaymentMethod('WALLET')}
+                                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                      paymentMethod === 'WALLET'
+                                        ? 'border-primary bg-primary/10'
+                                        : 'border-border bg-background hover:bg-muted/40'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <Wallet className="size-4 text-primary" />
+                                      <span className="text-xs font-black text-foreground">Saldo Akun (Instan)</span>
+                                    </div>
+                                    <p className="text-[11px] text-muted-foreground mt-1">
+                                      Saldo: {formatCurrency(customer.wallet_balance || 0)}
+                                    </p>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPaymentMethod('GATEWAY')}
+                                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                                      paymentMethod === 'GATEWAY'
+                                        ? 'border-primary bg-primary/10'
+                                        : 'border-border bg-background hover:bg-muted/40'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <ShieldCheck className="size-4 text-primary" />
+                                      <span className="text-xs font-black text-foreground">QRIS / DOKU</span>
+                                    </div>
+                                    <p className="text-[11px] text-muted-foreground mt-1">
+                                      Semua Bank &amp; E-Wallet
+                                    </p>
+                                  </button>
                                 </div>
-                                <p className="text-[11px] text-muted-foreground mt-1">
-                                  Semua Bank &amp; E-Wallet
-                                </p>
-                              </button>
-                            </div>
+                              </>
+                            ) : (
+                              <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                                Tagihan 100% terbayar dengan Poin/Promo. Voucher akan terbit seketika!
+                              </p>
+                            )}
                           </div>
                         )}
                       </motion.div>
@@ -481,8 +571,9 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                               <div className="flex items-stretch border-2 border-border rounded-2xl overflow-hidden focus-within:border-primary transition-all bg-background">
                                 <input 
                                   type="text" 
-                                  placeholder="Masukkan kode..."
-                                  className="flex-1 min-w-0 px-5 py-4 text-sm font-medium focus:outline-none uppercase placeholder:text-slate-300"
+                                  placeholder={promoDisabledByMemberLevel ? 'Tidak dapat digabung diskon level' : 'Masukkan kode...'}
+                                  disabled={promoDisabledByMemberLevel}
+                                  className="flex-1 min-w-0 px-5 py-4 text-sm font-medium focus:outline-none uppercase placeholder:text-slate-300 disabled:opacity-50"
                                   value={promoCode}
                                   onChange={(e) => {
                                     setPromoCode(e.target.value)
@@ -492,12 +583,17 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                                 />
                                 <button 
                                   onClick={handleValidatePromo}
-                                  disabled={isPromoLoading || !promoCode || !!promoData}
+                                  disabled={promoDisabledByMemberLevel || isPromoLoading || !promoCode || !!promoData}
                                   className="bg-primary text-primary-foreground px-8 font-medium hover:bg-primary/90 transition-colors disabled:opacity-50 shrink-0 flex items-center justify-center border-l-2 border-border text-xs"
                                 >
                                   {isPromoLoading ? <Loader2 className="size-4 animate-spin" /> : (promoData ? 'OK' : 'Gunakan')}
                                 </button>
                               </div>
+                              {promoDisabledByMemberLevel && (
+                                <p className="text-[11px] text-amber-600 dark:text-amber-400 font-semibold mt-2 ml-1">
+                                  Diskon {memberDiscountInfo.levelName} (-{memberDiscountInfo.discountPercent}%) sudah aktif dan tidak digabung dengan kode promo.
+                                </p>
+                              )}
                               {promoError && (
                                 <p className="text-[10px] text-red-500 font-bold mt-2 ml-1 uppercase tracking-wider">{promoError}</p>
                               )}
@@ -515,10 +611,25 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                             </div>
 
                             <div className="pt-6 border-t-2 border-border border-dashed space-y-4">
-                              {promoData && (
+                              {memberDiscountInfo.discountAmount > 0 && (
+                                <div className="flex justify-between text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <Crown className="size-3.5" />
+                                    Diskon {memberDiscountInfo.levelName} (-{memberDiscountInfo.discountPercent}%)
+                                  </span>
+                                  <span>-{formatCurrency(memberDiscountInfo.discountAmount)}</span>
+                                </div>
+                              )}
+                              {!promoDisabledByMemberLevel && promoData && (
                                 <div className="flex justify-between text-sm font-medium text-muted-foreground">
                                   <span>Potongan Promo</span>
                                   <span className="text-red-500">-{formatCurrency(promoData.discount_amount)}</span>
+                                </div>
+                              )}
+                              {appliedPoints > 0 && (
+                                <div className="flex justify-between text-sm font-bold text-amber-600 dark:text-amber-400">
+                                  <span>Pakai Poin ({appliedPoints.toLocaleString('id-ID')} Pts)</span>
+                                  <span>-{formatCurrency(appliedPoints)}</span>
                                 </div>
                               )}
                               <div className="flex justify-between items-center py-2">
@@ -568,7 +679,9 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                       </h3>
                       <p className="text-muted-foreground text-sm font-medium leading-relaxed">
                         {finalTotal === 0
-                          ? 'Pesanan ini 100% ditanggung saldo kode promo Anda. Voucher akan langsung diterbitkan tanpa pembayaran DOKU.'
+                          ? appliedPoints > 0
+                            ? 'Pesanan ini 100% ditanggung Poin Belanja / Promo Anda. Voucher akan langsung diterbitkan tanpa pembayaran DOKU.'
+                            : 'Pesanan ini 100% ditanggung saldo kode promo Anda. Voucher akan langsung diterbitkan tanpa pembayaran DOKU.'
                           : paymentMethod === 'WALLET' && canPayWithWallet
                             ? 'Saldo dompet akun Anda mencukupi. Klik tombol di bawah untuk memotong saldo dan menerbitkan voucher secara instan!'
                             : 'Anda akan dialihkan ke DOKU Gateway untuk menyelesaikan pembayaran secara aman.'}

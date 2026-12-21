@@ -1,11 +1,11 @@
 'use client'
 
 import { motion } from 'framer-motion'
-import { Package, Zap, ArrowRight, Search, ShieldCheck, Loader2, Layers, Check } from 'lucide-react'
+import { Package, Zap, ArrowRight, Search, ShieldCheck, Loader2, Layers, Check, Star } from 'lucide-react'
 import { useProducts, useProductCategories } from '@/hooks/use-products'
 import { PublicBundle, useBundles } from '@/hooks/use-bundles'
 import { useTenant } from '@/hooks/use-tenant'
-import { formatCurrency } from '@/lib/format'
+import { formatCompactSoldCount, formatCurrency } from '@/lib/format'
 import { Navbar } from '@/components/navbar'
 import { Footer } from '@/components/footer'
 import { BundleCheckoutModal } from '@/components/bundle-checkout-modal'
@@ -369,7 +369,7 @@ function ProductCatalogContent() {
                   <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] opacity-0 group-hover:opacity-[0.02] transition-opacity pointer-events-none" />
 
                   <div className="flex items-center justify-between mb-8 relative z-10 gap-2">
-                    <div className="bg-primary/10 p-4 rounded-[24px] border border-primary/20 group-hover:scale-110 group-hover:rotate-6 transition-all duration-500">
+                    <div className="bg-primary/10 p-4 rounded-[24px] border border-primary/20 group-hover:scale-110 group-hover:rotate-6 transition-all duration-500 shrink-0">
                       <Package className="size-6 text-primary" />
                     </div>
                     {hasAnyFlashSale ? (
@@ -388,12 +388,29 @@ function ProductCatalogContent() {
                     <h3 className="text-3xl font-black text-foreground group-hover:text-primary transition-colors tracking-tight">
                       {product.name}
                     </h3>
-                    <div className="flex items-center gap-1.5 mt-2">
-                      <Zap className="size-4 text-primary fill-primary" />
-                      <span className="text-[11px] text-slate-400 font-normal uppercase tracking-widest">
-                        Premium Service
-                      </span>
-                    </div>
+                    {((product.total_sales ?? 0) > 0 || (product.review_count ?? 0) > 0) && (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-2 text-xs font-semibold text-muted-foreground">
+                        {(product.total_sales ?? 0) > 0 && (
+                          <span className="font-bold text-foreground/80">
+                            {formatCompactSoldCount(product.total_sales!)} terjual
+                          </span>
+                        )}
+                        {(product.total_sales ?? 0) > 0 && (product.review_count ?? 0) > 0 && (
+                          <span className="text-border">•</span>
+                        )}
+                        {(product.review_count ?? 0) > 0 && (
+                          <span className="inline-flex items-center gap-1">
+                            <Star className="size-3.5 text-amber-500 fill-amber-500 shrink-0" />
+                            <span className="font-black text-foreground">
+                              {Number(product.avg_rating || 0).toFixed(1)}/5
+                            </span>
+                            <span>
+                              dari {Number(product.review_count || 0).toLocaleString('id-ID')} ulasan
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Single Cheapest Variant Box */}

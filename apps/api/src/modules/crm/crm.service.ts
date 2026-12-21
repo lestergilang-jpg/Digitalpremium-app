@@ -17,6 +17,11 @@ import { CrmTouchpoint } from 'src/database/models/crm-touchpoint.model';
 import { Customer } from 'src/database/models/customer.model';
 import { PromoCode } from 'src/database/models/promo-code.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
+import {
+  evaluateCustomerLevelStatus,
+  formatMemberLevelRow,
+  parseMemberLevelRules,
+} from '../storefront/member-level.util';
 import { CrmSyncService } from './crm-sync.service';
 import {
   CreateCrmCampaignDto,
@@ -30,6 +35,7 @@ import {
 
 export type CrmPlaybookType =
   | 'expiring_soon'
+  | 'points_expiring'
   | 'shopee_to_landing'
   | 'winback_loyal'
   | 'vip_churn_alert'
@@ -39,6 +45,7 @@ export type CrmPlaybookType =
 
 const VALID_PLAYBOOKS: CrmPlaybookType[] = [
   'expiring_soon',
+  'points_expiring',
   'shopee_to_landing',
   'winback_loyal',
   'vip_churn_alert',
@@ -57,6 +64,11 @@ const PLAYBOOK_DEFAULTS: Record<
     goal: 'renewal',
     template:
       'Halo Kak $$nama,\n\nLangganan *$$produk* Kakak akan berakhir pada *$$tanggal_expired*. Biar nggak terputus aksesnya, yuk perpanjang sekarang sebelum masa aktif habis!$$promoLine\n\nBalas chat ini ya Kak kalau mau dibantu proses perpanjangannya. Terima kasih!',
+  },
+  points_expiring: {
+    goal: 'points_fomo',
+    template:
+      'Halo Kak $$nama,\n\nSekadar mengingatkan nih, Kakak masih punya *$$expiring_points Poin Belanja* di akun Google toko kami yang akan hangus dalam *$$points_expiry_text* (bisa langsung buat potongan harga hingga Rp $$expiring_points)!$$promoLine\n\nSayang banget kalau sampai hangus — yuk langsung dipakai checkout hari ini ya Kak!',
   },
   shopee_to_landing: {
     goal: 'shopee_to_landing',
@@ -122,6 +134,10 @@ export class CrmService {
       offerProductName?: string | null;
       productNameOverride?: string | null;
       expiredAt?: Date | string | null;
+      pointsBalance?: number;
+      expiringPoints?: number;
+      pointsExpiresAt?: Date | string | null;
+      walletBalance?: number;
     },
   ): string {
     const nama = customer.display_name && customer.display_name !== '-' ? customer.display_name : 'Kak';
@@ -129,6 +145,25 @@ export class CrmService {
     const promo = options?.promoCode || '';
     const promoLine = promo ? `\nPakai kode promo khusus: *${promo}*` : '';
     const offerProduct = options?.offerProductName || 'Canva / CapCut / Streaming Lainnya';
+
+    const formatCountdownPhrase = (targetVal?: Date | string | null): string => {
+      if (!targetVal) return 'segera berakhir';
+      const d = new Date(targetVal);
+      if (Number.isNaN(d.getTime())) return 'segera berakhir';
+      const hoursLeft = (d.getTime() - Date.now()) / (1000 * 60 * 60);
+      if (hoursLeft < 0) {
+        const absHours = Math.abs(Math.round(hoursLeft));
+        return absHours < 24
+          ? `sudah berakhir ${Math.max(1, absHours)} jam lalu`
+          : `sudah berakhir ${Math.max(1, Math.round(absHours / 24))} hari lalu`;
+      }
+      if (hoursLeft < 24) {
+        return `kurang dari ${Math.max(1, Math.ceil(hoursLeft))} jam lagi`;
+      }
+      const days = Math.floor(hoursLeft / 24);
+      const remHours = Math.floor(hoursLeft % 24);
+      return remHours > 0 ? `${days} hari ${remHours} jam lagi` : `${days} hari lagi`;
+    };
 
     let expiredAtStr = '-';
     let tanggalExpiredStr = '-';
@@ -150,21 +185,14 @@ export class CrmService {
           hour: '2-digit',
           minute: '2-digit',
         }) + ' WIB';
-        const hoursLeft = (expDate.getTime() - Date.now()) / (1000 * 60 * 60);
-        if (hoursLeft < 0) {
-          const absHours = Math.abs(Math.round(hoursLeft));
-          sisaHariStr = absHours < 24
-            ? `sudah berakhir ${Math.max(1, absHours)} jam lalu`
-            : `sudah berakhir ${Math.max(1, Math.round(absHours / 24))} hari lalu`;
-        }
-        else if (hoursLeft <= 24) {
-          sisaHariStr = `kurang dari ${Math.max(1, Math.ceil(hoursLeft))} jam lagi`;
-        }
-        else {
-          sisaHariStr = `${Math.ceil(hoursLeft / 24)} hari lagi`;
-        }
+        sisaHariStr = formatCountdownPhrase(expDate);
       }
     }
+
+    const ptsBal = Math.max(0, Math.round(Number(options?.pointsBalance ?? customer.storefront_points_balance ?? 0)));
+    const expPts = Math.max(0, Math.round(Number(options?.expiringPoints ?? customer.storefront_expiring_points ?? ptsBal)));
+    const walBal = Math.max(0, Math.round(Number(options?.walletBalance ?? customer.storefront_wallet_balance ?? 0)));
+    const pointsExpiryText = formatCountdownPhrase(options?.pointsExpiresAt ?? customer.storefront_nearest_expires_at);
 
     return template
       .replace(/\$\$nama/g, nama)
@@ -177,6 +205,10 @@ export class CrmService {
       .replace(/\$\$tanggal_expired/g, tanggalExpiredStr)
       .replace(/\$\$expired_at/g, expiredAtStr)
       .replace(/\$\$sisa_hari/g, sisaHariStr)
+      .replace(/\$\$points_balance/g, ptsBal.toLocaleString('id-ID'))
+      .replace(/\$\$expiring_points/g, expPts.toLocaleString('id-ID'))
+      .replace(/\$\$points_expiry_text/g, pointsExpiryText)
+      .replace(/\$\$wallet_balance/g, walBal.toLocaleString('id-ID'))
       .replace(/\$\$link/g, '')
       .trim();
   }
@@ -238,6 +270,269 @@ export class CrmService {
     if (digits.startsWith('0')) return `62${digits.slice(1)}`;
     if (digits.startsWith('8')) return `62${digits}`;
     return digits;
+  }
+
+  private async getStorefrontTablesStatus(
+    tenantId: string,
+    tx: any,
+  ): Promise<{ hasCa: boolean; hasPl: boolean; hasPr: boolean; hasMl: boolean }> {
+    try {
+      const rows = (await this.postgresProvider.rawQuery(
+        `
+          SELECT
+            to_regclass(:caName) IS NOT NULL AS has_ca,
+            to_regclass(:plName) IS NOT NULL AS has_pl,
+            to_regclass(:prName) IS NOT NULL AS has_pr,
+            to_regclass(:mlName) IS NOT NULL AS has_ml
+        `,
+        {
+          replacements: {
+            caName: `"${tenantId}"."customer_account"`,
+            plName: `"${tenantId}"."point_lot"`,
+            prName: `"${tenantId}"."product_review"`,
+            mlName: `"${tenantId}"."member_level"`,
+          },
+          type: QueryTypes.SELECT,
+          transaction: tx,
+        },
+      )) as unknown as any[];
+      return {
+        hasCa: Boolean(rows?.[0]?.has_ca),
+        hasPl: Boolean(rows?.[0]?.has_pl),
+        hasPr: Boolean(rows?.[0]?.has_pr),
+        hasMl: Boolean(rows?.[0]?.has_ml),
+      };
+    } catch {
+      return { hasCa: false, hasPl: false, hasPr: false, hasMl: false };
+    }
+  }
+
+  private buildStorefrontExistsSql(customerAlias = 'c'): string {
+    return `EXISTS (
+      SELECT 1 FROM customer_account ca
+      WHERE ca.whatsapp = ${customerAlias}.wa_e164
+         OR (${customerAlias}.email IS NOT NULL AND TRIM(${customerAlias}.email) <> '' AND LOWER(ca.email) = LOWER(TRIM(${customerAlias}.email)))
+    )`;
+  }
+
+  private applyStorefrontLoginClause(
+    clauses: string[],
+    storefrontLogin: string | undefined,
+    hasStorefrontCa: boolean,
+    customerAlias = 'c',
+  ) {
+    const mode = (storefrontLogin || 'ALL').trim().toUpperCase();
+    if (mode === 'LOGGED_IN') {
+      clauses.push(hasStorefrontCa ? this.buildStorefrontExistsSql(customerAlias) : '1 = 0');
+    } else if (mode === 'NOT_LOGGED_IN' && hasStorefrontCa) {
+      clauses.push(`NOT ${this.buildStorefrontExistsSql(customerAlias)}`);
+    }
+  }
+
+  private async fetchStorefrontAccountMap(
+    tx: any,
+    rows: Array<{ wa_e164?: string | null; email?: string | null }>,
+    sfTables: { hasCa: boolean; hasPl: boolean; hasPr: boolean; hasMl?: boolean },
+  ): Promise<
+    Map<
+      string,
+      {
+        id: string;
+        email: string;
+        full_name: string;
+        avatar_url: string | null;
+        whatsapp: string | null;
+        whatsapp_locked: boolean;
+        wallet_balance: number;
+        points_balance: number;
+        expiring_points: number;
+        nearest_expires_at: string | null;
+        reviews_count: number;
+        last_login_at: string | null;
+        created_at: string | null;
+        member_level_name?: string | null;
+        member_level_theme?: string | null;
+        member_level_discount_percent?: number;
+        is_downgrade_warning?: boolean;
+        days_until_downgrade?: number | null;
+      }
+    >
+  > {
+    const result = new Map<string, any>();
+    if (!sfTables.hasCa || rows.length === 0) return result;
+
+    const waList = Array.from(new Set(rows.map((r) => String(r.wa_e164 || '').trim()).filter(Boolean)));
+    const emailList = Array.from(
+      new Set(rows.map((r) => String(r.email || '').trim().toLowerCase()).filter(Boolean)),
+    );
+    if (waList.length === 0 && emailList.length === 0) return result;
+
+    const matchParts: string[] = [];
+    const replacements: Record<string, any> = {};
+    if (waList.length > 0) {
+      matchParts.push(`ca.whatsapp IN (:waList)`);
+      replacements.waList = waList;
+    }
+    if (emailList.length > 0) {
+      matchParts.push(`LOWER(ca.email) IN (:emailList)`);
+      replacements.emailList = emailList;
+    }
+
+    const pointsJoinSql = sfTables.hasPl
+      ? `LEFT JOIN (
+          SELECT
+            customer_account_id,
+            COALESCE(SUM(amount_remaining), 0)::bigint AS points_balance,
+            COALESCE(SUM(amount_remaining) FILTER (WHERE expires_at IS NOT NULL AND expires_at > NOW()), 0)::bigint AS expiring_points,
+            MIN(expires_at) FILTER (WHERE expires_at IS NOT NULL AND expires_at > NOW()) AS nearest_expires_at
+          FROM point_lot
+          WHERE status = 'ACTIVE'
+            AND amount_remaining > 0
+            AND (expires_at IS NULL OR expires_at > NOW())
+          GROUP BY customer_account_id
+        ) pl ON pl.customer_account_id = ca.id`
+      : '';
+    const reviewsJoinSql = sfTables.hasPr
+      ? `LEFT JOIN (
+          SELECT customer_account_id, COUNT(*)::int AS reviews_count
+          FROM product_review
+          GROUP BY customer_account_id
+        ) pr ON pr.customer_account_id = ca.id`
+      : '';
+
+    const accounts = (await this.postgresProvider.rawQuery(
+      `
+        SELECT
+          ca.id,
+          ca.email,
+          ca.full_name,
+          ca.avatar_url,
+          ca.whatsapp,
+          ca.whatsapp_locked,
+          ca.wallet_balance,
+          ca.last_login_at,
+          ca.created_at,
+          ${sfTables.hasMl ? 'ca.manual_member_level_id, ca.manual_level_exempt_downgrade, ca.level_penalty_orders,' : ''}
+          ${sfTables.hasPl ? 'COALESCE(pl.points_balance, 0) AS points_balance, COALESCE(pl.expiring_points, 0) AS expiring_points, pl.nearest_expires_at' : '0 AS points_balance, 0 AS expiring_points, NULL AS nearest_expires_at'},
+          ${sfTables.hasPr ? 'COALESCE(pr.reviews_count, 0) AS reviews_count' : '0 AS reviews_count'}
+        FROM customer_account ca
+        ${pointsJoinSql}
+        ${reviewsJoinSql}
+        WHERE ${matchParts.join(' OR ')}
+        ORDER BY ca.last_login_at DESC NULLS LAST, ca.created_at DESC
+      `,
+      { replacements, type: QueryTypes.SELECT, transaction: tx },
+    )) as unknown as any[];
+
+    let levelsList: any[] = [];
+    let levelRules = parseMemberLevelRules(null);
+    const orderStatsByCa = new Map<string, { vCnt: number; oCnt: number; lastAt: string | null }>();
+    if (sfTables.hasMl && accounts.length > 0) {
+      const caIds = accounts.map((a) => String(a.id));
+      const [mlRows, ruleRows] = await Promise.all([
+        this.postgresProvider.rawQuery(
+          `SELECT * FROM member_level ORDER BY sort_order ASC, min_orders ASC`,
+          { type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+        this.postgresProvider.rawQuery(
+          `SELECT value FROM tenant_setting WHERE key = 'STOREFRONT_MEMBER_LEVEL_SETTINGS' LIMIT 1`,
+          { type: QueryTypes.SELECT, transaction: tx },
+        ) as unknown as Promise<any[]>,
+      ]);
+      levelsList = mlRows.map((r) => formatMemberLevelRow(r));
+      levelRules = parseMemberLevelRules(ruleRows?.[0]?.value || null);
+      const minPaid = Math.max(0, Number(levelRules.min_paid_amount_to_count || 0));
+      const vStatsRows = (await this.postgresProvider.rawQuery(
+        `
+          SELECT
+            v.customer_account_id,
+            COUNT(v.id)::int AS voucher_count,
+            COUNT(DISTINCT COALESCE(NULLIF(v.payment_id, ''), v.id))::int AS order_count,
+            MAX(v.created_at) AS last_paid_at
+          FROM voucher v
+          LEFT JOIN product_variant pv ON pv.id = v.product_variant_id
+          WHERE v.customer_account_id IN (:caIds)
+            AND v.payment_status = 'PAID'
+            AND COALESCE(v.allocated_price, GREATEST(0, COALESCE(pv.price, 0) - COALESCE(v.discount_amount, 0) - COALESCE(v.member_discount_amount, 0))) >= :minPaid
+          GROUP BY v.customer_account_id
+        `,
+        { replacements: { caIds, minPaid }, type: QueryTypes.SELECT, transaction: tx },
+      )) as unknown as any[];
+      for (const sr of vStatsRows) {
+        orderStatsByCa.set(String(sr.customer_account_id), {
+          vCnt: Number(sr.voucher_count || 0),
+          oCnt: Number(sr.order_count || 0),
+          lastAt: sr.last_paid_at ? new Date(sr.last_paid_at).toISOString() : null,
+        });
+      }
+    }
+
+    const byWa = new Map<string, any>();
+    const byEmail = new Map<string, any>();
+    for (const acc of accounts) {
+      let memberLevelName: string | null = null;
+      let memberLevelTheme: string | null = null;
+      let memberLevelDiscount = 0;
+      let isDowngradeWarning = false;
+      let daysUntilDowngrade: number | null = null;
+
+      if (sfTables.hasMl && levelsList.length > 0) {
+        const st = orderStatsByCa.get(String(acc.id)) || { vCnt: 0, oCnt: 0, lastAt: null };
+        const evaluated = evaluateCustomerLevelStatus({
+          levels: levelsList,
+          rules: levelRules,
+          paidOrdersCount: levelRules.count_basis === 'ORDER' ? st.oCnt : st.vCnt,
+          lastPaidAt: st.lastAt,
+          manualLevelId: acc.manual_member_level_id ? String(acc.manual_member_level_id) : null,
+          manualExemptDowngrade: acc.manual_level_exempt_downgrade !== false,
+          penaltyOrders: Number(acc.level_penalty_orders || 0),
+        });
+        memberLevelName = evaluated.current_level?.name || null;
+        memberLevelTheme = evaluated.current_level?.badge_theme || null;
+        memberLevelDiscount = evaluated.current_level?.discount_percent || 0;
+        isDowngradeWarning = evaluated.is_downgrade_warning;
+        daysUntilDowngrade = evaluated.days_until_downgrade;
+      }
+
+      const formatted = {
+        id: String(acc.id),
+        email: String(acc.email),
+        full_name: String(acc.full_name || '-'),
+        avatar_url: acc.avatar_url || null,
+        whatsapp: acc.whatsapp || null,
+        whatsapp_locked: Boolean(acc.whatsapp_locked),
+        wallet_balance: Number(acc.wallet_balance || 0),
+        points_balance: Number(acc.points_balance || 0),
+        expiring_points: Number(acc.expiring_points || 0),
+        nearest_expires_at: acc.nearest_expires_at ? new Date(acc.nearest_expires_at).toISOString() : null,
+        reviews_count: Number(acc.reviews_count || 0),
+        last_login_at: acc.last_login_at ? new Date(acc.last_login_at).toISOString() : null,
+        created_at: acc.created_at ? new Date(acc.created_at).toISOString() : null,
+        member_level_name: memberLevelName,
+        member_level_theme: memberLevelTheme,
+        member_level_discount_percent: memberLevelDiscount,
+        is_downgrade_warning: isDowngradeWarning,
+        days_until_downgrade: daysUntilDowngrade,
+      };
+      if (formatted.whatsapp && !byWa.has(formatted.whatsapp)) {
+        byWa.set(formatted.whatsapp, formatted);
+      }
+      const lowerEmail = formatted.email.trim().toLowerCase();
+      if (lowerEmail && !byEmail.has(lowerEmail)) {
+        byEmail.set(lowerEmail, formatted);
+      }
+    }
+
+    for (const r of rows) {
+      const waKey = String(r.wa_e164 || '').trim();
+      const emailKey = String(r.email || '').trim().toLowerCase();
+      const matched = (waKey && byWa.get(waKey)) || (emailKey && byEmail.get(emailKey)) || null;
+      if (matched && waKey) {
+        result.set(waKey, matched);
+      }
+    }
+
+    return result;
   }
 
   /**
@@ -424,12 +719,16 @@ export class CrmService {
   /**
    * Query builder shared oleh GET /crm/customers dan export.
    */
-  private buildCustomerWhere(query: CrmCustomerListQuery): {
+  private buildCustomerWhere(
+    query: CrmCustomerListQuery,
+    options?: { hasStorefrontCa?: boolean },
+  ): {
     whereSql: string;
     replacements: Record<string, any>;
   } {
     const clauses: string[] = [];
     const replacements: Record<string, any> = {};
+    const hasStorefrontCa = Boolean(options?.hasStorefrontCa);
 
     const search = query.search?.trim();
     if (search) {
@@ -442,6 +741,11 @@ export class CrmService {
         `COALESCE(c.wa_raw_latest, '') ILIKE :searchLike`,
         `c.shopee_usernames::text ILIKE :searchLike`,
       ];
+      if (hasStorefrontCa) {
+        searchParts.push(
+          `EXISTS (SELECT 1 FROM customer_account ca WHERE (ca.whatsapp = c.wa_e164 OR (c.email IS NOT NULL AND LOWER(ca.email) = LOWER(TRIM(c.email)))) AND LOWER(ca.email) ILIKE LOWER(:searchLike))`,
+        );
+      }
       if (digits.length >= 6) {
         searchParts.push(`c.wa_e164 LIKE :digitsLike`);
         replacements.digitsLike = `%${digits}%`;
@@ -477,6 +781,8 @@ export class CrmService {
         replacements.channelProfiles = channels;
       }
     }
+
+    this.applyStorefrontLoginClause(clauses, query.storefront_login, hasStorefrontCa, 'c');
 
     if (query.product_slug?.trim()) {
       const slug = query.product_slug.trim();
@@ -626,13 +932,16 @@ export class CrmService {
     const sortCol = allowedSort[query.sort_by || ''] || 'c.total_spent';
     const sortDir = query.sort_dir?.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
 
-    const { whereSql, replacements } = this.buildCustomerWhere(query);
-    replacements.limit = limit;
-    replacements.offset = offset;
-
     const tx = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
+
+      const sfTables = await this.getStorefrontTablesStatus(tenantId, tx);
+      const { whereSql, replacements } = this.buildCustomerWhere(query, {
+        hasStorefrontCa: sfTables.hasCa,
+      });
+      replacements.limit = limit;
+      replacements.offset = offset;
 
       const countRows = (await this.postgresProvider.rawQuery(
         `SELECT COUNT(*)::integer AS total FROM customer c ${whereSql}`,
@@ -653,6 +962,8 @@ export class CrmService {
         `,
         { replacements, type: QueryTypes.SELECT, transaction: tx },
       )) as unknown as any[];
+
+      const storefrontMap = await this.fetchStorefrontAccountMap(tx, rows, sfTables);
 
       const activeSubByWa = new Map<string, any>();
       if (rows.length > 0) {
@@ -733,6 +1044,7 @@ export class CrmService {
         },
         items: rows.map((r) => {
           const nextSub = activeSubByWa.get(String(r.wa_e164));
+          const sfAccount = storefrontMap.get(String(r.wa_e164)) || null;
           return {
             ...r,
             id: String(r.id),
@@ -745,6 +1057,8 @@ export class CrmService {
             next_expiring_product: nextSub?.product_name || null,
             next_expiring_variant: nextSub?.variant_name || null,
             next_expiring_followup_sent_at: nextSub?.followup_sent_at || null,
+            is_storefront_member: Boolean(sfAccount),
+            storefront_account: sfAccount,
           };
         }),
       };
@@ -761,13 +1075,17 @@ export class CrmService {
   async exportCustomers(tenantId: string, query: CrmCustomerListQuery = {}) {
     await this.crmSyncService.ensureSchemaCrmSetup(tenantId);
 
-    const { whereSql, replacements } = this.buildCustomerWhere(query);
     const maxLimit = Math.min(Math.max(Number(query.limit || 5000), 1), 10000);
-    replacements.limit = maxLimit;
 
     const tx = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
+
+      const sfTables = await this.getStorefrontTablesStatus(tenantId, tx);
+      const { whereSql, replacements } = this.buildCustomerWhere(query, {
+        hasStorefrontCa: sfTables.hasCa,
+      });
+      replacements.limit = maxLimit;
 
       const rows = (await this.postgresProvider.rawQuery(
         `
@@ -875,7 +1193,8 @@ export class CrmService {
         ]),
       );
 
-      const [recentTxns, activeSubs, touchpoints] = await Promise.all([
+      const sfTables = await this.getStorefrontTablesStatus(tenantId, tx);
+      const [recentTxns, activeSubs, touchpoints, storefrontMap] = await Promise.all([
         this.postgresProvider.rawQuery(
           `
             WITH candidate_txns AS (
@@ -993,9 +1312,12 @@ export class CrmService {
           `,
           { replacements: { customerId: customer.id }, type: QueryTypes.SELECT, transaction: tx },
         ) as unknown as Promise<any[]>,
+        this.fetchStorefrontAccountMap(tx, [customer], sfTables),
       ]);
 
       await tx.commit();
+
+      const storefrontAccount = storefrontMap.get(String(customer.wa_e164)) || null;
 
       return {
         customer: {
@@ -1007,6 +1329,8 @@ export class CrmService {
             customer.avg_repeat_days !== null && customer.avg_repeat_days !== undefined
               ? Number(customer.avg_repeat_days)
               : null,
+          is_storefront_member: Boolean(storefrontAccount),
+          storefront_account: storefrontAccount,
         },
         recent_transactions: recentTxns.map(t => ({
           ...t,
@@ -1222,8 +1546,166 @@ export class CrmService {
       }
 
       const customTemplates = await this.readCustomPlaybookTemplates(tx);
+      const sfTables = await this.getStorefrontTablesStatus(tenantId, tx);
 
       const replacements: Record<string, any> = { limit, offset };
+
+      if (pb === 'points_expiring') {
+        const def = PLAYBOOK_DEFAULTS.points_expiring;
+        const templateToUse = campaign?.message_template || customTemplates.points_expiring || def.template;
+        const storefrontMode = (query.storefront_login || 'ALL').trim().toUpperCase();
+
+        if (!sfTables.hasCa || !sfTables.hasPl || storefrontMode === 'NOT_LOGGED_IN') {
+          await tx.commit();
+          return {
+            playbook: pb,
+            goal: campaign?.goal || def.goal,
+            campaign: campaign
+              ? { id: String(campaign.id), name: campaign.name, promo_code: promoCodeStr }
+              : null,
+            pagination: { page, limit, total: 0, total_pages: 0 },
+            items: [],
+          };
+        }
+
+        const withinRaw = Number(query.within_hours ?? 72);
+        const withinHours = Number.isFinite(withinRaw) && withinRaw > 0
+          ? Math.min(Math.floor(withinRaw), 720)
+          : 72;
+        replacements.ptsWithinHours = withinHours;
+
+        const ptsClauses: string[] = [`c.do_not_contact = FALSE`];
+        if (excludeDays > 0) {
+          ptsClauses.push(
+            `(c.last_contacted_at IS NULL OR c.last_contacted_at < NOW() - (:excludeDays * INTERVAL '1 day'))`,
+          );
+          replacements.excludeDays = excludeDays;
+        }
+        const ptsWhereSql = `WHERE ${ptsClauses.join(' AND ')}`;
+
+        const pointsCte = `
+          WITH expiring_ca AS (
+            SELECT
+              ca.id AS ca_id,
+              ca.email AS ca_email,
+              ca.whatsapp AS ca_whatsapp,
+              ca.wallet_balance AS ca_wallet_balance,
+              ca.last_login_at AS ca_last_login_at,
+              COALESCE(SUM(pl.amount_remaining) FILTER (
+                WHERE pl.expires_at IS NOT NULL AND pl.expires_at > NOW() AND pl.expires_at <= NOW() + (:ptsWithinHours * INTERVAL '1 hour')
+              ), 0)::bigint AS expiring_points,
+              COALESCE(SUM(pl.amount_remaining), 0)::bigint AS active_points,
+              MIN(pl.expires_at) FILTER (
+                WHERE pl.expires_at IS NOT NULL AND pl.expires_at > NOW() AND pl.expires_at <= NOW() + (:ptsWithinHours * INTERVAL '1 hour')
+              ) AS nearest_expires_at
+            FROM customer_account ca
+            JOIN point_lot pl ON pl.customer_account_id = ca.id
+            WHERE pl.status = 'ACTIVE'
+              AND pl.amount_remaining > 0
+              AND (pl.expires_at IS NULL OR pl.expires_at > NOW())
+            GROUP BY ca.id, ca.email, ca.whatsapp, ca.wallet_balance, ca.last_login_at
+            HAVING COALESCE(SUM(pl.amount_remaining) FILTER (
+              WHERE pl.expires_at IS NOT NULL AND pl.expires_at > NOW() AND pl.expires_at <= NOW() + (:ptsWithinHours * INTERVAL '1 hour')
+            ), 0) > 0
+          ),
+          matched_customer AS (
+            SELECT DISTINCT ON (c.id)
+              c.*,
+              ROUND(EXTRACT(EPOCH FROM (NOW() - c.last_order_at)) / 86400.0, 1) AS days_since_last_order,
+              eca.expiring_points,
+              eca.active_points,
+              eca.nearest_expires_at,
+              eca.ca_email,
+              eca.ca_wallet_balance,
+              eca.ca_last_login_at
+            FROM expiring_ca eca
+            JOIN customer c
+              ON c.wa_e164 = eca.ca_whatsapp
+              OR (c.email IS NOT NULL AND TRIM(c.email) <> '' AND LOWER(c.email) = LOWER(eca.ca_email))
+            ${ptsWhereSql}
+            ORDER BY c.id, (c.wa_e164 = eca.ca_whatsapp) DESC, eca.nearest_expires_at ASC
+          )
+        `;
+
+        const countRows = (await this.postgresProvider.rawQuery(
+          `${pointsCte} SELECT COUNT(*)::integer AS total FROM matched_customer`,
+          { replacements, type: QueryTypes.SELECT, transaction: tx },
+        )) as unknown as Array<{ total: number }>;
+        const total = Number(countRows?.[0]?.total || 0);
+
+        const rows = (await this.postgresProvider.rawQuery(
+          `
+            ${pointsCte}
+            SELECT *
+            FROM matched_customer
+            ORDER BY nearest_expires_at ASC, expiring_points DESC, total_spent DESC
+            LIMIT :limit OFFSET :offset
+          `,
+          { replacements, type: QueryTypes.SELECT, transaction: tx },
+        )) as unknown as any[];
+
+        const storefrontMap = await this.fetchStorefrontAccountMap(tx, rows, sfTables);
+        await tx.commit();
+
+        return {
+          playbook: pb,
+          goal: campaign?.goal || def.goal,
+          campaign: campaign
+            ? { id: String(campaign.id), name: campaign.name, promo_code: promoCodeStr }
+            : null,
+          pagination: {
+            page,
+            limit,
+            total,
+            total_pages: Math.ceil(total / limit),
+          },
+          items: rows.map((row) => {
+            const sfAccount = storefrontMap.get(String(row.wa_e164)) || {
+              email: row.ca_email,
+              wallet_balance: Number(row.ca_wallet_balance || 0),
+              points_balance: Number(row.active_points || 0),
+              expiring_points: Number(row.expiring_points || 0),
+              nearest_expires_at: row.nearest_expires_at ? new Date(row.nearest_expires_at).toISOString() : null,
+              last_login_at: row.ca_last_login_at ? new Date(row.ca_last_login_at).toISOString() : null,
+            };
+            const suggestedMessage = this.renderTemplate(templateToUse, row, {
+              promoCode: promoCodeStr,
+              pointsBalance: Number(row.active_points || 0),
+              expiringPoints: Number(row.expiring_points || 0),
+              pointsExpiresAt: row.nearest_expires_at,
+              walletBalance: Number(row.ca_wallet_balance || 0),
+            });
+            return {
+              customer_id: String(row.id),
+              wa_e164: row.wa_e164,
+              display_name: row.display_name,
+              email: row.email,
+              shopee_usernames: row.shopee_usernames || [],
+              loyalty_tier: row.loyalty_tier,
+              lifecycle_status: row.lifecycle_status,
+              channel_profile: row.channel_profile,
+              total_orders: Number(row.total_orders || 0),
+              total_spent: Number(row.total_spent || 0),
+              avg_repeat_days: row.avg_repeat_days !== null && row.avg_repeat_days !== undefined ? Number(row.avg_repeat_days) : null,
+              days_since_last_order: row.days_since_last_order !== null ? Number(row.days_since_last_order) : null,
+              is_vip_churn_risk: Boolean(row.is_vip_churn_risk),
+              has_pending_checkout: Boolean(row.has_pending_checkout),
+              last_order_at: row.last_order_at,
+              last_pending_at: row.last_pending_at,
+              last_product_name: row.last_product_name,
+              last_variant_name: row.last_variant_name,
+              last_contacted_at: row.last_contacted_at,
+              total_touchpoints: Number(row.total_touchpoints || 0),
+              is_storefront_member: true,
+              storefront_account: sfAccount,
+              expiring_points: Number(row.expiring_points || 0),
+              points_expires_at: row.nearest_expires_at || null,
+              suggested_message: suggestedMessage,
+              wa_url: `https://wa.me/${row.wa_e164}?text=${encodeURIComponent(suggestedMessage)}`,
+            };
+          }),
+        };
+      }
 
       if (pb === 'expiring_soon') {
         const withinRaw = Number(query.within_hours ?? 72);
@@ -1313,13 +1795,17 @@ export class CrmService {
           )
         `;
 
+        const expClauses: string[] = [`c.do_not_contact = FALSE`];
+        this.applyStorefrontLoginClause(expClauses, query.storefront_login, sfTables.hasCa, 'c');
+        const expWhereSql = `WHERE ${expClauses.join(' AND ')}`;
+
         const countRows = (await this.postgresProvider.rawQuery(
           `
             ${expiringCte}
             SELECT COUNT(*)::integer AS total
             FROM expiring_subs es
             JOIN customer c ON c.wa_e164 = es.norm_wa
-            WHERE c.do_not_contact = FALSE
+            ${expWhereSql}
           `,
           { replacements, type: QueryTypes.SELECT, transaction: tx },
         )) as unknown as Array<{ total: number }>;
@@ -1342,13 +1828,14 @@ export class CrmService {
               es.sub_variant_name
             FROM expiring_subs es
             JOIN customer c ON c.wa_e164 = es.norm_wa
-            WHERE c.do_not_contact = FALSE
+            ${expWhereSql}
             ORDER BY es.sub_expired_at ASC, c.total_spent DESC
             LIMIT :limit OFFSET :offset
           `,
           { replacements, type: QueryTypes.SELECT, transaction: tx },
         )) as unknown as any[];
 
+        const storefrontMap = await this.fetchStorefrontAccountMap(tx, rows, sfTables);
         await tx.commit();
 
         const def = PLAYBOOK_DEFAULTS.expiring_soon;
@@ -1374,10 +1861,15 @@ export class CrmService {
             const subLabel = row.sub_product_name
               ? `${row.sub_product_name}${row.sub_variant_name ? ` ${row.sub_variant_name}` : ''}`
               : null;
+            const sfAccount = storefrontMap.get(String(row.wa_e164)) || null;
             const suggestedMessage = this.renderTemplate(templateToUse, row, {
               promoCode: promoCodeStr,
               productNameOverride: subLabel,
               expiredAt: row.sub_expired_at,
+              pointsBalance: sfAccount?.points_balance,
+              expiringPoints: sfAccount?.expiring_points,
+              pointsExpiresAt: sfAccount?.nearest_expires_at,
+              walletBalance: sfAccount?.wallet_balance,
             });
             return {
               customer_id: String(row.id),
@@ -1407,6 +1899,8 @@ export class CrmService {
               sub_profile_name: row.sub_profile_name || null,
               sub_expired_at: row.sub_expired_at || null,
               sub_followup_sent_at: row.sub_followup_sent_at || null,
+              is_storefront_member: Boolean(sfAccount),
+              storefront_account: sfAccount,
               suggested_message: suggestedMessage,
               wa_url: `https://wa.me/${row.wa_e164}?text=${encodeURIComponent(suggestedMessage)}`,
             };
@@ -1415,6 +1909,7 @@ export class CrmService {
       }
 
       const clauses: string[] = [`c.do_not_contact = FALSE`];
+      this.applyStorefrontLoginClause(clauses, query.storefront_login, sfTables.hasCa, 'c');
 
       if (excludeDays > 0) {
         clauses.push(
@@ -1504,6 +1999,7 @@ export class CrmService {
         { replacements, type: QueryTypes.SELECT, transaction: tx },
       )) as unknown as any[];
 
+      const storefrontMap = await this.fetchStorefrontAccountMap(tx, rows, sfTables);
       await tx.commit();
 
       const def = PLAYBOOK_DEFAULTS[pb];
@@ -1529,9 +2025,14 @@ export class CrmService {
           total_pages: Math.ceil(total / limit),
         },
         items: rows.map((row) => {
+          const sfAccount = storefrontMap.get(String(row.wa_e164)) || null;
           const suggestedMessage = this.renderTemplate(templateToUse, row, {
             promoCode: promoCodeStr,
             offerProductName: offerLabel,
+            pointsBalance: sfAccount?.points_balance,
+            expiringPoints: sfAccount?.expiring_points,
+            pointsExpiresAt: sfAccount?.nearest_expires_at,
+            walletBalance: sfAccount?.wallet_balance,
           });
           return {
             customer_id: String(row.id),
@@ -1554,6 +2055,8 @@ export class CrmService {
             last_variant_name: row.last_variant_name,
             last_contacted_at: row.last_contacted_at,
             total_touchpoints: Number(row.total_touchpoints || 0),
+            is_storefront_member: Boolean(sfAccount),
+            storefront_account: sfAccount,
             suggested_message: suggestedMessage,
             wa_url: `https://wa.me/${row.wa_e164}?text=${encodeURIComponent(suggestedMessage)}`,
           };

@@ -73,6 +73,7 @@ function RouteComponent() {
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('ALL')
+  const [accountTypeFilter, setAccountTypeFilter] = useState('ALL')
   const [page, setPage] = useState(1)
   const limit = 10
   
@@ -115,8 +116,8 @@ function RouteComponent() {
   })
 
   const { data: vouchersData, isLoading: isVouchersLoading } = useQuery({
-    queryKey: ['vouchers', 'list', page, debouncedSearch, statusFilter],
-    queryFn: () => voucherService.list({ page, limit, search: debouncedSearch, status: statusFilter }),
+    queryKey: ['vouchers', 'list', page, debouncedSearch, statusFilter, accountTypeFilter],
+    queryFn: () => voucherService.list({ page, limit, search: debouncedSearch, status: statusFilter, account_type: accountTypeFilter }),
   })
 
   const getLinkRedeem = (voucherCode: string) => {
@@ -1048,19 +1049,31 @@ function RouteComponent() {
                     onChange={(e) => setSearch(e.target.value)}
                   />
                 </div>
-                <Select value={statusFilter} onValueChange={(val) => { setStatusFilter(val); setPage(1) }}>
-                  <SelectTrigger className="h-9 w-full text-xs">
-                    <SelectValue placeholder="Status" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="ALL">Semua</SelectItem>
-                    <SelectItem value="PENDING">Pending</SelectItem>
-                    <SelectItem value="UNUSED">Unused</SelectItem>
-                    <SelectItem value="USED">Used</SelectItem>
-                    <SelectItem value="REFUNDED">Refunded</SelectItem>
-                    <SelectItem value="EXPIRED">Expired</SelectItem>
-                  </SelectContent>
-                </Select>
+                <div className="flex gap-2">
+                  <Select value={statusFilter} onValueChange={(val) => { setStatusFilter(val); setPage(1) }}>
+                    <SelectTrigger className="h-9 flex-1 text-xs">
+                      <SelectValue placeholder="Status" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ALL">Semua Status</SelectItem>
+                      <SelectItem value="PENDING">Pending</SelectItem>
+                      <SelectItem value="UNUSED">Unused</SelectItem>
+                      <SelectItem value="USED">Used</SelectItem>
+                      <SelectItem value="REFUNDED">Refunded</SelectItem>
+                      <SelectItem value="EXPIRED">Expired</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Select value={accountTypeFilter} onValueChange={(val) => { setAccountTypeFilter(val); setPage(1) }}>
+                    <SelectTrigger className="h-9 flex-1 text-xs">
+                      <SelectValue placeholder="Akun" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ALL">Semua Akun</SelectItem>
+                      <SelectItem value="GOOGLE">Login Google</SelectItem>
+                      <SelectItem value="GUEST">Guest</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
             </div>
             <CardDescription>Menampilkan daftar voucher yang pernah dibuat.</CardDescription>
@@ -1070,15 +1083,26 @@ function RouteComponent() {
               {isVouchersLoading ? (
                 <div className="flex justify-center py-10"><Loader2 className="animate-spin" /></div>
               ) : vouchersData?.items?.length ? (
-                vouchersData.items.map((v: any) => (
+                vouchersData.items.map((v: any) => {
+                  const isGoogleMember = Boolean(v.is_google_member || v.customer_account_id)
+                  return (
                   <Dialog key={v.id}>
                     <DialogTrigger asChild>
                       <div 
-                        className="flex items-center justify-between p-3 border border-border hover:bg-muted/50 rounded-xl transition-all cursor-pointer group min-w-0 gap-3"
+                        className={`flex items-center justify-between p-3 border rounded-xl transition-all cursor-pointer group min-w-0 gap-3 ${
+                          isGoogleMember
+                            ? 'border-emerald-500/45 bg-emerald-500/10 hover:bg-emerald-500/15'
+                            : 'border-border hover:bg-muted/50'
+                        }`}
                       >
                         <div className="flex flex-col min-w-0 flex-1">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="font-bold text-sm group-hover:text-primary transition-colors truncate">{v.id}</span>
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                            <span className={`font-bold text-sm transition-colors truncate ${isGoogleMember ? 'text-emerald-400 group-hover:text-emerald-300' : 'group-hover:text-primary'}`}>{v.id}</span>
+                            {isGoogleMember && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 shrink-0">
+                                {v.member_level_name ? `Google • ${v.member_level_name}` : 'Login Google'}
+                              </span>
+                            )}
                             {v.bundle_order_id && (
                               <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-primary/10 text-primary shrink-0">
                                 {v.bundle_order_id}
@@ -1087,6 +1111,7 @@ function RouteComponent() {
                           </div>
                           <span className="text-[10px] text-muted-foreground truncate">
                             {v.product_variant?.product?.name} - {v.product_variant?.name}
+                            {v.google_account?.email ? ` • ${v.google_account.email}` : ''}
                           </span>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -1179,7 +1204,18 @@ function RouteComponent() {
 
                         {/* Buyer Info */}
                         <div className="space-y-3">
-                          <h4 className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Informasi Pembeli</h4>
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Informasi Pembeli</h4>
+                            {(v.is_google_member || v.customer_account_id) ? (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                                Member Login Google
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+                                Guest
+                              </span>
+                            )}
+                          </div>
                           <div className="grid grid-cols-1 gap-3 bg-muted/10 p-4 rounded-xl border border-border/50">
                             <div className="flex items-center gap-3">
                               <div className="p-2 rounded-lg bg-background border border-border">
@@ -1310,7 +1346,8 @@ function RouteComponent() {
                       </div>
                     </DialogContent>
                   </Dialog>
-                ))
+                  )
+                })
               ) : (
                 <p className="text-center text-sm text-muted-foreground py-10">Belum ada voucher.</p>
               )}

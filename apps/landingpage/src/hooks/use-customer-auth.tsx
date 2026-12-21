@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { api, CUSTOMER_TOKEN_STORAGE_KEY } from '@/lib/api'
+import type { EvaluatedCustomerLevel } from '@/lib/member-level'
 import { useTenant } from '@/hooks/use-tenant'
 
 export interface CustomerProfile {
@@ -10,10 +11,19 @@ export interface CustomerProfile {
   full_name: string
   avatar_url?: string | null
   whatsapp?: string | null
+  whatsapp_locked?: boolean
+  synced_via_email?: boolean
   wallet_balance: number
+  points_balance?: number
+  expiring_soon_points?: number
+  nearest_points_expires_at?: string | null
+  max_points_discount_percent?: number
+  min_order_for_points?: number
+  member_level?: EvaluatedCustomerLevel | null
   status: string
   paid_orders_count?: number
   pending_reviews_count?: number
+  synced_orders_count?: number
 }
 
 interface GoogleAuthConfig {

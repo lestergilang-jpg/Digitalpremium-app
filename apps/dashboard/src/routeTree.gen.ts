@@ -25,6 +25,7 @@ import { Route as DashboardProductIndexRouteImport } from './routes/dashboard/pr
 import { Route as DashboardProductCategoryIndexRouteImport } from './routes/dashboard/product-category/index'
 import { Route as DashboardProductBundleIndexRouteImport } from './routes/dashboard/product-bundle/index'
 import { Route as DashboardPlatformProductIndexRouteImport } from './routes/dashboard/platform-product/index'
+import { Route as DashboardMemberLevelIndexRouteImport } from './routes/dashboard/member-level/index'
 import { Route as DashboardManualBookIndexRouteImport } from './routes/dashboard/manual-book/index'
 import { Route as DashboardFlashSaleIndexRouteImport } from './routes/dashboard/flash-sale/index'
 import { Route as DashboardEmailIndexRouteImport } from './routes/dashboard/email/index'
@@ -142,6 +143,12 @@ const DashboardPlatformProductIndexRoute =
   DashboardPlatformProductIndexRouteImport.update({
     id: '/platform-product/',
     path: '/platform-product/',
+    getParentRoute: () => DashboardRouteRoute,
+  } as any)
+const DashboardMemberLevelIndexRoute =
+  DashboardMemberLevelIndexRouteImport.update({
+    id: '/member-level/',
+    path: '/member-level/',
     getParentRoute: () => DashboardRouteRoute,
   } as any)
 const DashboardManualBookIndexRoute =
@@ -362,6 +369,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/email': typeof DashboardEmailIndexRoute
   '/dashboard/flash-sale': typeof DashboardFlashSaleIndexRoute
   '/dashboard/manual-book': typeof DashboardManualBookIndexRoute
+  '/dashboard/member-level': typeof DashboardMemberLevelIndexRoute
   '/dashboard/platform-product': typeof DashboardPlatformProductIndexRoute
   '/dashboard/product-bundle': typeof DashboardProductBundleIndexRoute
   '/dashboard/product-category': typeof DashboardProductCategoryIndexRoute
@@ -412,6 +420,7 @@ export interface FileRoutesByTo {
   '/dashboard/email': typeof DashboardEmailIndexRoute
   '/dashboard/flash-sale': typeof DashboardFlashSaleIndexRoute
   '/dashboard/manual-book': typeof DashboardManualBookIndexRoute
+  '/dashboard/member-level': typeof DashboardMemberLevelIndexRoute
   '/dashboard/platform-product': typeof DashboardPlatformProductIndexRoute
   '/dashboard/product-bundle': typeof DashboardProductBundleIndexRoute
   '/dashboard/product-category': typeof DashboardProductCategoryIndexRoute
@@ -464,6 +473,7 @@ export interface FileRoutesById {
   '/dashboard/email/': typeof DashboardEmailIndexRoute
   '/dashboard/flash-sale/': typeof DashboardFlashSaleIndexRoute
   '/dashboard/manual-book/': typeof DashboardManualBookIndexRoute
+  '/dashboard/member-level/': typeof DashboardMemberLevelIndexRoute
   '/dashboard/platform-product/': typeof DashboardPlatformProductIndexRoute
   '/dashboard/product-bundle/': typeof DashboardProductBundleIndexRoute
   '/dashboard/product-category/': typeof DashboardProductCategoryIndexRoute
@@ -517,6 +527,7 @@ export interface FileRouteTypes {
     | '/dashboard/email'
     | '/dashboard/flash-sale'
     | '/dashboard/manual-book'
+    | '/dashboard/member-level'
     | '/dashboard/platform-product'
     | '/dashboard/product-bundle'
     | '/dashboard/product-category'
@@ -567,6 +578,7 @@ export interface FileRouteTypes {
     | '/dashboard/email'
     | '/dashboard/flash-sale'
     | '/dashboard/manual-book'
+    | '/dashboard/member-level'
     | '/dashboard/platform-product'
     | '/dashboard/product-bundle'
     | '/dashboard/product-category'
@@ -618,6 +630,7 @@ export interface FileRouteTypes {
     | '/dashboard/email/'
     | '/dashboard/flash-sale/'
     | '/dashboard/manual-book/'
+    | '/dashboard/member-level/'
     | '/dashboard/platform-product/'
     | '/dashboard/product-bundle/'
     | '/dashboard/product-category/'
@@ -763,6 +776,13 @@ declare module '@tanstack/react-router' {
       path: '/platform-product'
       fullPath: '/dashboard/platform-product'
       preLoaderRoute: typeof DashboardPlatformProductIndexRouteImport
+      parentRoute: typeof DashboardRouteRoute
+    }
+    '/dashboard/member-level/': {
+      id: '/dashboard/member-level/'
+      path: '/member-level'
+      fullPath: '/dashboard/member-level'
+      preLoaderRoute: typeof DashboardMemberLevelIndexRouteImport
       parentRoute: typeof DashboardRouteRoute
     }
     '/dashboard/manual-book/': {
@@ -1021,6 +1041,7 @@ interface DashboardRouteRouteChildren {
   DashboardEmailIndexRoute: typeof DashboardEmailIndexRoute
   DashboardFlashSaleIndexRoute: typeof DashboardFlashSaleIndexRoute
   DashboardManualBookIndexRoute: typeof DashboardManualBookIndexRoute
+  DashboardMemberLevelIndexRoute: typeof DashboardMemberLevelIndexRoute
   DashboardPlatformProductIndexRoute: typeof DashboardPlatformProductIndexRoute
   DashboardProductBundleIndexRoute: typeof DashboardProductBundleIndexRoute
   DashboardProductCategoryIndexRoute: typeof DashboardProductCategoryIndexRoute
@@ -1067,6 +1088,7 @@ const DashboardRouteRouteChildren: DashboardRouteRouteChildren = {
   DashboardEmailIndexRoute: DashboardEmailIndexRoute,
   DashboardFlashSaleIndexRoute: DashboardFlashSaleIndexRoute,
   DashboardManualBookIndexRoute: DashboardManualBookIndexRoute,
+  DashboardMemberLevelIndexRoute: DashboardMemberLevelIndexRoute,
   DashboardPlatformProductIndexRoute: DashboardPlatformProductIndexRoute,
   DashboardProductBundleIndexRoute: DashboardProductBundleIndexRoute,
   DashboardProductCategoryIndexRoute: DashboardProductCategoryIndexRoute,

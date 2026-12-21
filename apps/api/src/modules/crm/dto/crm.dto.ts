@@ -3,6 +3,7 @@ export interface CrmCustomerListQuery {
   loyalty_tier?: string;
   lifecycle_status?: string;
   channel_profile?: string;
+  storefront_login?: 'ALL' | 'LOGGED_IN' | 'NOT_LOGGED_IN' | string;
   product_slug?: string;
   product_variant_id?: string;
   exclude_product_slug?: string;
@@ -29,6 +30,7 @@ export interface UpdateCrmCustomerDto {
 
 export interface CrmQueueQuery {
   campaign_id?: string;
+  storefront_login?: 'ALL' | 'LOGGED_IN' | 'NOT_LOGGED_IN' | string;
   product_slug?: string;
   product_variant_id?: string;
   exclude_product_slug?: string;

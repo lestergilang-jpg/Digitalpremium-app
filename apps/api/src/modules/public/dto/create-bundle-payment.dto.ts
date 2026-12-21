@@ -1,4 +1,5 @@
-import { IsEmail, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsEmail, IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsAllowedCheckoutEmail } from '../email-domain.util';
 
 export class CreateBundlePaymentDto {
   @IsString()
@@ -10,6 +11,7 @@ export class CreateBundlePaymentDto {
   buyer_name: string;
 
   @IsEmail({}, { message: 'mohon isi email dengan benar' })
+  @IsAllowedCheckoutEmail()
   @IsNotEmpty({ message: 'Email pembeli wajib diisi' })
   buyer_email: string;
 
@@ -24,4 +26,12 @@ export class CreateBundlePaymentDto {
   @IsString()
   @IsOptional()
   flash_sale_item_id?: string;
+
+  @IsOptional()
+  @IsIn(['WALLET', 'GATEWAY'])
+  payment_method?: 'WALLET' | 'GATEWAY';
+
+  @IsOptional()
+  @IsBoolean()
+  use_points?: boolean;
 }

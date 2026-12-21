@@ -219,16 +219,26 @@ export class VoucherService {
     }
   }
 
-  async getVouchers(tenantId: string, options: { limit?: number; offset?: number; search?: string; status?: string } = {}) {
+  async getVouchers(
+    tenantId: string,
+    options: { limit?: number; offset?: number; search?: string; status?: string; accountType?: string } = {},
+  ) {
     const transaction = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, transaction);
 
-      const { limit = 10, offset = 0, search, status } = options;
+      const { limit = 10, offset = 0, search, status, accountType } = options;
       const where: any = {};
 
       if (status && status !== 'ALL') {
         where.status = status;
+      }
+
+      const acctFilter = (accountType || 'ALL').trim().toUpperCase();
+      if (acctFilter === 'GOOGLE') {
+        where.customer_account_id = { [Op.ne]: null };
+      } else if (acctFilter === 'GUEST') {
+        where.customer_account_id = null;
       }
 
       if (search) {
@@ -277,14 +287,48 @@ export class VoucherService {
         transaction,
       });
 
+      const accountIds = Array.from(
+        new Set(items.map(v => (v as any).customer_account_id).filter(Boolean).map(String)),
+      );
+      const googleAccountMap = new Map<string, { id: string; email: string; full_name: string }>();
+
+      if (accountIds.length > 0) {
+        const regRows = (await this.postgresProvider.rawQuery(
+          `SELECT to_regclass(:caTable) IS NOT NULL AS has_ca`,
+          {
+            replacements: { caTable: `"${tenantId}"."customer_account"` },
+            type: QueryTypes.SELECT,
+            transaction,
+          },
+        )) as unknown as Array<{ has_ca: boolean }>;
+
+        if (regRows?.[0]?.has_ca) {
+          const caRows = (await this.postgresProvider.rawQuery(
+            `SELECT id, email, full_name FROM customer_account WHERE id IN (:accountIds)`,
+            { replacements: { accountIds }, type: QueryTypes.SELECT, transaction },
+          )) as unknown as any[];
+
+          for (const ca of caRows) {
+            googleAccountMap.set(String(ca.id), {
+              id: String(ca.id),
+              email: String(ca.email),
+              full_name: String(ca.full_name || '-'),
+            });
+          }
+        }
+      }
+
       const formattedItems = items.map(v => {
         const user = (v.transaction_item as any)?.user;
         const isExpired = user && user.expired_at && new Date() > new Date(user.expired_at);
-        
+
         const plainVoucher = v.toJSON() as any;
         if (plainVoucher.status === 'USED' && isExpired) {
           plainVoucher.status = 'CLAIMED EXPIRED';
         }
+        const caId = plainVoucher.customer_account_id ? String(plainVoucher.customer_account_id) : null;
+        plainVoucher.is_google_member = Boolean(caId);
+        plainVoucher.google_account = caId ? (googleAccountMap.get(caId) || null) : null;
         return plainVoucher;
       });
 

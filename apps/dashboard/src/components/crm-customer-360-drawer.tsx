@@ -4,6 +4,7 @@ import {
   Ban,
   CheckCircle2,
   Clock,
+  Coins,
   Copy,
   Loader2,
   Mail,
@@ -13,7 +14,9 @@ import {
   Plus,
   Receipt,
   Save,
+  Sparkles,
   Tag,
+  Wallet,
   X,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -185,6 +188,23 @@ export function CrmCustomer360Drawer({
                     Churn Risk
                   </Badge>
                 )}
+                {customer.is_storefront_member ? (
+                  <Badge variant="outline" className="bg-emerald-500/15 text-emerald-400 border-emerald-500/40">
+                    Member Google
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="bg-zinc-500/15 text-zinc-400 border-zinc-500/30">
+                    Belum Login Web
+                  </Badge>
+                )}
+                {customer.storefront_account?.member_level_name && (
+                  <Badge variant="outline" className="bg-amber-500/15 text-amber-400 border-amber-500/40">
+                    {customer.storefront_account.member_level_name}
+                    {customer.storefront_account.member_level_discount_percent
+                      ? ` (-${customer.storefront_account.member_level_discount_percent}%)`
+                      : ''}
+                  </Badge>
+                )}
               </>
             )}
           </SheetTitle>
@@ -264,6 +284,73 @@ export function CrmCustomer360Drawer({
                 </div>
               </div>
             </div>
+
+            {/* Storefront Google Member Card */}
+            {customer.is_storefront_member && customer.storefront_account ? (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                      <CheckCircle2 className="size-3.5" />
+                      {customer.storefront_account.member_level_name || 'Member Google Storefront'}
+                      {customer.storefront_account.member_level_discount_percent
+                        ? ` (Diskon ${customer.storefront_account.member_level_discount_percent}%)`
+                        : ''}
+                    </p>
+                    <p className="text-xs text-foreground font-medium mt-1">
+                      {customer.storefront_account.email}
+                      {customer.storefront_account.whatsapp_locked ? ' • WA Terkunci' : ''}
+                    </p>
+                    {customer.storefront_account.is_downgrade_warning && customer.storefront_account.days_until_downgrade !== null && (
+                      <p className="text-[11px] text-amber-400 mt-1">
+                        Level akan turun 1 tingkat dalam {customer.storefront_account.days_until_downgrade} hari jika belum ada order.
+                      </p>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-muted-foreground text-right shrink-0">
+                    Login terakhir:<br />
+                    {formatDateShort(customer.storefront_account.last_login_at)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-emerald-500/20">
+                  <div>
+                    <p className="text-[10px] uppercase text-muted-foreground font-semibold flex items-center gap-1">
+                      <Wallet className="size-3" /> Saldo Dompet
+                    </p>
+                    <p className="text-sm font-bold text-primary">
+                      {formatRupiah(customer.storefront_account.wallet_balance)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase text-muted-foreground font-semibold flex items-center gap-1">
+                      <Coins className="size-3 text-amber-400" /> Poin Aktif
+                    </p>
+                    <p className="text-sm font-bold text-amber-400">
+                      {customer.storefront_account.points_balance.toLocaleString('id-ID')} Pts
+                    </p>
+                    {customer.storefront_account.expiring_points > 0 && customer.storefront_account.nearest_expires_at && (
+                      <p className="text-[10px] text-amber-300">
+                        {customer.storefront_account.expiring_points.toLocaleString('id-ID')} hangus {formatDateShort(customer.storefront_account.nearest_expires_at)}
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase text-muted-foreground font-semibold">Ulasan</p>
+                    <p className="text-sm font-bold">
+                      {customer.storefront_account.reviews_count} ulasan
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-border/70 bg-muted/15 px-4 py-3 flex items-start gap-2.5 text-xs text-muted-foreground">
+                <Sparkles className="size-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  Belum login Google di Storefront web. Saat follow up, ajak login Google 1 klik untuk sinkronisasi riwayat order &amp; klaim bonus <strong className="text-foreground">+500 Poin</strong> ulasan pertama.
+                </span>
+              </div>
+            )}
 
             {/* Purchased Products */}
             {customer.purchased_products?.length > 0 && (

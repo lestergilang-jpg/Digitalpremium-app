@@ -21,5 +21,9 @@
     "winston": "^3.19.0",
     "winston-daily-rotate-file": "^5.0.0",
     "yoctocolors": "^2.1.2"
+  },
+  "devDependencies": {
+    "@vercel/ncc": "^0.38.4",
+    "tsx": "^4.23.15"
   }
 }

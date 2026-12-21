@@ -1,21 +1,44 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Menu, X, ShoppingBag, Home, Package, Key, Crown, BookOpen, FileText, Bell, Clock, ShoppingCart, Wallet, User } from 'lucide-react'
+import {
+  Menu,
+  X,
+  ShoppingBag,
+  Home,
+  Package,
+  Key,
+  Crown,
+  BookOpen,
+  FileText,
+  Bell,
+  Clock,
+  ShoppingCart,
+  Wallet,
+  User,
+  ChevronDown,
+  LogOut,
+  Plus,
+  Sun,
+  Moon,
+  MoreHorizontal,
+  Coins,
+} from 'lucide-react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
+import { useTheme } from 'next-themes'
+import { toast } from 'sonner'
 import { useTenant } from '@/hooks/use-tenant'
 import { useCustomerAuth } from '@/hooks/use-customer-auth'
 import { useCart } from '@/hooks/use-cart'
 import { useSettings } from '@/hooks/use-settings'
 import { formatCurrency } from '@/lib/format'
+import { formatPointCountdown } from '@/lib/review-reward'
 import { sanitizeSvgMarkup } from '@/lib/sanitize'
-import { api } from '@/lib/api'
 import type { LandingNavbarConfig } from '@volvecapital/shared/types'
 import { useNotification } from '@/hooks/use-notification'
 import { NotificationPopover } from './notification-popover'
-import { ThemeToggle } from './theme-toggle'
 import { GoogleLoginButton } from './google-login-button'
 import dynamic from 'next/dynamic'
 import { Product, ProductVariant } from '@/hooks/use-products'
@@ -34,9 +57,12 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
   const [heroBg, setHeroBg] = useState<string | null>(null)
   const pathname = usePathname()
   const { tenantId } = useTenant()
-  const { customer } = useCustomerAuth()
+  const { customer, logout } = useCustomerAuth()
   const { totalItems, setIsOpen: setCartOpen } = useCart()
   const [isNotifOpen, setIsNotifOpen] = useState(false)
+  const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false)
+  const profileMenuRef = useRef<HTMLDivElement>(null)
+  const { theme, setTheme } = useTheme()
   const { unreadCount } = useNotification()
 
   // Modal State inside Navbar for Notifications
@@ -70,6 +96,20 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
     return () => window.removeEventListener('scroll', handleScroll)
   }, [])
 
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(event.target as Node)) {
+        setIsProfileMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [])
+
+  useEffect(() => {
+    setIsProfileMenuOpen(false)
+  }, [pathname])
+
   const { data: settings } = useSettings(tenantId)
 
   useEffect(() => {
@@ -96,11 +136,14 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
   const navLinks = [
     { name: 'HOME', href: '/', icon: Home },
     { name: 'PRODUK', href: '/product', icon: Package },
+    { name: 'REDEEM', href: '/redeem', icon: Key },
     { name: 'TUTORIAL', href: '/tutorial', icon: BookOpen },
     { name: 'BLOG', href: '/blog', icon: FileText },
-    { name: 'REDEEM', href: '/redeem', icon: Key },
-    { name: 'RIWAYAT', href: '/history', icon: Clock },
   ]
+
+  const mobileNavLinks = customer
+    ? navLinks
+    : [...navLinks, { name: 'RIWAYAT', href: '/history', icon: Clock }]
 
   const brandName = config?.logoText || (tenantId ? tenantId.toUpperCase() : '')
   const logoIcon = config?.logoIconEmbed
@@ -180,7 +223,7 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
           : 'bg-background border-b border-border/50 py-5'
       }`}
     >
-      <div className="max-w-7xl mx-auto px-6 flex items-center justify-between">
+      <div className="max-w-7xl mx-auto px-6 flex items-center justify-between relative">
         {/* Logo */}
         <Link href="/" className="flex items-center gap-3 group">
           {renderLogoIcon()}
@@ -206,9 +249,6 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
           </div>
           
           <div className="flex items-center gap-3">
-            {/* Theme Toggle */}
-            <ThemeToggle />
-
             {/* Cart Button */}
             <button
               type="button"
@@ -226,79 +266,308 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
               )}
             </button>
 
-            {/* Notification Bell */}
-            <div className="relative">
-              <button 
-                onClick={() => setIsNotifOpen(!isNotifOpen)}
-                className={`size-11 flex items-center justify-center rounded-xl transition-all relative ${
-                  isTransparent ? 'text-white bg-background/10 hover:bg-background/20' : 'text-foreground bg-muted/50 hover:bg-muted'
-                }`}
-              >
-                <Bell className="size-5" />
-                {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 size-5 bg-primary text-primary-foreground text-[10px] font-black flex items-center justify-center rounded-full border-2 border-background">
-                    {unreadCount}
-                  </span>
-                )}
-              </button>
-              
-              <NotificationPopover 
-                isOpen={isNotifOpen} 
-                onClose={() => setIsNotifOpen(false)}
-                onReopenCheckout={handleReopenFromNotif}
-              />
-            </div>
-
-            {customer ? (
-              <Link
-                href="/account"
-                className="flex items-center gap-2.5 px-3.5 py-2 rounded-2xl border border-border bg-background/80 hover:bg-muted transition-all"
-              >
-                {customer.avatar_url ? (
-                  <img
-                    src={customer.avatar_url}
-                    alt={customer.full_name}
-                    referrerPolicy="no-referrer"
-                    className="size-7 rounded-full object-cover"
-                  />
-                ) : (
-                  <div className="size-7 rounded-full bg-primary/15 text-primary flex items-center justify-center">
-                    <User className="size-4" />
+            {/* Unified Profile / Utility Dropdown */}
+            <div ref={profileMenuRef} className="relative">
+              {customer ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsProfileMenuOpen((prev) => !prev)
+                    setIsNotifOpen(false)
+                  }}
+                  className={`relative flex items-center gap-2.5 pl-2 pr-3 py-1.5 rounded-2xl border transition-all cursor-pointer ${
+                    isTransparent
+                      ? 'border-white/20 bg-background/90 text-foreground hover:bg-background shadow-sm'
+                      : 'border-border bg-muted/40 hover:bg-muted text-foreground'
+                  }`}
+                >
+                  {customer.avatar_url ? (
+                    <img
+                      src={customer.avatar_url}
+                      alt={customer.full_name}
+                      referrerPolicy="no-referrer"
+                      className="size-8 rounded-full object-cover border border-border/60 shrink-0"
+                    />
+                  ) : (
+                    <div className="size-8 rounded-full bg-primary/15 text-primary flex items-center justify-center shrink-0">
+                      <User className="size-4" />
+                    </div>
+                  )}
+                  <div className="text-left leading-tight">
+                    <p className="text-xs font-black text-foreground max-w-[96px] truncate">
+                      {customer.full_name}
+                    </p>
+                    <p className="text-[10px] font-bold text-primary flex items-center gap-1">
+                      <Wallet className="size-2.5" />
+                      {formatCurrency(customer.wallet_balance || 0)}
+                      {(customer.points_balance || 0) > 0 && (
+                        <span className="text-amber-600 dark:text-amber-400">
+                          • {customer.points_balance!.toLocaleString('id-ID')} Pts
+                        </span>
+                      )}
+                    </p>
                   </div>
-                )}
-                <div className="text-left leading-tight">
-                  <p className="text-[11px] font-black text-foreground max-w-[96px] truncate">
-                    {customer.full_name}
-                  </p>
-                  <p className="text-[10px] font-bold text-primary flex items-center gap-1">
-                    <Wallet className="size-2.5" />
-                    {formatCurrency(customer.wallet_balance || 0)}
-                  </p>
+                  <ChevronDown
+                    className={`size-3.5 text-muted-foreground transition-transform duration-200 ${
+                      isProfileMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                  {unreadCount > 0 && (
+                    <span
+                      className="absolute -top-1 -right-1 size-3 rounded-full bg-primary border-2 border-background"
+                      title={`${unreadCount} notifikasi baru`}
+                    />
+                  )}
+                </button>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <GoogleLoginButton label="Masuk" className="px-3.5 py-2.5 rounded-2xl" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsProfileMenuOpen((prev) => !prev)
+                      setIsNotifOpen(false)
+                    }}
+                    aria-label="Menu Tambahan"
+                    className={`relative size-11 flex items-center justify-center rounded-xl transition-all cursor-pointer ${
+                      isTransparent
+                        ? 'text-white bg-background/10 hover:bg-background/20'
+                        : 'text-foreground bg-muted/50 hover:bg-muted'
+                    }`}
+                  >
+                    <MoreHorizontal className="size-5" />
+                    {unreadCount > 0 && (
+                      <span className="absolute -top-1 -right-1 size-3 rounded-full bg-primary border-2 border-background" />
+                    )}
+                  </button>
                 </div>
-              </Link>
-            ) : (
-              <GoogleLoginButton label="Masuk" className="px-3.5 py-2.5 rounded-2xl" />
-            )}
+              )}
 
-            <Link 
-              href="/product"
-              className="flex items-center gap-2 px-5 py-3 bg-gradient-to-br from-primary to-primary/80 text-primary-foreground rounded-2xl font-black text-xs tracking-widest shadow-xl shadow-primary/20 hover:scale-105 active:scale-95 transition-all"
-            >
-              <ShoppingBag className="size-4" />
-              BELI
-            </Link>
+              <AnimatePresence>
+                {isProfileMenuOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                    transition={{ duration: 0.16 }}
+                    className="absolute right-0 top-full mt-2.5 w-72 rounded-3xl bg-background border border-border shadow-2xl overflow-hidden z-[120]"
+                  >
+                    {customer && (
+                      <div className="p-4 border-b border-border bg-muted/30 space-y-3">
+                        <div className="flex items-center gap-3">
+                          {customer.avatar_url ? (
+                            <img
+                              src={customer.avatar_url}
+                              alt={customer.full_name}
+                              referrerPolicy="no-referrer"
+                              className="size-10 rounded-full object-cover border border-border shrink-0"
+                            />
+                          ) : (
+                            <div className="size-10 rounded-full bg-primary/15 text-primary flex items-center justify-center font-black text-sm shrink-0">
+                              {(customer.full_name?.[0] || 'U').toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className="text-sm font-black text-foreground truncate">{customer.full_name}</p>
+                              {customer.member_level?.current_level && (
+                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-primary/15 text-primary uppercase tracking-wider shrink-0">
+                                  {customer.member_level.current_level.name}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-muted-foreground truncate">{customer.email}</p>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-background border border-border">
+                            <div>
+                              <p className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">Saldo Dompet</p>
+                              <p className="text-sm font-black text-primary">{formatCurrency(customer.wallet_balance || 0)}</p>
+                            </div>
+                            <Link
+                              href="/account?tab=wallet"
+                              onClick={() => setIsProfileMenuOpen(false)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-primary text-primary-foreground text-[11px] font-black hover:bg-primary/90 transition-colors"
+                            >
+                              <Plus className="size-3" /> Top Up
+                            </Link>
+                          </div>
+                          <Link
+                            href="/account?tab=points"
+                            onClick={() => setIsProfileMenuOpen(false)}
+                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-amber-500/10 border border-amber-500/20 hover:bg-amber-500/15 transition-colors"
+                          >
+                            <div>
+                              <p className="text-[10px] font-black uppercase tracking-wider text-amber-700 dark:text-amber-400">Poin Belanja</p>
+                              <p className="text-xs font-black text-foreground">
+                                {(customer.points_balance || 0).toLocaleString('id-ID')} Poin
+                              </p>
+                            </div>
+                            {(() => {
+                              const cd = formatPointCountdown(customer.nearest_points_expires_at)
+                              if (cd) {
+                                return (
+                                  <span
+                                    className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                                      cd.isUrgent ? 'bg-rose-500 text-white' : 'bg-amber-500 text-white'
+                                    }`}
+                                  >
+                                    Hangus {cd.compact}
+                                  </span>
+                                )
+                              }
+                              return (
+                                <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400">Lihat</span>
+                              )
+                            })()}
+                          </Link>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="p-2 space-y-0.5 text-xs font-bold">
+                      {customer && (
+                        <>
+                          <Link
+                            href="/account?tab=orders"
+                            onClick={() => setIsProfileMenuOpen(false)}
+                            className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-foreground hover:bg-muted transition-colors"
+                          >
+                            <ShoppingBag className="size-4 text-primary" />
+                            <span>Pesanan &amp; Ulasan</span>
+                          </Link>
+                          <Link
+                            href="/account?tab=wallet"
+                            onClick={() => setIsProfileMenuOpen(false)}
+                            className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-foreground hover:bg-muted transition-colors"
+                          >
+                            <Wallet className="size-4 text-primary" />
+                            <span>Dompet &amp; Mutasi</span>
+                          </Link>
+                          <Link
+                            href="/account?tab=points"
+                            onClick={() => setIsProfileMenuOpen(false)}
+                            className="flex items-center justify-between px-3 py-2.5 rounded-xl text-foreground hover:bg-muted transition-colors"
+                          >
+                            <span className="flex items-center gap-3">
+                              <Coins className="size-4 text-amber-500" />
+                              <span>Poin &amp; Masa Berlaku</span>
+                            </span>
+                            {(customer.points_balance || 0) > 0 && (
+                              <span className="text-[10px] font-black text-amber-600 dark:text-amber-400">
+                                {customer.points_balance!.toLocaleString('id-ID')}
+                              </span>
+                            )}
+                          </Link>
+                          <Link
+                            href="/account?tab=level"
+                            onClick={() => setIsProfileMenuOpen(false)}
+                            className="flex items-center justify-between px-3 py-2.5 rounded-xl text-foreground hover:bg-muted transition-colors"
+                          >
+                            <span className="flex items-center gap-3">
+                              <Crown className="size-4 text-amber-500" />
+                              <span>Level &amp; Benefit Nasabah</span>
+                            </span>
+                            {customer.member_level?.current_level && (
+                              <span className="text-[10px] font-black text-primary">
+                                {customer.member_level.current_level.discount_percent > 0
+                                  ? `-${customer.member_level.current_level.discount_percent}%`
+                                  : customer.member_level.current_level.name.replace('Nasabah ', '')}
+                              </span>
+                            )}
+                          </Link>
+                          <Link
+                            href="/account?tab=profile"
+                            onClick={() => setIsProfileMenuOpen(false)}
+                            className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-foreground hover:bg-muted transition-colors"
+                          >
+                            <User className="size-4 text-primary" />
+                            <span>Profil &amp; WhatsApp</span>
+                          </Link>
+                        </>
+                      )}
+
+                      {!customer && (
+                        <Link
+                          href="/history"
+                          onClick={() => setIsProfileMenuOpen(false)}
+                          className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-foreground hover:bg-muted transition-colors"
+                        >
+                          <Clock className="size-4 text-primary" />
+                          <span>Riwayat Transaksi</span>
+                        </Link>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsProfileMenuOpen(false)
+                          setIsNotifOpen(true)
+                        }}
+                        className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-foreground hover:bg-muted transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-3">
+                          <Bell className="size-4 text-primary" />
+                          <span>Notifikasi</span>
+                        </span>
+                        {unreadCount > 0 && (
+                          <span className="px-2 py-0.5 rounded-full bg-primary text-primary-foreground text-[10px] font-black">
+                            {unreadCount}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                        className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-foreground hover:bg-muted transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-3">
+                          {theme === 'dark' ? (
+                            <Moon className="size-4 text-primary" />
+                          ) : (
+                            <Sun className="size-4 text-primary" />
+                          )}
+                          <span>Mode Tampilan</span>
+                        </span>
+                        <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-muted text-muted-foreground">
+                          {theme === 'dark' ? 'Gelap' : 'Terang'}
+                        </span>
+                      </button>
+                    </div>
+
+                    {customer && (
+                      <div className="p-2 border-t border-border">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsProfileMenuOpen(false)
+                            logout()
+                            toast.success('Berhasil keluar dari akun')
+                          }}
+                          className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
+                        >
+                          <LogOut className="size-4" />
+                          <span>Keluar</span>
+                        </button>
+                      </div>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
           </div>
         </div>
 
         {/* Mobile Toggle */}
-        <div className="flex items-center gap-2.5 lg:hidden">
-          <ThemeToggle />
-
+        <div className="flex items-center gap-2 lg:hidden">
           <button
             type="button"
             onClick={() => setCartOpen(true)}
             aria-label="Keranjang Belanja"
-            className={`size-11 flex items-center justify-center rounded-xl transition-all relative cursor-pointer ${
+            className={`size-10 flex items-center justify-center rounded-xl transition-all relative cursor-pointer ${
               isTransparent ? 'text-white bg-background/10 hover:bg-background/20' : 'text-foreground bg-muted/50 hover:bg-muted'
             }`}
           >
@@ -309,36 +578,26 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
               </span>
             )}
           </button>
-          
-          <div className="relative">
-            <button 
-              onClick={() => setIsNotifOpen(!isNotifOpen)}
-              className={`size-11 flex items-center justify-center rounded-xl transition-all relative ${
-                isTransparent ? 'text-white bg-background/10 hover:bg-background/20' : 'text-foreground bg-muted/50 hover:bg-muted'
-              }`}
-            >
-              <Bell className="size-5" />
-              {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 size-5 bg-primary text-primary-foreground text-[10px] font-black flex items-center justify-center rounded-full border-2 border-background">
-                  {unreadCount}
-                </span>
-              )}
-            </button>
-            <NotificationPopover 
-              isOpen={isNotifOpen} 
-              onClose={() => setIsNotifOpen(false)}
-              onReopenCheckout={handleReopenFromNotif}
-            />
-          </div>
+
           <button 
-            className={`size-11 flex items-center justify-center rounded-xl transition-colors ${
+            className={`relative size-10 flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
               isTransparent ? 'text-white bg-background/10 hover:bg-background/20' : 'text-foreground bg-muted/50 hover:bg-muted'
             }`}
             onClick={() => setIsOpen(!isOpen)}
+            aria-label="Buka Menu"
           >
-            {isOpen ? <X className="size-6" /> : <Menu className="size-6" />}
+            {isOpen ? <X className="size-5" /> : <Menu className="size-5" />}
+            {unreadCount > 0 && !isOpen && (
+              <span className="absolute -top-1 -right-1 size-3 rounded-full bg-primary border-2 border-background" />
+            )}
           </button>
         </div>
+
+        <NotificationPopover 
+          isOpen={isNotifOpen} 
+          onClose={() => setIsNotifOpen(false)}
+          onReopenCheckout={handleReopenFromNotif}
+        />
       </div>
 
       {/* Mobile/Tablet Menu */}
@@ -350,44 +609,81 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
             exit={{ opacity: 0, y: -20 }}
             className="lg:hidden bg-background border-t border-border/50 overflow-hidden shadow-2xl"
           >
-            <div className="p-8 space-y-5">
-              {navLinks.map((link) => (
-                <Link
-                  key={link.name}
-                  href={link.href}
-                  onClick={() => setIsOpen(false)}
-                  className="flex items-center gap-4 p-5 rounded-3xl bg-muted/50 text-foreground font-black text-sm hover:bg-primary/10 hover:text-primary transition-all"
-                >
-                  <div className="size-10 bg-background rounded-2xl flex items-center justify-center shadow-sm">
-                    <link.icon className="size-5 text-primary" />
-                  </div>
-                  {link.name}
-                </Link>
-              ))}
+            <div className="p-6 space-y-4 max-h-[82vh] overflow-y-auto">
               {customer ? (
                 <Link
                   href="/account"
                   onClick={() => setIsOpen(false)}
                   className="flex items-center justify-between p-4 rounded-3xl border border-primary/20 bg-primary/5"
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
                     {customer.avatar_url ? (
-                      <img src={customer.avatar_url} alt={customer.full_name} referrerPolicy="no-referrer" className="size-10 rounded-full object-cover" />
+                      <img src={customer.avatar_url} alt={customer.full_name} referrerPolicy="no-referrer" className="size-10 rounded-full object-cover shrink-0" />
                     ) : (
-                      <div className="size-10 rounded-full bg-primary/15 text-primary flex items-center justify-center">
+                      <div className="size-10 rounded-full bg-primary/15 text-primary flex items-center justify-center shrink-0">
                         <User className="size-5" />
                       </div>
                     )}
-                    <div>
-                      <p className="font-black text-sm text-foreground">{customer.full_name}</p>
-                      <p className="text-xs font-bold text-primary">Saldo: {formatCurrency(customer.wallet_balance || 0)}</p>
+                    <div className="min-w-0">
+                      <p className="font-black text-sm text-foreground truncate">{customer.full_name}</p>
+                      <p className="text-xs font-bold text-primary">
+                        Saldo: {formatCurrency(customer.wallet_balance || 0)} • {(customer.points_balance || 0).toLocaleString('id-ID')} Poin
+                      </p>
                     </div>
                   </div>
-                  <span className="text-xs font-black text-primary uppercase tracking-wider">Akun Saya</span>
+                  <span className="text-xs font-black text-primary uppercase tracking-wider shrink-0">Akun Saya</span>
                 </Link>
               ) : (
-                <GoogleLoginButton label="Masuk dengan Google" className="w-full py-4 rounded-2xl" />
+                <GoogleLoginButton label="Masuk dengan Google" className="w-full py-3.5 rounded-2xl" />
               )}
+
+              <div className="grid grid-cols-2 gap-2.5">
+                {mobileNavLinks.map((link) => (
+                  <Link
+                    key={link.name}
+                    href={link.href}
+                    onClick={() => setIsOpen(false)}
+                    className="flex items-center gap-3 p-3.5 rounded-2xl bg-muted/50 text-foreground font-black text-xs hover:bg-primary/10 hover:text-primary transition-all"
+                  >
+                    <div className="size-8 bg-background rounded-xl flex items-center justify-center shadow-sm shrink-0">
+                      <link.icon className="size-4 text-primary" />
+                    </div>
+                    <span className="truncate">{link.name}</span>
+                  </Link>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOpen(false)
+                    setIsNotifOpen(true)
+                  }}
+                  className="flex items-center justify-between p-3.5 rounded-2xl bg-muted/50 text-foreground font-black text-xs cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Bell className="size-4 text-primary" />
+                    <span>Notifikasi</span>
+                  </span>
+                  {unreadCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-primary text-primary-foreground text-[10px] font-black">
+                      {unreadCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                  className="flex items-center justify-between p-3.5 rounded-2xl bg-muted/50 text-foreground font-black text-xs cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    {theme === 'dark' ? <Moon className="size-4 text-primary" /> : <Sun className="size-4 text-primary" />}
+                    <span>{theme === 'dark' ? 'Gelap' : 'Terang'}</span>
+                  </span>
+                </button>
+              </div>
+
               <Link 
                 href="/product"
                 onClick={() => setIsOpen(false)}

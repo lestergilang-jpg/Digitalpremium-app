@@ -309,16 +309,18 @@ export class PublicController {
   }
 
   @Post('bundle/payment/create')
+  @UseGuards(OptionalCustomerAuthGuard)
   @RateLimit({ limit: 15, windowSeconds: 60 })
   async createBundlePayment(
     @Headers() headers: any,
     @Body() dto: CreateBundlePaymentDto,
+    @Req() req: CustomerRequest,
   ) {
     const host = headers.host || '';
     const xTenantId = headers['x-tenant-id'];
     const xForwardedHost = headers['x-forwarded-host'];
     const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
-    return this.publicService.createBundlePayment(tenantId, dto);
+    return this.publicService.createBundlePayment(tenantId, dto, req.customerUser?.sub);
   }
 
   @Get('settings')

@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
@@ -11,6 +11,7 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
   ValidateNested,
 } from 'class-validator';
 
@@ -28,11 +29,26 @@ export class ExchangeCodeDto {
 
 export class UpdateCustomerProfileDto {
   @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' && value.trim() === ''
+      ? undefined
+      : typeof value === 'string'
+        ? value.trim()
+        : value,
+  )
   @IsString()
-  @MaxLength(120)
+  @MinLength(2, { message: 'Nama tampilan minimal 2 karakter' })
+  @MaxLength(120, { message: 'Nama tampilan maksimal 120 karakter' })
   full_name?: string;
 
   @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' && value.trim() === ''
+      ? undefined
+      : typeof value === 'string'
+        ? value.trim()
+        : value,
+  )
   @IsString()
   @MaxLength(32)
   whatsapp?: string;
@@ -71,20 +87,24 @@ export class CreateTopupDto {
 }
 
 export class CheckoutCartDto {
+  @IsOptional()
   @IsString()
-  @IsNotEmpty({ message: 'Nama lengkap wajib diisi' })
-  buyer_name: string;
+  buyer_name?: string;
 
+  @IsOptional()
   @IsEmail({}, { message: 'Format email tidak valid' })
-  @IsNotEmpty()
-  buyer_email: string;
+  buyer_email?: string;
 
+  @IsOptional()
   @IsString()
-  @IsNotEmpty({ message: 'Nomor WhatsApp wajib diisi' })
-  buyer_whatsapp: string;
+  buyer_whatsapp?: string;
 
   @IsIn(['WALLET', 'GATEWAY', 'SPLIT'])
   payment_method: 'WALLET' | 'GATEWAY' | 'SPLIT';
+
+  @IsOptional()
+  @IsBoolean()
+  use_points?: boolean;
 
   @IsOptional()
   @IsArray()
@@ -115,6 +135,10 @@ export class CreateProductReviewDto {
   @IsOptional()
   @IsBoolean()
   is_anonymous?: boolean;
+
+  @IsOptional()
+  @IsIn(['LIFETIME', '7D', '3D'])
+  reward_option?: 'LIFETIME' | '7D' | '3D';
 }
 
 export class ModerateReviewDto {

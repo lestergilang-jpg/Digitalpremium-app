@@ -33,6 +33,7 @@ import {
   ModerateReviewDto,
   UpdateCustomerProfileDto,
 } from './dto/storefront.dto';
+import { MemberLevelService } from './member-level.service';
 import { StorefrontService } from './storefront.service';
 
 @Controller('public')
@@ -40,12 +41,25 @@ import { StorefrontService } from './storefront.service';
 export class StorefrontPublicController {
   constructor(
     private readonly storefrontService: StorefrontService,
+    private readonly memberLevelService: MemberLevelService,
     private readonly tenantResolver: CustomerTenantResolver,
   ) {}
 
   @Get('customer/auth/config')
   getAuthConfig() {
     return this.storefrontService.getAuthConfig();
+  }
+
+  @Get('member-levels')
+  async getPublicMemberLevels(@Headers() headers: Record<string, any>) {
+    const tenantId = await this.tenantResolver.resolveTenantId(headers);
+    return this.memberLevelService.getPublicMemberLevels(tenantId);
+  }
+
+  @Get('customer/review-reward-config')
+  async getReviewRewardConfig(@Headers() headers: Record<string, any>) {
+    const tenantId = await this.tenantResolver.resolveTenantId(headers);
+    return this.storefrontService.getReviewRewardConfig(tenantId);
   }
 
   @Get('customer/auth/google')
@@ -101,6 +115,7 @@ export class StorefrontPublicController {
 
   @Patch('customer/me')
   @UseGuards(CustomerAuthGuard)
+  @RateLimit({ limit: 8, windowSeconds: 900 })
   updateMe(@Req() req: CustomerRequest, @Body() dto: UpdateCustomerProfileDto) {
     return this.storefrontService.updateCustomerProfile(
       req.customerTenantId!,
@@ -111,14 +126,31 @@ export class StorefrontPublicController {
 
   @Get('customer/purchases')
   @UseGuards(CustomerAuthGuard)
-  getPurchases(@Req() req: CustomerRequest) {
-    return this.storefrontService.getCustomerPurchases(req.customerTenantId!, req.customerUser!.sub);
+  getPurchases(
+    @Req() req: CustomerRequest,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.storefrontService.getCustomerPurchases(
+      req.customerTenantId!,
+      req.customerUser!.sub,
+      {
+        limit: limit ? Number(limit) : undefined,
+        offset: offset ? Number(offset) : undefined,
+      },
+    );
   }
 
   @Get('customer/wallet')
   @UseGuards(CustomerAuthGuard)
   getWallet(@Req() req: CustomerRequest) {
     return this.storefrontService.getWalletSummary(req.customerTenantId!, req.customerUser!.sub);
+  }
+
+  @Get('customer/points')
+  @UseGuards(CustomerAuthGuard)
+  getPoints(@Req() req: CustomerRequest) {
+    return this.storefrontService.getCustomerPointsSummary(req.customerTenantId!, req.customerUser!.sub);
   }
 
   @Post('customer/wallet/topup')
@@ -176,6 +208,20 @@ export class StorefrontPublicController {
       req.customerTenantId!,
       req.customerUser!.sub,
       dto,
+    );
+  }
+
+  @Post('customer/orders/:orderNumber/cancel')
+  @UseGuards(CustomerAuthGuard)
+  @RateLimit({ limit: 20, windowSeconds: 60 })
+  cancelPendingCartOrder(
+    @Req() req: CustomerRequest,
+    @Param('orderNumber') orderNumber: string,
+  ) {
+    return this.storefrontService.cancelPendingCartOrder(
+      req.customerTenantId!,
+      req.customerUser!.sub,
+      orderNumber,
     );
   }
 

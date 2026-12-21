@@ -5,12 +5,34 @@ export type CrmLifecycleStatus = 'ACTIVE' | 'WARM' | 'DORMANT' | 'LOST'
 export type CrmChannelProfile = 'shopee_only' | 'landing_only' | 'migrated' | 'manual_only'
 export type CrmPlaybookType =
   | 'expiring_soon'
+  | 'points_expiring'
   | 'shopee_to_landing'
   | 'winback_loyal'
   | 'vip_churn_alert'
   | 'cross_sell'
   | 'abandoned_checkout'
   | 'plan_upsell'
+
+export interface CrmStorefrontAccountSummary {
+  id: string
+  email: string
+  full_name: string
+  avatar_url: string | null
+  whatsapp: string | null
+  whatsapp_locked: boolean
+  wallet_balance: number
+  points_balance: number
+  expiring_points: number
+  nearest_expires_at: string | null
+  reviews_count: number
+  last_login_at: string | null
+  created_at: string | null
+  member_level_name?: string | null
+  member_level_theme?: string | null
+  member_level_discount_percent?: number
+  is_downgrade_warning?: boolean
+  days_until_downgrade?: number | null
+}
 
 export interface CrmPurchasedProduct {
   id: string
@@ -62,6 +84,8 @@ export interface CrmCustomer {
   next_expiring_product?: string | null
   next_expiring_variant?: string | null
   next_expiring_followup_sent_at?: string | null
+  is_storefront_member?: boolean
+  storefront_account?: CrmStorefrontAccountSummary | null
 }
 
 export interface CrmOverviewResponse {
@@ -192,6 +216,10 @@ export interface CrmQueueItem {
   sub_profile_name?: string | null
   sub_expired_at?: string | null
   sub_followup_sent_at?: string | null
+  is_storefront_member?: boolean
+  storefront_account?: CrmStorefrontAccountSummary | null
+  expiring_points?: number
+  points_expires_at?: string | null
   suggested_message: string
   wa_url: string
 }
@@ -297,6 +325,7 @@ export function CrmServiceGenerator(
         loyalty_tier?: string
         lifecycle_status?: string
         channel_profile?: string
+        storefront_login?: string
         product_slug?: string
         product_variant_id?: string
         exclude_product_slug?: string
@@ -370,6 +399,7 @@ export function CrmServiceGenerator(
       playbook: CrmPlaybookType,
       params: {
         campaign_id?: string
+        storefront_login?: string
         product_slug?: string
         product_variant_id?: string
         exclude_product_slug?: string

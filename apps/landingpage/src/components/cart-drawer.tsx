@@ -1,14 +1,17 @@
 'use client'
 
 import { AnimatePresence, motion } from 'framer-motion'
-import { Loader2, Minus, Plus, ShieldCheck, ShoppingCart, Trash2, Wallet, X, Zap } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Coins, Loader2, Minus, Plus, ShieldCheck, ShoppingBag, ShoppingCart, Trash2, Wallet, X, Zap } from 'lucide-react'
+import Link from 'next/link'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { CustomerRecipientCard } from '@/components/customer-recipient-card'
 import { GoogleLoginButton } from '@/components/google-login-button'
 import { useCart } from '@/hooks/use-cart'
 import { useCustomerAuth } from '@/hooks/use-customer-auth'
 import { api } from '@/lib/api'
 import { formatCurrency } from '@/lib/format'
+import { calculateMemberLevelPreviewDiscount } from '@/lib/member-level'
 
 export function CartDrawer() {
   const { items, totalAmount, totalItems, isOpen, setIsOpen, updateQuantity, removeItem, refreshCart } = useCart()
@@ -18,25 +21,63 @@ export function CartDrawer() {
   const [buyerEmail, setBuyerEmail] = useState('')
   const [buyerWhatsapp, setBuyerWhatsapp] = useState('')
   const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'GATEWAY' | 'SPLIT'>('GATEWAY')
+  const [usePoints, setUsePoints] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
-
-  useEffect(() => {
-    if (customer) {
-      setBuyerName((prev) => prev || (customer.full_name !== '-' ? customer.full_name : ''))
-      setBuyerEmail(customer.email || '')
-      setBuyerWhatsapp((prev) => prev || customer.whatsapp || '')
-      if (customer.wallet_balance >= totalAmount && totalAmount > 0) {
-        setPaymentMethod('WALLET')
-      } else if (customer.wallet_balance > 0) {
-        setPaymentMethod('SPLIT')
-      } else {
-        setPaymentMethod('GATEWAY')
-      }
-    }
-  }, [customer, totalAmount])
+  const initializedMethodRef = useRef(false)
 
   const walletBalance = customer?.wallet_balance || 0
-  const canPayFullWallet = Boolean(customer) && walletBalance >= totalAmount && totalAmount > 0
+  const memberLevel = customer?.member_level?.current_level || null
+  const allowStackFlash = Boolean(memberLevel?.allow_stack_flash_sale)
+  const levelEligibleSubtotal = items.reduce((sum, item) => {
+    if (item.is_flash_sale && !allowStackFlash) return sum
+    return sum + Number(item.subtotal || 0)
+  }, 0)
+  const memberDiscountInfo = calculateMemberLevelPreviewDiscount({
+    subtotal: levelEligibleSubtotal,
+    hasFlashSale: false,
+    level: memberLevel,
+  })
+  const totalAfterMemberLevel = Math.max(0, totalAmount - memberDiscountInfo.discountAmount)
+
+  const pointsBalance = customer?.points_balance || 0
+  const maxDiscountPct = customer?.max_points_discount_percent ?? 100
+  const minOrderForPoints = customer?.min_order_for_points ?? 0
+  const eligibleForPoints =
+    Boolean(customer) && pointsBalance > 0 && totalAfterMemberLevel >= minOrderForPoints && totalAfterMemberLevel > 0
+  const maxUsablePoints = eligibleForPoints
+    ? Math.min(pointsBalance, Math.floor((totalAfterMemberLevel * maxDiscountPct) / 100))
+    : 0
+  const appliedPoints = usePoints && eligibleForPoints ? maxUsablePoints : 0
+  const payableAfterPoints = Math.max(0, totalAfterMemberLevel - appliedPoints)
+
+  useEffect(() => {
+    if (!isOpen) {
+      initializedMethodRef.current = false
+      setUsePoints(false)
+      return
+    }
+    if (customer) {
+      setBuyerName(customer.full_name && customer.full_name !== '-' ? customer.full_name : '')
+      setBuyerEmail(customer.email || '')
+      if (customer.whatsapp) {
+        setBuyerWhatsapp(customer.whatsapp)
+      }
+      if (!initializedMethodRef.current) {
+        initializedMethodRef.current = true
+        if (customer.wallet_balance >= payableAfterPoints && payableAfterPoints > 0) {
+          setPaymentMethod('WALLET')
+        } else if (customer.wallet_balance > 0 && payableAfterPoints > 0) {
+          setPaymentMethod('SPLIT')
+        } else {
+          setPaymentMethod('GATEWAY')
+        }
+      } else if (paymentMethod === 'WALLET' && customer.wallet_balance < payableAfterPoints) {
+        setPaymentMethod(customer.wallet_balance > 0 ? 'SPLIT' : 'GATEWAY')
+      }
+    }
+  }, [isOpen, customer, payableAfterPoints, paymentMethod])
+
+  const canPayFullWallet = Boolean(customer) && walletBalance >= payableAfterPoints && payableAfterPoints > 0
   const hasOutOfStock = items.some((i) => i.in_stock === false)
 
   const handleCheckout = async () => {
@@ -44,11 +85,15 @@ export function CartDrawer() {
       toast.error('Silakan login Google terlebih dahulu untuk checkout keranjang')
       return
     }
-    if (!buyerName.trim() || !buyerEmail.trim() || !buyerWhatsapp.trim()) {
-      toast.error('Lengkapi nama, email, dan nomor WhatsApp')
+    const finalName = (customer.full_name && customer.full_name !== '-' ? customer.full_name : buyerName).trim()
+    const finalEmail = (customer.email || buyerEmail).trim()
+    const finalWa = (customer.whatsapp || buyerWhatsapp).trim()
+
+    if (!finalName || !finalEmail || !finalWa) {
+      toast.error('Lengkapi nomor WhatsApp Anda terlebih dahulu')
       return
     }
-    if (!buyerWhatsapp.startsWith('08') && !buyerWhatsapp.startsWith('62')) {
+    if (!finalWa.startsWith('08') && !finalWa.startsWith('62')) {
       toast.error('Nomor WhatsApp harus diawali 08 atau 62')
       return
     }
@@ -56,16 +101,17 @@ export function CartDrawer() {
     setIsSubmitting(true)
     try {
       const { data } = await api.post('/public/customer/cart/checkout', {
-        buyer_name: buyerName.trim(),
-        buyer_email: buyerEmail.trim(),
-        buyer_whatsapp: buyerWhatsapp.trim(),
-        payment_method: paymentMethod,
+        buyer_name: finalName,
+        buyer_email: finalEmail,
+        buyer_whatsapp: finalWa,
+        payment_method: payableAfterPoints === 0 ? 'GATEWAY' : paymentMethod,
+        use_points: Boolean(usePoints && appliedPoints > 0),
       })
 
       await Promise.all([refreshCart(), refreshProfile()])
 
       if (data.is_instant_paid) {
-        toast.success(`${data.voucher_codes?.length || 1} voucher berhasil diterbitkan dengan Saldo Akun!`)
+        toast.success(`${data.voucher_codes?.length || 1} voucher berhasil diterbitkan secara instan!`)
         setIsOpen(false)
         window.location.href = `/success?order_id=${encodeURIComponent(data.order_id)}&voucher=${encodeURIComponent(data.order_id)}`
         return
@@ -124,7 +170,7 @@ export function CartDrawer() {
             {/* Body */}
             <div className="flex-1 overflow-y-auto p-6 space-y-5">
               {items.length === 0 ? (
-                <div className="text-center py-16 space-y-4">
+                <div className="text-center py-16 space-y-5">
                   <div className="size-16 rounded-full bg-muted/60 mx-auto flex items-center justify-center text-muted-foreground">
                     <ShoppingCart className="size-7" />
                   </div>
@@ -134,6 +180,14 @@ export function CartDrawer() {
                       Tambahkan paket produk atau bundle dari katalog untuk checkout sekaligus.
                     </p>
                   </div>
+                  <Link
+                    href="/product"
+                    onClick={() => setIsOpen(false)}
+                    className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl bg-primary text-primary-foreground text-xs font-black uppercase tracking-widest shadow-lg shadow-primary/20 hover:bg-primary/90 transition-all"
+                  >
+                    <ShoppingBag className="size-4" />
+                    Beli Produk
+                  </Link>
                 </div>
               ) : (
                 <>
@@ -190,6 +244,14 @@ export function CartDrawer() {
                         </div>
                       </div>
                     ))}
+                    <Link
+                      href="/product"
+                      onClick={() => setIsOpen(false)}
+                      className="w-full py-2.5 rounded-xl border border-dashed border-border hover:border-primary/40 hover:bg-primary/5 text-xs font-bold text-muted-foreground hover:text-primary flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Plus className="size-3.5" />
+                      Tambah Produk Lain
+                    </Link>
                   </div>
 
                   {!customer ? (
@@ -205,68 +267,103 @@ export function CartDrawer() {
                     </div>
                   ) : (
                     <div className="space-y-4 pt-2 border-t border-border">
-                      <div className="space-y-2.5">
-                        <label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block">
-                          Data Penerima Voucher
-                        </label>
-                        <input
-                          type="text"
-                          value={buyerName}
-                          onChange={(e) => setBuyerName(e.target.value)}
-                          placeholder="Nama Lengkap"
-                          className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-border bg-background focus:outline-none focus:border-primary"
-                        />
-                        <input
-                          type="email"
-                          value={buyerEmail}
-                          onChange={(e) => setBuyerEmail(e.target.value)}
-                          placeholder="Email"
-                          className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-border bg-background focus:outline-none focus:border-primary"
-                        />
-                        <input
-                          type="tel"
-                          value={buyerWhatsapp}
-                          onChange={(e) => setBuyerWhatsapp(e.target.value.replace(/[^0-9]/g, ''))}
-                          placeholder="No. WhatsApp (0812...)"
-                          className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-border bg-background focus:outline-none focus:border-primary"
-                        />
-                      </div>
+                      <CustomerRecipientCard
+                        customer={customer}
+                        whatsappValue={buyerWhatsapp}
+                        onWhatsappChange={setBuyerWhatsapp}
+                        onEditClick={() => setIsOpen(false)}
+                        title="Penerima Voucher (Sesuai Profil)"
+                        compact
+                      />
 
-                      <div className="space-y-2">
-                        <label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block">
-                          Metode Pembayaran
-                        </label>
-
-                        <button
-                          type="button"
-                          disabled={!canPayFullWallet}
-                          onClick={() => setPaymentMethod('WALLET')}
-                          className={`w-full p-3 rounded-xl border text-left transition-all flex items-center justify-between cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                            paymentMethod === 'WALLET'
-                              ? 'border-primary bg-primary/10'
-                              : 'border-border bg-background hover:bg-muted/40'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <Wallet className="size-4 text-primary" />
-                            <div>
-                              <p className="text-xs font-black text-foreground">Saldo Akun (Instan 0 Detik)</p>
-                              <p className="text-[11px] text-muted-foreground">
-                                Saldo: {formatCurrency(walletBalance)}
-                              </p>
+                      {pointsBalance > 0 && (
+                        <div className="p-3 rounded-xl border border-amber-500/25 bg-amber-500/5 space-y-2">
+                          <label className="flex items-center justify-between gap-2 cursor-pointer">
+                            <div className="flex items-center gap-2.5">
+                              <Coins className="size-4 text-amber-500 shrink-0" />
+                              <div>
+                                <p className="text-xs font-black text-foreground">
+                                  Gunakan Poin Belanja ({pointsBalance.toLocaleString('id-ID')} Poin)
+                                </p>
+                                <p className="text-[11px] text-muted-foreground">
+                                  {eligibleForPoints
+                                    ? `Potong hingga ${formatCurrency(maxUsablePoints)} otomatis (FEFO)`
+                                    : `Minimal transaksi ${formatCurrency(minOrderForPoints)}`}
+                                </p>
+                              </div>
                             </div>
-                          </div>
-                          {canPayFullWallet && (
-                            <span className="text-[10px] font-bold text-emerald-500">Cukup</span>
-                          )}
-                        </button>
+                            <input
+                              type="checkbox"
+                              disabled={!eligibleForPoints}
+                              checked={usePoints && eligibleForPoints}
+                              onChange={(e) => setUsePoints(e.target.checked)}
+                              className="size-4 accent-amber-500 cursor-pointer"
+                            />
+                          </label>
+                        </div>
+                      )}
 
-                        {walletBalance > 0 && walletBalance < totalAmount && (
+                      {payableAfterPoints === 0 ? (
+                        <div className="p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                          100% total belanja terbayar dengan Poin Belanja! Voucher langsung diterbitkan instan.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block">
+                            Sisa Metode Pembayaran
+                          </label>
+
                           <button
                             type="button"
-                            onClick={() => setPaymentMethod('SPLIT')}
+                            disabled={!canPayFullWallet}
+                            onClick={() => setPaymentMethod('WALLET')}
+                            className={`w-full p-3 rounded-xl border text-left transition-all flex items-center justify-between cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                              paymentMethod === 'WALLET'
+                                ? 'border-primary bg-primary/10'
+                                : 'border-border bg-background hover:bg-muted/40'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <Wallet className="size-4 text-primary" />
+                              <div>
+                                <p className="text-xs font-black text-foreground">Saldo Akun (Instan 0 Detik)</p>
+                                <p className="text-[11px] text-muted-foreground">
+                                  Saldo: {formatCurrency(walletBalance)}
+                                </p>
+                              </div>
+                            </div>
+                            {canPayFullWallet && (
+                              <span className="text-[10px] font-bold text-emerald-500">Cukup</span>
+                            )}
+                          </button>
+
+                          {walletBalance > 0 && walletBalance < payableAfterPoints && (
+                            <button
+                              type="button"
+                              onClick={() => setPaymentMethod('SPLIT')}
+                              className={`w-full p-3 rounded-xl border text-left transition-all flex items-center justify-between cursor-pointer ${
+                                paymentMethod === 'SPLIT'
+                                  ? 'border-primary bg-primary/10'
+                                  : 'border-border bg-background hover:bg-muted/40'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5">
+                                <ShieldCheck className="size-4 text-primary" />
+                                <div>
+                                  <p className="text-xs font-black text-foreground">Split (Saldo + QRIS DOKU)</p>
+                                  <p className="text-[11px] text-muted-foreground">
+                                    Pakai {formatCurrency(walletBalance)} saldo + sisa {formatCurrency(payableAfterPoints - walletBalance)} QRIS
+                                  </p>
+                                </div>
+                              </div>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => setPaymentMethod('GATEWAY')}
                             className={`w-full p-3 rounded-xl border text-left transition-all flex items-center justify-between cursor-pointer ${
-                              paymentMethod === 'SPLIT'
+                              paymentMethod === 'GATEWAY'
                                 ? 'border-primary bg-primary/10'
                                 : 'border-border bg-background hover:bg-muted/40'
                             }`}
@@ -274,33 +371,13 @@ export function CartDrawer() {
                             <div className="flex items-center gap-2.5">
                               <ShieldCheck className="size-4 text-primary" />
                               <div>
-                                <p className="text-xs font-black text-foreground">Split (Saldo + QRIS DOKU)</p>
-                                <p className="text-[11px] text-muted-foreground">
-                                  Pakai {formatCurrency(walletBalance)} saldo + sisa {formatCurrency(totalAmount - walletBalance)} QRIS
-                                </p>
+                                <p className="text-xs font-black text-foreground">QRIS / DOKU Gateway</p>
+                                <p className="text-[11px] text-muted-foreground">Dukung semua bank &amp; e-wallet</p>
                               </div>
                             </div>
                           </button>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => setPaymentMethod('GATEWAY')}
-                          className={`w-full p-3 rounded-xl border text-left transition-all flex items-center justify-between cursor-pointer ${
-                            paymentMethod === 'GATEWAY'
-                              ? 'border-primary bg-primary/10'
-                              : 'border-border bg-background hover:bg-muted/40'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <ShieldCheck className="size-4 text-primary" />
-                            <div>
-                              <p className="text-xs font-black text-foreground">QRIS / DOKU Gateway</p>
-                              <p className="text-[11px] text-muted-foreground">Dukung semua bank &amp; e-wallet</p>
-                            </div>
-                          </div>
-                        </button>
-                      </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </>
@@ -309,10 +386,24 @@ export function CartDrawer() {
 
             {/* Footer */}
             {items.length > 0 && (
-              <div className="p-6 border-t border-border bg-muted/20 space-y-4">
+              <div className="p-6 border-t border-border bg-muted/20 space-y-3">
+                {memberDiscountInfo.discountAmount > 0 && (
+                  <div className="flex items-center justify-between text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                    <span>
+                      Diskon {memberDiscountInfo.levelName} (-{memberDiscountInfo.discountPercent}%)
+                    </span>
+                    <span>-{formatCurrency(memberDiscountInfo.discountAmount)}</span>
+                  </div>
+                )}
+                {appliedPoints > 0 && (
+                  <div className="flex items-center justify-between text-xs font-bold text-amber-600 dark:text-amber-400">
+                    <span>Diskon Poin ({appliedPoints.toLocaleString('id-ID')} Pts)</span>
+                    <span>-{formatCurrency(appliedPoints)}</span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Total Belanja</span>
-                  <span className="text-2xl font-black text-primary">{formatCurrency(totalAmount)}</span>
+                  <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Total Bayar</span>
+                  <span className="text-2xl font-black text-primary">{formatCurrency(payableAfterPoints)}</span>
                 </div>
                 {customer && (
                   <button
@@ -325,6 +416,11 @@ export function CartDrawer() {
                       <>
                         <Loader2 className="size-4 animate-spin" />
                         Memproses...
+                      </>
+                    ) : payableAfterPoints === 0 ? (
+                      <>
+                        <Coins className="size-4" />
+                        Bayar Instan Pakai Poin
                       </>
                     ) : paymentMethod === 'WALLET' ? (
                       <>

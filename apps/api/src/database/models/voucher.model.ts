@@ -38,6 +38,11 @@ export interface VoucherAttributes {
   customer_account_id?: string | null;
   storefront_order_id?: string | null;
   payment_method?: string;
+  points_used?: number;
+  points_hold_snapshot?: any;
+  member_level_id?: string | null;
+  member_level_name?: string | null;
+  member_discount_amount?: number;
   product_variant?: ProductVariantAttributes;
   transaction?: TransactionAttributes;
   used_at?: Date | null;
@@ -178,4 +183,31 @@ export class Voucher extends Model<VoucherAttributes, VoucherCreationAttributes>
     defaultValue: 'GATEWAY',
   })
   declare payment_method?: string;
+
+  @Column({
+    type: DataType.BIGINT,
+    allowNull: false,
+    defaultValue: 0,
+  })
+  declare points_used?: number;
+
+  @Column({
+    type: DataType.JSONB,
+    allowNull: false,
+    defaultValue: [],
+  })
+  declare points_hold_snapshot?: any;
+
+  @Column(DataType.UUID)
+  declare member_level_id?: string | null;
+
+  @Column(DataType.STRING(80))
+  declare member_level_name?: string | null;
+
+  @Column({
+    type: DataType.BIGINT,
+    allowNull: false,
+    defaultValue: 0,
+  })
+  declare member_discount_amount?: number;
 }

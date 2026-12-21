@@ -94,6 +94,11 @@ const PLAYBOOK_META: Array<{
     description: 'Pelanggan dengan langganan aktif yang akan berakhir dalam waktu dekat (filter per produk seperti Netflix).',
   },
   {
+    id: 'points_expiring',
+    label: 'Poin Akan Hangus (FOMO)',
+    description: 'Member Google yang punya Poin Belanja berdurasi (3 Hari / 7 Hari) yang akan segera hangus.',
+  },
+  {
     id: 'vip_churn_alert',
     label: 'VIP Churn Alert',
     description: 'Pelanggan VIP/Loyal yang mulai melewati ritme order normalnya.',
@@ -154,6 +159,10 @@ const TEMPLATE_VARIABLES = [
   { key: '$$promoLine', desc: 'Baris kode promo (jika ada)' },
   { key: '$$total_orders', desc: 'Total order customer' },
   { key: '$$offer_product', desc: 'Produk tawaran cross-sell' },
+  { key: '$$expiring_points', desc: 'Nominal poin yang akan hangus' },
+  { key: '$$points_balance', desc: 'Total poin aktif member Google' },
+  { key: '$$points_expiry_text', desc: 'Sisa waktu poin (mis. 2 hari 3 jam lagi)' },
+  { key: '$$wallet_balance', desc: 'Saldo dompet member' },
 ]
 
 function renderPlaybookPreview(template: string, sample?: CrmQueueItem | null): string {
@@ -207,6 +216,10 @@ function renderPlaybookPreview(template: string, sample?: CrmQueueItem | null): 
     .replace(/\$\$promoLine/g, '')
     .replace(/\$\$promo/g, '-')
     .replace(/\$\$offer_product/g, 'CAPCUT')
+    .replace(/\$\$expiring_points/g, String((sample?.expiring_points ?? sample?.storefront_account?.expiring_points ?? 300).toLocaleString('id-ID')))
+    .replace(/\$\$points_balance/g, String((sample?.storefront_account?.points_balance ?? 800).toLocaleString('id-ID')))
+    .replace(/\$\$points_expiry_text/g, '2 hari 3 jam lagi')
+    .replace(/\$\$wallet_balance/g, String((sample?.storefront_account?.wallet_balance ?? 10000).toLocaleString('id-ID')))
     .trim()
 }
 
@@ -256,6 +269,8 @@ function CrmDashboardPage() {
   const [queueExpiringProduct, setQueueExpiringProduct] = useState<string>('ALL')
   const [queueExpiringVariant, setQueueExpiringVariant] = useState<string>('ALL')
   const [queueExpiryPreset, setQueueExpiryPreset] = useState<string>('3d')
+  const [queuePointsWindowHours, setQueuePointsWindowHours] = useState<string>('72')
+  const [queueStorefrontLogin, setQueueStorefrontLogin] = useState<string>('ALL')
   const [queueExcludeDays, setQueueExcludeDays] = useState<number>(7)
   const [queuePage, setQueuePage] = useState<number>(1)
 
@@ -265,6 +280,7 @@ function CrmDashboardPage() {
   const [dirTier, setDirTier] = useState<string>('ALL')
   const [dirLifecycle, setDirLifecycle] = useState<string>('ALL')
   const [dirChannel, setDirChannel] = useState<string>('ALL')
+  const [dirStorefrontLogin, setDirStorefrontLogin] = useState<string>('ALL')
   const [dirProductSlug, setDirProductSlug] = useState<string>('ALL')
   const [dirVariantId, setDirVariantId] = useState<string>('ALL')
   const [dirExpiringDays, setDirExpiringDays] = useState<string>('ALL')
@@ -345,6 +361,8 @@ function CrmDashboardPage() {
       queueExpiringProduct,
       queueExpiringVariant,
       queueExpiryPreset,
+      queuePointsWindowHours,
+      queueStorefrontLogin,
       queueExcludeDays,
       queuePage,
     ],
@@ -353,6 +371,7 @@ function CrmDashboardPage() {
         selectedPlaybook,
         {
           campaign_id: queueCampaignId !== 'none' ? queueCampaignId : undefined,
+          storefront_login: queueStorefrontLogin !== 'ALL' ? queueStorefrontLogin : undefined,
           product_slug:
             selectedPlaybook === 'cross_sell'
               ? queueOwnedSlug
@@ -364,7 +383,12 @@ function CrmDashboardPage() {
               ? queueExpiringVariant
               : undefined,
           exclude_product_slug: selectedPlaybook === 'cross_sell' ? queueOfferSlug : undefined,
-          within_hours: selectedPlaybook === 'expiring_soon' ? expiryRange.withinHours : undefined,
+          within_hours:
+            selectedPlaybook === 'expiring_soon'
+              ? expiryRange.withinHours
+              : selectedPlaybook === 'points_expiring'
+                ? Number(queuePointsWindowHours)
+                : undefined,
           include_expired_hours: selectedPlaybook === 'expiring_soon' ? expiryRange.includeExpiredHours : undefined,
           exclude_contacted_days: queueExcludeDays,
           page: queuePage,
@@ -385,6 +409,7 @@ function CrmDashboardPage() {
       dirTier,
       dirLifecycle,
       dirChannel,
+      dirStorefrontLogin,
       dirProductSlug,
       dirVariantId,
       dirExpiringDays,
@@ -398,6 +423,7 @@ function CrmDashboardPage() {
           loyalty_tier: dirTier !== 'ALL' ? dirTier : undefined,
           lifecycle_status: dirLifecycle !== 'ALL' ? dirLifecycle : undefined,
           channel_profile: dirChannel !== 'ALL' ? dirChannel : undefined,
+          storefront_login: dirStorefrontLogin !== 'ALL' ? dirStorefrontLogin : undefined,
           product_slug: dirProductSlug !== 'ALL' ? dirProductSlug : undefined,
           product_variant_id: dirProductSlug !== 'ALL' && dirVariantId !== 'ALL' ? dirVariantId : undefined,
           expiring_days: dirExpiringDays !== 'ALL' ? dirExpiringDays : undefined,
@@ -584,6 +610,7 @@ function CrmDashboardPage() {
         loyalty_tier: dirTier !== 'ALL' ? dirTier : undefined,
         lifecycle_status: dirLifecycle !== 'ALL' ? dirLifecycle : undefined,
         channel_profile: dirChannel !== 'ALL' ? dirChannel : undefined,
+        storefront_login: dirStorefrontLogin !== 'ALL' ? dirStorefrontLogin : undefined,
         product_slug: dirProductSlug !== 'ALL' ? dirProductSlug : undefined,
         product_variant_id: dirProductSlug !== 'ALL' && dirVariantId !== 'ALL' ? dirVariantId : undefined,
         expiring_days: dirExpiringDays !== 'ALL' ? dirExpiringDays : undefined,
@@ -957,8 +984,46 @@ function CrmDashboardPage() {
                         <SelectItem value="0">Tanpa Cooldown</SelectItem>
                       </SelectContent>
                     </Select>
+
+                    {selectedPlaybook !== 'points_expiring' && (
+                      <Select
+                        value={queueStorefrontLogin}
+                        onValueChange={(v) => {
+                          setQueueStorefrontLogin(v)
+                          setQueuePage(1)
+                        }}
+                      >
+                        <SelectTrigger className="w-[185px] h-9 text-xs">
+                          <SelectValue placeholder="Status Akun Web" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="ALL">Semua Akun Web</SelectItem>
+                          <SelectItem value="LOGGED_IN">Sudah Login Google</SelectItem>
+                          <SelectItem value="NOT_LOGGED_IN">Belum Login Web</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    )}
                   </div>
                 </div>
+
+                {selectedPlaybook === 'points_expiring' && (
+                  <div className="flex flex-wrap items-center gap-3 pt-3 border-t border-border/60 mt-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-muted-foreground">Poin hangus dalam:</span>
+                      <Select value={queuePointsWindowHours} onValueChange={v => { setQueuePointsWindowHours(v); setQueuePage(1) }}>
+                        <SelectTrigger className="w-[180px] h-8 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="24">≤ 24 Jam Lagi</SelectItem>
+                          <SelectItem value="48">≤ 48 Jam (2 Hari)</SelectItem>
+                          <SelectItem value="72">≤ 72 Jam (3 Hari)</SelectItem>
+                          <SelectItem value="168">≤ 7 Hari Lagi</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                )}
 
                 {selectedPlaybook === 'expiring_soon' && (
                   <div className="flex flex-wrap items-center gap-3 pt-3 border-t border-border/60 mt-3">
@@ -1070,11 +1135,19 @@ function CrmDashboardPage() {
                             <TableHead>Customer</TableHead>
                             <TableHead>Segmen</TableHead>
                             <TableHead>
-                              {selectedPlaybook === 'expiring_soon' ? 'Langganan Aktif' : 'Channel & Produk Terakhir'}
+                              {selectedPlaybook === 'expiring_soon'
+                                ? 'Langganan Aktif'
+                                : selectedPlaybook === 'points_expiring'
+                                  ? 'Poin & Akun Google'
+                                  : 'Channel & Produk Terakhir'}
                             </TableHead>
                             <TableHead className="text-right">Order / LTV</TableHead>
                             <TableHead>
-                              {selectedPlaybook === 'expiring_soon' ? 'Masa Aktif Habis' : 'Order Terakhir'}
+                              {selectedPlaybook === 'expiring_soon'
+                                ? 'Masa Aktif Habis'
+                                : selectedPlaybook === 'points_expiring'
+                                  ? 'Poin Hangus'
+                                  : 'Order Terakhir'}
                             </TableHead>
                             <TableHead className="text-right">Aksi</TableHead>
                           </TableRow>
@@ -1083,7 +1156,9 @@ function CrmDashboardPage() {
                           {queueData.items.map((item) => {
                             const expiryBadge = selectedPlaybook === 'expiring_soon'
                               ? formatExpiryBadge(item.sub_expired_at)
-                              : null
+                              : selectedPlaybook === 'points_expiring'
+                                ? formatExpiryBadge(item.points_expires_at)
+                                : null
                             return (
                               <TableRow key={`${item.customer_id}-${item.account_user_id || 'row'}`}>
                                 <TableCell>
@@ -1092,7 +1167,14 @@ function CrmDashboardPage() {
                                     onClick={() => setSelectedCustomerId(item.customer_id)}
                                     className="text-left hover:underline hover:text-primary cursor-pointer"
                                   >
-                                    <p className="font-semibold">{item.display_name}</p>
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <p className="font-semibold">{item.display_name}</p>
+                                      {item.is_storefront_member && (
+                                        <Badge variant="outline" className="text-[10px] px-1.5 py-0 bg-emerald-500/10 text-emerald-400 border-emerald-500/30">
+                                          Google
+                                        </Badge>
+                                      )}
+                                    </div>
                                     <p className="text-xs text-muted-foreground font-mono">{item.wa_e164}</p>
                                   </button>
                                 </TableCell>
@@ -1113,6 +1195,15 @@ function CrmDashboardPage() {
                                         {item.sub_profile_name ? ` • ${item.sub_profile_name}` : ''}
                                       </p>
                                     </>
+                                  ) : selectedPlaybook === 'points_expiring' ? (
+                                    <>
+                                      <p className="text-xs font-bold text-amber-400">
+                                        {Number(item.expiring_points || 0).toLocaleString('id-ID')} Poin mau hangus
+                                      </p>
+                                      <p className="text-[11px] text-muted-foreground">
+                                        {item.storefront_account?.email || item.email || '-'}
+                                      </p>
+                                    </>
                                   ) : (
                                     <>
                                       <p className="text-xs font-medium">{item.last_product_name || '-'} {item.last_variant_name || ''}</p>
@@ -1128,6 +1219,15 @@ function CrmDashboardPage() {
                                   {selectedPlaybook === 'expiring_soon' ? (
                                     <div className="space-y-1">
                                       <p className="font-medium">{formatDateShort(item.sub_expired_at)}</p>
+                                      {expiryBadge && (
+                                        <Badge variant="outline" className={`text-[10px] ${expiryBadge.className}`}>
+                                          {expiryBadge.text}
+                                        </Badge>
+                                      )}
+                                    </div>
+                                  ) : selectedPlaybook === 'points_expiring' ? (
+                                    <div className="space-y-1">
+                                      <p className="font-medium">{formatDateShort(item.points_expires_at)}</p>
                                       {expiryBadge && (
                                         <Badge variant="outline" className={`text-[10px] ${expiryBadge.className}`}>
                                           {expiryBadge.text}
@@ -1271,6 +1371,17 @@ function CrmDashboardPage() {
                     </SelectContent>
                   </Select>
 
+                  <Select value={dirStorefrontLogin} onValueChange={v => { setDirStorefrontLogin(v); setDirPage(1) }}>
+                    <SelectTrigger className="w-[175px] h-8 text-xs">
+                      <SelectValue placeholder="Akun Google Web" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ALL">Semua Akun Web</SelectItem>
+                      <SelectItem value="LOGGED_IN">Sudah Login Google</SelectItem>
+                      <SelectItem value="NOT_LOGGED_IN">Belum Login Web</SelectItem>
+                    </SelectContent>
+                  </Select>
+
                   <Select
                     value={dirProductSlug}
                     onValueChange={(v) => {
@@ -1368,10 +1479,21 @@ function CrmDashboardPage() {
                               className="cursor-pointer hover:bg-muted/40"
                             >
                               <TableCell>
-                                <p className="font-semibold">{c.display_name}</p>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <p className="font-semibold">{c.display_name}</p>
+                                  {c.is_storefront_member && (
+                                    <Badge variant="outline" className="text-[10px] px-1.5 py-0 bg-emerald-500/10 text-emerald-400 border-emerald-500/30">
+                                      Google
+                                    </Badge>
+                                  )}
+                                </div>
                                 <p className="text-xs text-muted-foreground font-mono">
                                   {c.wa_e164}
-                                  {c.email ? ` • ${c.email}` : ''}
+                                  {c.storefront_account?.email
+                                    ? ` • ${c.storefront_account.email}`
+                                    : c.email
+                                      ? ` • ${c.email}`
+                                      : ''}
                                 </p>
                               </TableCell>
                               <TableCell>

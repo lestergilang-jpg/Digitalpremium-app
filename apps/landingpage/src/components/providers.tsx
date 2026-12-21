@@ -1,9 +1,9 @@
 'use client'
 
-import { QueryClient } from '@tanstack/react-query'
-import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { persistQueryClient } from '@tanstack/react-query-persist-client'
 import { createSyncStoragePersister } from '@tanstack/query-sync-storage-persister'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Toaster } from 'sonner'
 import { TenantProvider } from '@/hooks/use-tenant'
 import { CustomerAuthProvider } from '@/hooks/use-customer-auth'
@@ -30,19 +30,27 @@ export function Providers({
     },
   }))
 
-  const persister = createSyncStoragePersister({
-    storage: typeof window !== 'undefined' ? window.localStorage : undefined,
-  })
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const persister = createSyncStoragePersister({
+      storage: window.localStorage,
+    })
+    const [unsubscribe] = persistQueryClient({
+      queryClient: queryClient as any,
+      persister,
+      maxAge: 1000 * 60 * 60 * 24,
+    })
+    return () => {
+      unsubscribe()
+    }
+  }, [queryClient])
 
   const AnyThemeProvider = ThemeProvider as any;
 
   return (
     <TenantProvider tenantId={tenantId} hostname={hostname}>
       <AnyThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
-        <PersistQueryClientProvider 
-          client={queryClient}
-          persistOptions={{ persister, maxAge: 1000 * 60 * 60 * 24 }}
-        >
+        <QueryClientProvider client={queryClient}>
           <CustomerAuthProvider>
             <CartProvider>
               <ThemeInjector />
@@ -51,7 +59,7 @@ export function Providers({
               <Toaster position="top-center" richColors />
             </CartProvider>
           </CustomerAuthProvider>
-        </PersistQueryClientProvider>
+        </QueryClientProvider>
       </AnyThemeProvider>
     </TenantProvider>
   )

@@ -2,11 +2,15 @@
 
 import { useState, use } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Zap, ArrowRight, Loader2, Sparkles, ShieldCheck, MessageSquare, Layers, Check, ShoppingCart, Star } from 'lucide-react'
+import { ArrowLeft, Zap, ArrowRight, Loader2, Sparkles, ShieldCheck, MessageSquare, Layers, Check, ShoppingCart, Star, Gift } from 'lucide-react'
 import { useProducts, Product, ProductVariant } from '@/hooks/use-products'
 import { PublicBundle, useBundles } from '@/hooks/use-bundles'
 import { useCart } from '@/hooks/use-cart'
+import { useCustomerAuth } from '@/hooks/use-customer-auth'
+import { useReviewRewardConfig } from '@/hooks/use-review-reward-config'
 import { useTenant } from '@/hooks/use-tenant'
+import { calculateMemberLevelPreviewDiscount } from '@/lib/member-level'
+import { estimateReviewReward, getMaxProductReviewReward } from '@/lib/review-reward'
 import { formatCurrency, formatDuration } from '@/lib/format'
 import { Navbar } from '@/components/navbar'
 import { Footer } from '@/components/footer'
@@ -27,6 +31,7 @@ declare global {
 export default function ProductDetailPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = use(params)
   const { tenantId } = useTenant()
+  const { customer } = useCustomerAuth()
   const { data: products, isLoading: productsLoading } = useProducts(tenantId)
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -44,6 +49,7 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
   const [reviewsData, setReviewsData] = useState<{ summary: any; reviews: any[] } | null>(null)
   const [ratingFilter, setRatingFilter] = useState<number | null>(null)
   const { addItem } = useCart()
+  const { data: rewardConfig } = useReviewRewardConfig(tenantId)
 
   useEffect(() => {
     setMounted(true)
@@ -189,11 +195,20 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
                 {product.variants.map((variant, idx) => {
                   const variantFlash = variant.flash_sale
                   const effectiveVariantPrice = variantFlash ? variantFlash.flash_price : variant.price
-                  const strikeVariantPrice = variantFlash
-                    ? variant.price
-                    : variant.strike_price && variant.strike_price > variant.price
-                      ? variant.strike_price
-                      : null
+                  const memberDisc = calculateMemberLevelPreviewDiscount({
+                    subtotal: effectiveVariantPrice,
+                    hasFlashSale: Boolean(variantFlash),
+                    level: customer?.member_level?.current_level,
+                  })
+                  const priceAfterMember = Math.max(0, effectiveVariantPrice - memberDisc.discountAmount)
+                  const strikeVariantPrice =
+                    memberDisc.discountAmount > 0
+                      ? effectiveVariantPrice
+                      : variantFlash
+                        ? variant.price
+                        : variant.strike_price && variant.strike_price > variant.price
+                          ? variant.strike_price
+                          : null
                   return (
                     <motion.button
                       key={variant.id}
@@ -218,6 +233,11 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
                               Flash Sale {variantFlash.savings_percent > 0 ? `-${variantFlash.savings_percent}%` : ''}
                             </span>
                           )}
+                          {memberDisc.discountAmount > 0 && memberDisc.levelName && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                              {memberDisc.levelName} -{memberDisc.discountPercent}%
+                            </span>
+                          )}
                         </div>
                         <span className="text-xs text-slate-400 font-bold uppercase tracking-widest">
                           Durasi: {formatDuration(variant.duration)}
@@ -229,8 +249,14 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
                             {formatCurrency(strikeVariantPrice)}
                           </span>
                         )}
-                        <span className={`font-black text-2xl md:text-3xl block transition-colors ${variantFlash ? 'text-amber-600 dark:text-amber-400' : 'text-foreground'}`}>
-                          {formatCurrency(effectiveVariantPrice)}
+                        <span className={`font-black text-2xl md:text-3xl block transition-colors ${
+                          memberDisc.discountAmount > 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : variantFlash
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-foreground'
+                        }`}>
+                          {formatCurrency(priceAfterMember)}
                         </span>
                       </div>
                     </motion.button>
@@ -252,6 +278,20 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
                     const outOfStock = bundle.stock <= 0
                     const bundleFlash = bundle.flash_sale
                     const effectiveBundlePrice = bundleFlash ? bundleFlash.flash_price : bundle.bundle_price
+                    const bundleMemberDisc = calculateMemberLevelPreviewDiscount({
+                      subtotal: effectiveBundlePrice,
+                      hasFlashSale: Boolean(bundleFlash),
+                      level: customer?.member_level?.current_level ?? null,
+                    })
+                    const bundleFinalPrice = Math.max(0, effectiveBundlePrice - bundleMemberDisc.discountAmount)
+                    const strikeBundlePrice =
+                      bundleMemberDisc.discountAmount > 0
+                        ? effectiveBundlePrice
+                        : bundleFlash && bundle.bundle_price > effectiveBundlePrice
+                          ? bundle.bundle_price
+                          : bundle.normal_price > bundle.bundle_price
+                            ? bundle.normal_price
+                            : null
                     return (
                       <div
                         key={bundle.id}
@@ -271,19 +311,32 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
                                   Hemat {formatCurrency(bundle.savings_amount)}
                                 </span>
                               ) : null}
+                              {bundleMemberDisc.discountAmount > 0 && (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                                  Diskon {bundleMemberDisc.levelName} -{bundleMemberDisc.discountPercent}%
+                                </span>
+                              )}
                             </div>
                             {bundle.description && (
                               <p className="text-xs text-muted-foreground">{bundle.description}</p>
                             )}
                           </div>
                           <div className="text-right shrink-0">
-                            {(bundleFlash ? bundle.bundle_price > effectiveBundlePrice : bundle.normal_price > bundle.bundle_price) && (
+                            {strikeBundlePrice && (
                               <span className="text-[11px] text-slate-400 line-through block">
-                                {formatCurrency(bundleFlash ? bundle.bundle_price : bundle.normal_price)}
+                                {formatCurrency(strikeBundlePrice)}
                               </span>
                             )}
-                            <span className={`font-black text-xl ${bundleFlash ? 'text-amber-600 dark:text-amber-400' : 'text-primary'}`}>
-                              {formatCurrency(effectiveBundlePrice)}
+                            <span
+                              className={`font-black text-xl ${
+                                bundleMemberDisc.discountAmount > 0
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : bundleFlash
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-primary'
+                              }`}
+                            >
+                              {formatCurrency(bundleFinalPrice)}
                             </span>
                           </div>
                         </div>
@@ -333,7 +386,27 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
               
               <div className="relative z-10">
                 <h2 className="text-3xl md:text-4xl font-black mb-6 uppercase tracking-tighter leading-tight">Siap Untuk Berlangganan?</h2>
-                <p className="text-muted-foreground font-medium mb-10 leading-relaxed">Pilih varian paket yang Anda inginkan dan nikmati layanan premium secara instan tanpa ribet.</p>
+                <p className="text-muted-foreground font-medium mb-6 leading-relaxed">Pilih varian paket yang Anda inginkan dan nikmati layanan premium secara instan tanpa ribet.</p>
+
+                {(() => {
+                  const previewPrice = selectedVariant
+                    ? (selectedVariant.flash_sale ? selectedVariant.flash_sale.flash_price : selectedVariant.price)
+                    : 0
+                  const rewardHint = selectedVariant
+                    ? estimateReviewReward(previewPrice, rewardConfig, '3D')
+                    : getMaxProductReviewReward(product.variants || [], rewardConfig)
+                  if (rewardHint <= 0) return null
+                  return (
+                    <div className="mb-8 px-4 py-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center gap-3">
+                      <Gift className="size-5 text-emerald-600 shrink-0" />
+                      <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400 leading-snug">
+                        {selectedVariant
+                          ? `Beli & ulas varian ini → Bonus s/d +${rewardHint.toLocaleString('id-ID')} Poin Belanja (pilih hingga 3x)!`
+                          : `Beli & ulas produk ini → Cashback Poin Belanja s/d +${rewardHint.toLocaleString('id-ID')} Poin!`}
+                      </p>
+                    </div>
+                  )
+                })()}
                 
                 <div className="space-y-3">
                   <button 
