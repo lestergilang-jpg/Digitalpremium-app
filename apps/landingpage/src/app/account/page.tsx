@@ -40,7 +40,7 @@ import {
 } from '@/lib/member-level'
 import { formatPointCountdown } from '@/lib/review-reward'
 
-const TOPUP_PRESETS = [20000, 50000, 100000, 250000, 500000]
+const TOPUP_PRESETS = [10000, 20000, 50000, 100000, 250000, 500000]
 const QUICK_REVIEW_TAGS = ['Proses Instan', 'Harga Termurah', 'Akun Stabil', 'Seller Ramah']
 const ORDERS_PER_PAGE = 10
 
@@ -73,7 +73,19 @@ function AccountContent() {
   const [isLoadingPage, setIsLoadingPage] = useState(false)
   const ordersPageRef = useRef(1)
   const [cancelingOrderNumber, setCancelingOrderNumber] = useState<string | null>(null)
-  const [walletData, setWalletData] = useState<{ balance: number; ledger: any[]; topups: any[] } | null>(null)
+  const [walletData, setWalletData] = useState<{
+    balance: number
+    first_topup_bonus?: {
+      enabled: boolean
+      eligible: boolean
+      already_claimed: boolean
+      bonus_percent: number
+      min_topup_amount: number
+      max_bonus_points: number | null
+    }
+    ledger: any[]
+    topups: any[]
+  } | null>(null)
   const [pointsData, setPointsData] = useState<{
     active_points: number
     expiring_soon_points: number
@@ -214,7 +226,12 @@ function AccountContent() {
       try {
         const res = await api.get(`/public/payment/status/${encodeURIComponent(topupOrderId)}`)
         if (active && res.data?.payment_status === 'PAID') {
-          toast.success('Top up saldo berhasil masuk!')
+          const grantedBonus = Number(res.data?.bonus_points_granted || 0)
+          toast.success(
+            grantedBonus > 0
+              ? `Top up saldo berhasil + Bonus ${grantedBonus.toLocaleString('id-ID')} Poin Lifetime masuk!`
+              : 'Top up saldo berhasil masuk!',
+          )
           await Promise.all([refreshProfile(), loadAccountData()])
         }
       } catch {
@@ -1057,7 +1074,25 @@ function AccountContent() {
             )}
 
             {/* Tab: Wallet */}
-            {activeTab === 'wallet' && (
+            {activeTab === 'wallet' && (() => {
+              const firstTopupBonus = walletData?.first_topup_bonus
+              const calcBonusPoints = (amt: number) => {
+                if (
+                  !firstTopupBonus?.eligible ||
+                  firstTopupBonus.bonus_percent <= 0 ||
+                  amt < firstTopupBonus.min_topup_amount
+                ) {
+                  return 0
+                }
+                const raw = Math.floor((amt * firstTopupBonus.bonus_percent) / 100)
+                if (firstTopupBonus.max_bonus_points && firstTopupBonus.max_bonus_points > 0) {
+                  return Math.min(raw, firstTopupBonus.max_bonus_points)
+                }
+                return raw
+              }
+              const previewBonusPoints = calcBonusPoints(topupAmount)
+
+              return (
               <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
                 <div className="lg:col-span-2 rounded-3xl border border-border bg-background p-6 space-y-5 h-fit">
                   <div>
@@ -1067,21 +1102,48 @@ function AccountContent() {
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    {TOPUP_PRESETS.map((amt) => (
-                      <button
-                        key={amt}
-                        type="button"
-                        onClick={() => setTopupAmount(amt)}
-                        className={`py-2.5 px-3 rounded-xl border text-xs font-black cursor-pointer transition-all ${
-                          topupAmount === amt
-                            ? 'border-primary bg-primary/10 text-primary'
-                            : 'border-border bg-muted/30 text-foreground hover:bg-muted'
-                        }`}
-                      >
-                        {formatCurrency(amt)}
-                      </button>
-                    ))}
+                  {firstTopupBonus?.eligible && (
+                    <div className="p-3.5 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 space-y-1">
+                      <div className="flex items-center gap-1.5 text-xs font-black text-emerald-600 dark:text-emerald-400">
+                        <Sparkles className="size-4 shrink-0" />
+                        <span>
+                          Promo Top Up Pertama: Bonus +{firstTopupBonus.bonus_percent}% Poin Lifetime!
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-emerald-700/90 dark:text-emerald-300/90 leading-relaxed">
+                        Berlaku 1x untuk top up pertama min.{' '}
+                        <span className="font-bold">{formatCurrency(firstTopupBonus.min_topup_amount)}</span>
+                        {firstTopupBonus.max_bonus_points
+                          ? ` (maks. ${firstTopupBonus.max_bonus_points.toLocaleString('id-ID')} Poin)`
+                          : ''}
+                        . Poin aktif selamanya dan bisa dipakai potong harga belanja.
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {TOPUP_PRESETS.map((amt) => {
+                      const presetBonus = calcBonusPoints(amt)
+                      return (
+                        <button
+                          key={amt}
+                          type="button"
+                          onClick={() => setTopupAmount(amt)}
+                          className={`py-2.5 px-2.5 rounded-xl border text-xs font-black cursor-pointer transition-all flex flex-col items-center justify-center gap-0.5 ${
+                            topupAmount === amt
+                              ? 'border-primary bg-primary/10 text-primary'
+                              : 'border-border bg-muted/30 text-foreground hover:bg-muted'
+                          }`}
+                        >
+                          <span>{formatCurrency(amt)}</span>
+                          {presetBonus > 0 && (
+                            <span className="text-[10px] font-extrabold text-emerald-600 dark:text-emerald-400">
+                              +{presetBonus.toLocaleString('id-ID')} Pts
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })}
                   </div>
 
                   <div>
@@ -1096,6 +1158,25 @@ function AccountContent() {
                       onChange={(e) => setTopupAmount(Number(e.target.value || 0))}
                       className="w-full px-4 py-3 rounded-xl border border-border bg-background font-black text-base focus:outline-none focus:border-primary"
                     />
+                    {previewBonusPoints > 0 ? (
+                      <div className="mt-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-amber-700 dark:text-amber-300">
+                          Bonus Top Up Pertama
+                        </span>
+                        <span className="font-black text-amber-600 dark:text-amber-400">
+                          +{previewBonusPoints.toLocaleString('id-ID')} Poin Lifetime
+                        </span>
+                      </div>
+                    ) : (
+                      firstTopupBonus?.eligible &&
+                      topupAmount > 0 &&
+                      topupAmount < firstTopupBonus.min_topup_amount && (
+                        <p className="mt-1.5 text-[11px] text-amber-600 dark:text-amber-400 font-semibold">
+                          Minimal {formatCurrency(firstTopupBonus.min_topup_amount)} untuk dapat bonus +
+                          {firstTopupBonus.bonus_percent}% Poin Lifetime.
+                        </p>
+                      )
+                    )}
                   </div>
 
                   <button
@@ -1200,7 +1281,8 @@ function AccountContent() {
                   </div>
                 )}
               </div>
-            )}
+              )
+            })()}
 
             {/* Tab: Points */}
             {activeTab === 'points' && (
@@ -1230,13 +1312,15 @@ function AccountContent() {
                       <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
                         {pointsData.active_lots.map((lot: any) => {
                           const choiceLabel =
-                            lot.source_type === 'FIRST_REVIEW_BONUS'
-                              ? 'Ekstra Ulasan Pertama · Lifetime'
-                              : lot.multiplier_choice === '3D'
-                                ? 'Pilihan 3x · 3 Hari'
-                                : lot.multiplier_choice === '7D'
-                                  ? 'Pilihan 2x · 7 Hari'
-                                  : 'Pilihan 1x · Lifetime'
+                            lot.source_type === 'FIRST_TOPUP_BONUS'
+                              ? 'Bonus Top Up Pertama · Lifetime'
+                              : lot.source_type === 'FIRST_REVIEW_BONUS'
+                                ? 'Ekstra Ulasan Pertama · Lifetime'
+                                : lot.multiplier_choice === '3D'
+                                  ? 'Pilihan 3x · 3 Hari'
+                                  : lot.multiplier_choice === '7D'
+                                    ? 'Pilihan 2x · 7 Hari'
+                                    : 'Pilihan 1x · Lifetime'
                           const pct =
                             lot.amount_initial > 0
                               ? Math.round((lot.amount_remaining / lot.amount_initial) * 100)

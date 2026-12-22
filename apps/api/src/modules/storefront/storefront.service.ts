@@ -295,6 +295,100 @@ export class StorefrontService {
     }
   }
 
+  async getTopupBonusConfig(
+    tenantId: string,
+    tx?: SequelizeTransaction,
+  ): Promise<{
+    enabled: boolean;
+    bonus_percent: number;
+    min_topup_amount: number;
+    max_bonus_points: number | null;
+  }> {
+    const defaults = {
+      enabled: true,
+      bonus_percent: 20,
+      min_topup_amount: 10000,
+      max_bonus_points: 50000 as number | null,
+    };
+    try {
+      const rows = (await this.postgresProvider.rawQuery(
+        `SELECT value FROM "${tenantId}"."tenant_setting" WHERE key = 'STOREFRONT_TOPUP_BONUS_CONFIG' LIMIT 1`,
+        { type: QueryTypes.SELECT, ...(tx ? { transaction: tx } : {}) },
+      )) as unknown as any[];
+      const raw = rows?.[0]?.value;
+      if (!raw) return defaults;
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const rawMax = parsed?.max_bonus_points;
+      const maxBonus =
+        rawMax === null || rawMax === '' || rawMax === undefined
+          ? rawMax === undefined
+            ? defaults.max_bonus_points
+            : null
+          : Number(rawMax) > 0
+            ? Math.round(Number(rawMax))
+            : null;
+      return {
+        enabled: parsed?.enabled === undefined ? defaults.enabled : Boolean(parsed.enabled),
+        bonus_percent: Math.min(200, Math.max(0, Number(parsed?.bonus_percent ?? defaults.bonus_percent))),
+        min_topup_amount: Math.max(10000, Math.round(Number(parsed?.min_topup_amount ?? defaults.min_topup_amount))),
+        max_bonus_points: maxBonus,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  private computeFirstTopupBonusPoints(
+    amount: number,
+    config: { enabled: boolean; bonus_percent: number; min_topup_amount: number; max_bonus_points: number | null },
+  ): number {
+    if (!config.enabled || config.bonus_percent <= 0 || amount < config.min_topup_amount) {
+      return 0;
+    }
+    const rawBonus = Math.floor((amount * config.bonus_percent) / 100);
+    if (config.max_bonus_points && config.max_bonus_points > 0) {
+      return Math.min(rawBonus, config.max_bonus_points);
+    }
+    return rawBonus;
+  }
+
+  private async isCustomerEligibleForFirstTopupBonusInTx(
+    tx: SequelizeTransaction,
+    customerId: string,
+    excludeTopupId?: string,
+  ): Promise<boolean> {
+    const paidTopupRows = (await this.postgresProvider.rawQuery(
+      `
+        SELECT 1 FROM wallet_topup
+        WHERE customer_account_id = :customerId
+          AND status = 'PAID'
+          ${excludeTopupId ? 'AND id <> :excludeTopupId' : ''}
+        LIMIT 1
+      `,
+      {
+        replacements: excludeTopupId ? { customerId, excludeTopupId } : { customerId },
+        type: QueryTypes.SELECT,
+        transaction: tx,
+      },
+    )) as unknown as any[];
+    if (paidTopupRows?.[0]) return false;
+
+    const bonusLotRows = (await this.postgresProvider.rawQuery(
+      `
+        SELECT 1 FROM point_lot
+        WHERE source_type = 'FIRST_TOPUP_BONUS'
+          AND source_reference_id = :customerId
+        LIMIT 1
+      `,
+      {
+        replacements: { customerId },
+        type: QueryTypes.SELECT,
+        transaction: tx,
+      },
+    )) as unknown as any[];
+    return !bonusLotRows?.[0];
+  }
+
   private getCleanCommentCharLength(comment?: string | null): number {
     if (!comment) return 0;
     return comment.replace(/\s+/g, ' ').trim().length;
@@ -1339,9 +1433,20 @@ export class StorefrontService {
         { replacements: { id: customerId }, type: QueryTypes.SELECT, transaction: tx },
       )) as unknown as any[];
 
+      const bonusConfig = await this.getTopupBonusConfig(tenantId, tx);
+      const bonusEligible = await this.isCustomerEligibleForFirstTopupBonusInTx(tx, customerId);
+
       await tx.commit();
       return {
         balance: Number(accRows[0].wallet_balance || 0),
+        first_topup_bonus: {
+          enabled: bonusConfig.enabled,
+          eligible: bonusConfig.enabled && bonusEligible,
+          already_claimed: !bonusEligible,
+          bonus_percent: bonusConfig.bonus_percent,
+          min_topup_amount: bonusConfig.min_topup_amount,
+          max_bonus_points: bonusConfig.max_bonus_points,
+        },
         ledger: ledger.map((l) => ({
           ...l,
           amount: Number(l.amount),
@@ -1986,13 +2091,19 @@ export class StorefrontService {
     const isFailed = transactionStatus === 'FAILED' || transactionStatus === 'EXPIRED';
 
     if (isPaid && topup.status !== 'PAID') {
+      const customerAccountId = String(topup.customer_account_id);
+      await this.postgresProvider.rawQuery(
+        `SELECT id FROM customer_account WHERE id = :customerId FOR UPDATE`,
+        { replacements: { customerId: customerAccountId }, type: QueryTypes.SELECT, transaction: tx },
+      );
+
       await this.postgresProvider.rawQuery(
         `UPDATE wallet_topup SET status = 'PAID', paid_at = NOW(), updated_at = NOW() WHERE id = :id`,
         { replacements: { id: topup.id }, transaction: tx },
       );
 
       await this.creditWalletInTx(tx, {
-        customerId: topup.customer_account_id,
+        customerId: customerAccountId,
         amount: Number(topup.amount),
         type: 'TOPUP',
         referenceType: 'TOPUP',
@@ -2000,6 +2111,31 @@ export class StorefrontService {
         idempotencyKey: `topup:${orderId}`,
         description: `Top Up Saldo via DOKU (${orderId})`,
       });
+
+      const topupBonusCfg = await this.getTopupBonusConfig(tenantId, tx);
+      const bonusPoints = this.computeFirstTopupBonusPoints(Number(topup.amount), topupBonusCfg);
+      if (bonusPoints > 0) {
+        const eligible = await this.isCustomerEligibleForFirstTopupBonusInTx(
+          tx,
+          customerAccountId,
+          String(topup.id),
+        );
+        if (eligible) {
+          await this.creditPointLotInTx(tx, {
+            customerId: customerAccountId,
+            sourceType: 'FIRST_TOPUP_BONUS',
+            sourceReferenceId: customerAccountId,
+            multiplierChoice: 'LIFETIME',
+            amount: bonusPoints,
+            durationDays: null,
+            ledgerType: 'EARN_TOPUP_BONUS',
+            referenceType: 'TOPUP',
+            referenceId: orderId,
+            idempotencyKey: `first-topup-bonus:${customerAccountId}`,
+            description: `Bonus Top Up Pertama +${topupBonusCfg.bonus_percent}% (Poin Lifetime) via ${orderId}`,
+          });
+        }
+      }
     } else if (isFailed && topup.status !== 'PAID') {
       await this.postgresProvider.rawQuery(
         `UPDATE wallet_topup SET status = 'FAILED', updated_at = NOW() WHERE id = :id`,
@@ -2017,10 +2153,15 @@ export class StorefrontService {
       { replacements: { orderId }, type: QueryTypes.SELECT, transaction: tx },
     )) as unknown as any[];
     if (!rows?.[0]) return null;
+    const bonusRows = (await this.postgresProvider.rawQuery(
+      `SELECT amount FROM point_ledger WHERE type = 'EARN_TOPUP_BONUS' AND reference_id = :orderId LIMIT 1`,
+      { replacements: { orderId }, type: QueryTypes.SELECT, transaction: tx },
+    )) as unknown as any[];
     return {
       order_id: rows[0].payment_id,
       payment_status: rows[0].status,
       amount: Number(rows[0].amount),
+      bonus_points_granted: Number(bonusRows?.[0]?.amount || 0),
       is_topup: true,
     };
   }

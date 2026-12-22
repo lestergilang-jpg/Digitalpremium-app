@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { House, LayoutTemplate, Loader2, BookOpen, FileText, Bot, CheckCircle2, RefreshCw, Gift, Save } from 'lucide-react'
+import { House, LayoutTemplate, Loader2, BookOpen, FileText, Bot, CheckCircle2, RefreshCw, Gift, Save, Coins } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { toast } from 'sonner'
 
@@ -55,6 +55,20 @@ const DEFAULT_REVIEW_REWARD_FORM: ReviewRewardConfigForm = {
   ],
 }
 
+interface FirstTopupBonusConfigForm {
+  enabled: boolean
+  bonus_percent: number
+  min_topup_amount: number
+  max_bonus_points: number | null
+}
+
+const DEFAULT_TOPUP_BONUS_FORM: FirstTopupBonusConfigForm = {
+  enabled: true,
+  bonus_percent: 20,
+  min_topup_amount: 10000,
+  max_bonus_points: 50000,
+}
+
 function RouteComponent() {
   const auth = useAuth()
   // savedBot = apa yang sudah tersimpan di localStorage
@@ -63,6 +77,8 @@ function RouteComponent() {
   const [pendingBot, setPendingBot] = useState<string>('')
   const [rewardForm, setRewardForm] = useState<ReviewRewardConfigForm>(DEFAULT_REVIEW_REWARD_FORM)
   const [isSavingReward, setIsSavingReward] = useState(false)
+  const [topupBonusForm, setTopupBonusForm] = useState<FirstTopupBonusConfigForm>(DEFAULT_TOPUP_BONUS_FORM)
+  const [isSavingTopupBonus, setIsSavingTopupBonus] = useState(false)
 
   const settingService = SettingServiceGenerator(
     API_URL,
@@ -80,18 +96,56 @@ function RouteComponent() {
 
   useEffect(() => {
     const raw = settingsData?.STOREFRONT_REVIEW_REWARD_CONFIG
-    if (!raw) return
-    try {
-      const parsed = JSON.parse(raw)
-      setRewardForm({
-        ...DEFAULT_REVIEW_REWARD_FORM,
-        ...parsed,
-        tiers: Array.isArray(parsed?.tiers) && parsed.tiers.length > 0 ? parsed.tiers : DEFAULT_REVIEW_REWARD_FORM.tiers,
-      })
-    } catch {
-      // ignore invalid JSON
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw)
+        setRewardForm({
+          ...DEFAULT_REVIEW_REWARD_FORM,
+          ...parsed,
+          tiers: Array.isArray(parsed?.tiers) && parsed.tiers.length > 0 ? parsed.tiers : DEFAULT_REVIEW_REWARD_FORM.tiers,
+        })
+      } catch {
+        // ignore invalid JSON
+      }
+    }
+
+    const rawTopupBonus = settingsData?.STOREFRONT_TOPUP_BONUS_CONFIG
+    if (rawTopupBonus) {
+      try {
+        const parsedBonus = JSON.parse(rawTopupBonus)
+        const rawMax = parsedBonus?.max_bonus_points
+        const maxBonus =
+          rawMax === null || rawMax === '' || rawMax === undefined
+            ? rawMax === undefined
+              ? DEFAULT_TOPUP_BONUS_FORM.max_bonus_points
+              : null
+            : Number(rawMax) > 0
+              ? Math.round(Number(rawMax))
+              : null
+        setTopupBonusForm({
+          enabled: parsedBonus?.enabled === undefined ? DEFAULT_TOPUP_BONUS_FORM.enabled : Boolean(parsedBonus.enabled),
+          bonus_percent: Math.min(200, Math.max(0, Number(parsedBonus?.bonus_percent ?? DEFAULT_TOPUP_BONUS_FORM.bonus_percent))),
+          min_topup_amount: Math.max(10000, Math.round(Number(parsedBonus?.min_topup_amount ?? DEFAULT_TOPUP_BONUS_FORM.min_topup_amount))),
+          max_bonus_points: maxBonus,
+        })
+      } catch {
+        // ignore invalid JSON
+      }
     }
   }, [settingsData])
+
+  const handleSaveTopupBonus = async () => {
+    setIsSavingTopupBonus(true)
+    try {
+      await settingService.updateSetting('STOREFRONT_TOPUP_BONUS_CONFIG', JSON.stringify(topupBonusForm))
+      await refetchSettings()
+      toast.success('Pengaturan Bonus Top Up Pertama berhasil disimpan!')
+    } catch (err: any) {
+      toast.error(err.message || 'Gagal menyimpan pengaturan bonus top up')
+    } finally {
+      setIsSavingTopupBonus(false)
+    }
+  }
 
   const handleSaveReviewReward = async () => {
     setIsSavingReward(true)
@@ -441,6 +495,140 @@ function RouteComponent() {
               <Button onClick={handleSaveReviewReward} disabled={isSavingReward} className="gap-2">
                 {isSavingReward ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
                 Simpan Pengaturan Bonus Ulasan
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+
+        {hasSettingView && (
+          <Card className="mt-6">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Coins className="size-5 text-primary" />
+                Promo Bonus Top Up Pertama (Poin Lifetime)
+              </CardTitle>
+              <CardDescription>
+                Berikan bonus Poin Belanja (aktif selamanya / Lifetime) 1 kali saat customer Google melakukan top up saldo pertama kali yang sukses dibayar.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              <label className="flex items-center gap-2 text-sm font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={topupBonusForm.enabled}
+                  onChange={(e) => setTopupBonusForm({ ...topupBonusForm, enabled: e.target.checked })}
+                  className="size-4"
+                />
+                <span>Aktifkan Promo Bonus Top Up Pertama</span>
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground block mb-1">
+                    Persentase Bonus (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={200}
+                    step={1}
+                    value={topupBonusForm.bonus_percent}
+                    onChange={(e) =>
+                      setTopupBonusForm({
+                        ...topupBonusForm,
+                        bonus_percent: Math.min(200, Math.max(0, Number(e.target.value || 0))),
+                      })
+                    }
+                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground block mb-1">
+                    Minimal Top Up (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min={10000}
+                    step={5000}
+                    value={topupBonusForm.min_topup_amount}
+                    onChange={(e) =>
+                      setTopupBonusForm({
+                        ...topupBonusForm,
+                        min_topup_amount: Math.max(10000, Number(e.target.value || 10000)),
+                      })
+                    }
+                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground block mb-1">
+                    Maksimal Bonus Poin (0 = tanpa batas)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1000}
+                    value={topupBonusForm.max_bonus_points ?? 0}
+                    onChange={(e) => {
+                      const val = Math.max(0, Number(e.target.value || 0))
+                      setTopupBonusForm({
+                        ...topupBonusForm,
+                        max_bonus_points: val > 0 ? val : null,
+                      })
+                    }}
+                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-bold"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-lg border border-border bg-muted/30 text-xs text-muted-foreground space-y-1">
+                <p className="font-semibold text-foreground">Simulasi Perhitungan Promo Saat Ini:</p>
+                <p>
+                  • Top Up{' '}
+                  <span className="font-bold text-foreground">
+                    Rp {topupBonusForm.min_topup_amount.toLocaleString('id-ID')}
+                  </span>{' '}
+                  → Saldo Rp {topupBonusForm.min_topup_amount.toLocaleString('id-ID')} +{' '}
+                  <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                    +
+                    {(topupBonusForm.enabled
+                      ? topupBonusForm.max_bonus_points && topupBonusForm.max_bonus_points > 0
+                        ? Math.min(
+                            Math.floor((topupBonusForm.min_topup_amount * topupBonusForm.bonus_percent) / 100),
+                            topupBonusForm.max_bonus_points,
+                          )
+                        : Math.floor((topupBonusForm.min_topup_amount * topupBonusForm.bonus_percent) / 100)
+                      : 0
+                    ).toLocaleString('id-ID')}{' '}
+                    Poin Lifetime
+                  </span>
+                </p>
+                <p>
+                  • Top Up <span className="font-bold text-foreground">Rp 300.000</span> →{' '}
+                  <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                    +
+                    {(topupBonusForm.enabled && 300000 >= topupBonusForm.min_topup_amount
+                      ? topupBonusForm.max_bonus_points && topupBonusForm.max_bonus_points > 0
+                        ? Math.min(
+                            Math.floor((300000 * topupBonusForm.bonus_percent) / 100),
+                            topupBonusForm.max_bonus_points,
+                          )
+                        : Math.floor((300000 * topupBonusForm.bonus_percent) / 100)
+                      : 0
+                    ).toLocaleString('id-ID')}{' '}
+                    Poin Lifetime
+                  </span>
+                  {topupBonusForm.max_bonus_points
+                    ? ` (dibatasi maks. ${topupBonusForm.max_bonus_points.toLocaleString('id-ID')} Poin)`
+                    : ' (tanpa batas maksimal)'}
+                </p>
+              </div>
+
+              <Button onClick={handleSaveTopupBonus} disabled={isSavingTopupBonus} className="gap-2">
+                {isSavingTopupBonus ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
+                Simpan Promo Top Up Pertama
               </Button>
             </CardContent>
           </Card>
