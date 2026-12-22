@@ -1,8 +1,8 @@
 'use client'
 
-import { useState, use } from 'react'
+import { useState, use, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Zap, ArrowRight, Loader2, Sparkles, ShieldCheck, MessageSquare, Layers, Check, ShoppingCart, Star, Gift } from 'lucide-react'
+import { ArrowLeft, Zap, ArrowRight, Loader2, Sparkles, ShieldCheck, MessageSquare, Layers, Check, ShoppingCart, Star, Gift, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useProducts, Product, ProductVariant } from '@/hooks/use-products'
 import { PublicBundle, useBundles } from '@/hooks/use-bundles'
 import { useCart } from '@/hooks/use-cart'
@@ -20,7 +20,8 @@ import { api } from '@/lib/api'
 import { toast } from 'sonner'
 import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
-import { useEffect } from 'react'
+
+const REVIEWS_PER_PAGE = 6
 
 declare global {
   interface Window {
@@ -46,8 +47,15 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
   const [selectedBundle, setSelectedBundle] = useState<PublicBundle | null>(null)
   const [isBundleModalOpen, setIsBundleModalOpen] = useState(false)
   const [isVariantShaking, setIsVariantShaking] = useState(false)
-  const [reviewsData, setReviewsData] = useState<{ summary: any; reviews: any[] } | null>(null)
+  const [reviewsData, setReviewsData] = useState<{
+    summary: any
+    pagination?: { total: number; limit: number; offset: number }
+    reviews: any[]
+  } | null>(null)
   const [ratingFilter, setRatingFilter] = useState<number | null>(null)
+  const [reviewsPage, setReviewsPage] = useState(1)
+  const [isReviewsLoading, setIsReviewsLoading] = useState(false)
+  const reviewsSectionRef = useRef<HTMLElement | null>(null)
   const { addItem } = useCart()
   const { data: rewardConfig } = useReviewRewardConfig(tenantId)
 
@@ -57,13 +65,46 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
 
   useEffect(() => {
     if (!product?.id) return
+    let active = true
+    setIsReviewsLoading(true)
     api
       .get(`/public/products/${product.id}/reviews`, {
-        params: ratingFilter ? { rating: ratingFilter } : undefined,
+        params: {
+          ...(ratingFilter ? { rating: ratingFilter } : {}),
+          limit: REVIEWS_PER_PAGE,
+          offset: (reviewsPage - 1) * REVIEWS_PER_PAGE,
+        },
       })
-      .then((res) => setReviewsData(res.data))
+      .then((res) => {
+        if (active) setReviewsData(res.data)
+      })
       .catch(() => {})
-  }, [product?.id, ratingFilter])
+      .finally(() => {
+        if (active) setIsReviewsLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [product?.id, ratingFilter, reviewsPage])
+
+  const totalFilteredReviews =
+    reviewsData?.pagination?.total ??
+    (ratingFilter ? reviewsData?.summary?.breakdown?.[ratingFilter] : reviewsData?.summary?.total_reviews) ??
+    reviewsData?.reviews?.length ??
+    0
+  const totalReviewPages = Math.max(1, Math.ceil(totalFilteredReviews / REVIEWS_PER_PAGE))
+
+  const handleChangeRatingFilter = (nextRating: number | null) => {
+    setRatingFilter(nextRating)
+    setReviewsPage(1)
+  }
+
+  const handleChangeReviewsPage = (nextPage: number) => {
+    const clamped = Math.min(totalReviewPages, Math.max(1, nextPage))
+    if (clamped === reviewsPage) return
+    setReviewsPage(clamped)
+    reviewsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
 
   // Auto-select variant from query param
   useEffect(() => {
@@ -504,7 +545,7 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
         </div>
 
         {/* Verified Reviews Section */}
-        <section className="mt-20 pt-14 border-t border-border space-y-8">
+        <section ref={reviewsSectionRef} className="mt-20 pt-14 border-t border-border space-y-8 scroll-mt-28">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
               <h2 className="text-2xl md:text-3xl font-black text-foreground tracking-tight">
@@ -532,34 +573,46 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={() => setRatingFilter(null)}
+              onClick={() => handleChangeRatingFilter(null)}
               className={`px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer ${
                 ratingFilter === null ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground'
               }`}
             >
-              Semua
+              Semua{reviewsData?.summary?.total_reviews ? ` (${reviewsData.summary.total_reviews})` : ''}
             </button>
-            {[5, 4, 3, 2, 1].map((s) => (
-              <button
-                key={s}
-                type="button"
-                onClick={() => setRatingFilter(s)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-bold border flex items-center gap-1 cursor-pointer ${
-                  ratingFilter === s ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground'
-                }`}
-              >
-                <Star className="size-3 fill-amber-500 text-amber-500" /> {s}
-              </button>
-            ))}
+            {[5, 4, 3, 2, 1].map((s) => {
+              const starCount = reviewsData?.summary?.breakdown?.[s]
+              return (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => handleChangeRatingFilter(s)}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold border flex items-center gap-1 cursor-pointer ${
+                    ratingFilter === s ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground'
+                  }`}
+                >
+                  <Star className="size-3 fill-amber-500 text-amber-500" /> {s}
+                  {typeof starCount === 'number' && starCount > 0 && (
+                    <span className="opacity-75">({starCount})</span>
+                  )}
+                </button>
+              )
+            })}
           </div>
 
-          {!reviewsData || reviewsData.reviews.length === 0 ? (
+          {isReviewsLoading && !reviewsData ? (
+            <div className="rounded-3xl border border-border bg-muted/20 p-10 flex items-center justify-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin text-primary" />
+              <span>Memuat ulasan...</span>
+            </div>
+          ) : !reviewsData || reviewsData.reviews.length === 0 ? (
             <div className="rounded-3xl border border-border bg-muted/20 p-10 text-center text-sm text-muted-foreground">
               Belum ada ulasan pada filter ini.
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {reviewsData.reviews.map((rev) => (
+            <div className="space-y-6">
+              <div className={`grid grid-cols-1 md:grid-cols-2 gap-5 transition-opacity ${isReviewsLoading ? 'opacity-60' : 'opacity-100'}`}>
+                {reviewsData.reviews.slice(0, REVIEWS_PER_PAGE).map((rev) => (
                 <div key={rev.id} className="rounded-2xl border border-border bg-background p-6 space-y-3">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
@@ -615,6 +668,78 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
                   )}
                 </div>
               ))}
+              </div>
+
+              {totalReviewPages > 1 && (
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+                  <p className="text-xs text-muted-foreground">
+                    Menampilkan{' '}
+                    <span className="font-bold text-foreground">
+                      {(reviewsPage - 1) * REVIEWS_PER_PAGE + 1}–
+                      {Math.min(reviewsPage * REVIEWS_PER_PAGE, totalFilteredReviews)}
+                    </span>{' '}
+                    dari <span className="font-bold text-foreground">{totalFilteredReviews}</span> ulasan
+                  </p>
+
+                  <div className="flex items-center gap-1.5 flex-wrap justify-center">
+                    <button
+                      type="button"
+                      disabled={reviewsPage <= 1 || isReviewsLoading}
+                      onClick={() => handleChangeReviewsPage(reviewsPage - 1)}
+                      className="size-9 rounded-xl border border-border bg-background hover:bg-muted text-foreground flex items-center justify-center disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                      aria-label="Halaman ulasan sebelumnya"
+                    >
+                      <ChevronLeft className="size-4" />
+                    </button>
+
+                    {(() => {
+                      const pages: (number | 'ellipsis')[] = []
+                      if (totalReviewPages <= 7) {
+                        for (let i = 1; i <= totalReviewPages; i++) pages.push(i)
+                      } else {
+                        pages.push(1)
+                        if (reviewsPage > 3) pages.push('ellipsis')
+                        const start = Math.max(2, reviewsPage - 1)
+                        const end = Math.min(totalReviewPages - 1, reviewsPage + 1)
+                        for (let i = start; i <= end; i++) pages.push(i)
+                        if (reviewsPage < totalReviewPages - 2) pages.push('ellipsis')
+                        pages.push(totalReviewPages)
+                      }
+                      return pages.map((p, idx) =>
+                        p === 'ellipsis' ? (
+                          <span key={`e-${idx}`} className="px-1.5 text-xs text-muted-foreground">
+                            ...
+                          </span>
+                        ) : (
+                          <button
+                            key={p}
+                            type="button"
+                            disabled={isReviewsLoading}
+                            onClick={() => handleChangeReviewsPage(p)}
+                            className={`min-w-9 h-9 px-2.5 rounded-xl text-xs font-black border transition-colors cursor-pointer ${
+                              reviewsPage === p
+                                ? 'border-primary bg-primary text-primary-foreground shadow-sm'
+                                : 'border-border bg-background hover:bg-muted text-foreground'
+                            }`}
+                          >
+                            {p}
+                          </button>
+                        ),
+                      )
+                    })()}
+
+                    <button
+                      type="button"
+                      disabled={reviewsPage >= totalReviewPages || isReviewsLoading}
+                      onClick={() => handleChangeReviewsPage(reviewsPage + 1)}
+                      className="size-9 rounded-xl border border-border bg-background hover:bg-muted text-foreground flex items-center justify-center disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                      aria-label="Halaman ulasan berikutnya"
+                    >
+                      <ChevronRight className="size-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </section>

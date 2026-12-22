@@ -3681,7 +3681,15 @@ export class StorefrontService {
     return map;
   }
 
-  async getProductReviews(tenantId: string, productId: string, ratingFilter?: number) {
+  async getProductReviews(
+    tenantId: string,
+    productId: string,
+    ratingFilter?: number,
+    limit = 50,
+    offset = 0,
+  ) {
+    const safeLimit = Math.min(50, Math.max(1, Math.round(Number(limit) || 6)));
+    const safeOffset = Math.max(0, Math.round(Number(offset) || 0));
     const tx = await this.postgresProvider.transaction();
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
@@ -3703,9 +3711,8 @@ export class StorefrontService {
         { replacements: { productId }, type: QueryTypes.SELECT, transaction: tx },
       )) as unknown as any[];
 
-      const ratingClause = ratingFilter && ratingFilter >= 1 && ratingFilter <= 5
-        ? `AND pr.rating = :ratingFilter`
-        : '';
+      const hasRatingFilter = Boolean(ratingFilter && ratingFilter >= 1 && ratingFilter <= 5);
+      const ratingClause = hasRatingFilter ? `AND pr.rating = :ratingFilter` : '';
 
       const reviewRows = (await this.postgresProvider.rawQuery(
         `
@@ -3726,10 +3733,15 @@ export class StorefrontService {
           LEFT JOIN product_variant pv ON pv.id = pr.product_variant_id
           WHERE pr.product_id = :productId AND pr.is_hidden = FALSE ${ratingClause}
           ORDER BY pr.created_at DESC
-          LIMIT 50
+          LIMIT :limit OFFSET :offset
         `,
         {
-          replacements: { productId, ...(ratingFilter ? { ratingFilter } : {}) },
+          replacements: {
+            productId,
+            limit: safeLimit,
+            offset: safeOffset,
+            ...(hasRatingFilter ? { ratingFilter } : {}),
+          },
           type: QueryTypes.SELECT,
           transaction: tx,
         },
@@ -3737,17 +3749,27 @@ export class StorefrontService {
 
       await tx.commit();
       const s = summaryRows?.[0] || {};
+      const breakdown: Record<number, number> = {
+        5: Number(s.star_5 || 0),
+        4: Number(s.star_4 || 0),
+        3: Number(s.star_3 || 0),
+        2: Number(s.star_2 || 0),
+        1: Number(s.star_1 || 0),
+      };
+      const filteredTotal = hasRatingFilter
+        ? Number(breakdown[ratingFilter as number] || 0)
+        : Number(s.total_reviews || 0);
+
       return {
         summary: {
           avg_rating: Number(s.avg_rating || 0),
           total_reviews: Number(s.total_reviews || 0),
-          breakdown: {
-            5: Number(s.star_5 || 0),
-            4: Number(s.star_4 || 0),
-            3: Number(s.star_3 || 0),
-            2: Number(s.star_2 || 0),
-            1: Number(s.star_1 || 0),
-          },
+          breakdown,
+        },
+        pagination: {
+          total: filteredTotal,
+          limit: safeLimit,
+          offset: safeOffset,
         },
         reviews: reviewRows.map((r) => ({
           id: r.id,

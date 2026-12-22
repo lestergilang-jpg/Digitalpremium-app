@@ -255,10 +255,20 @@ export class StorefrontPublicController {
     @Headers() headers: Record<string, any>,
     @Param('productId') productId: string,
     @Query('rating') rating?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
   ) {
     const tenantId = await this.tenantResolver.resolveTenantId(headers);
     const parsedRating = rating ? Number(rating) : undefined;
-    return this.storefrontService.getProductReviews(tenantId, productId, parsedRating);
+    const parsedLimit = limit ? Math.min(50, Math.max(1, Number(limit) || 6)) : 50;
+    const parsedOffset = offset ? Math.max(0, Number(offset) || 0) : 0;
+    return this.storefrontService.getProductReviews(
+      tenantId,
+      productId,
+      parsedRating,
+      parsedLimit,
+      parsedOffset,
+    );
   }
 
   @Get('reviews/testimonials')
