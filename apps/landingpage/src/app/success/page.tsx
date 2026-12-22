@@ -2,17 +2,19 @@
 
 import { useSearchParams } from 'next/navigation'
 import { motion } from 'framer-motion'
-import { Copy, Home, MessageSquare, Loader2, Zap, BadgeCheck, Layers, Check } from 'lucide-react'
+import { Copy, Home, MessageSquare, Loader2, Zap, BadgeCheck, Layers, Check, Wallet, Sparkles, ShoppingBag } from 'lucide-react'
 import Link from 'next/link'
 import { toast } from 'sonner'
-import { Suspense, useState, useEffect } from 'react'
+import { Suspense, useState, useEffect, useRef } from 'react'
 import { Navbar } from '@/components/navbar'
 import { Footer } from '@/components/footer'
 import { api } from '@/lib/api'
+import { formatCurrency } from '@/lib/format'
 import { AlertCircle } from 'lucide-react'
 import { useNotification } from '@/hooks/use-notification'
 import { useSettings } from '@/hooks/use-settings'
 import { useTenant } from '@/hooks/use-tenant'
+import { useCustomerAuth } from '@/hooks/use-customer-auth'
 
 function SuccessContent() {
   const { tenantId } = useTenant()
@@ -31,21 +33,60 @@ function SuccessContent() {
   const [voucherData, setVoucherData] = useState<any>(null)
   const [bundleOrderData, setBundleOrderData] = useState<any>(null)
   const [bundleItems, setBundleItems] = useState<any[]>([])
+  const [topupData, setTopupData] = useState<{
+    order_id: string
+    amount: number
+    bonus_points_granted: number
+    paid_at?: string | null
+  } | null>(null)
   const [isChecking, setIsChecking] = useState(false)
   const [isClaiming, setIsClaiming] = useState(false)
   const [claimingItemCode, setClaimingItemCode] = useState<string | null>(null)
   const { addNotification, removePendingByOrderId, markVoucherAsClaimed } = useNotification()
+  const { refreshProfile } = useCustomerAuth()
+  const topupHandledRef = useRef<string | null>(null)
 
   // Polling for payment status if only orderId is present
   useEffect(() => {
-    if (orderId && !code) {
+    if (orderId && !code && !topupData) {
       setIsChecking(true)
+      let active = true
 
       // Check immediately on mount first
       const checkStatus = async () => {
         try {
           const res = await api.get(`/public/payment/status/${orderId}`)
+          if (!active) return true
           if (res.data.payment_status === 'PAID') {
+            if (res.data?.is_topup) {
+              const confirmedTopup = {
+                order_id: res.data.order_id || orderId,
+                amount: Number(res.data.amount || 0),
+                bonus_points_granted: Number(res.data.bonus_points_granted || 0),
+                paid_at: res.data.paid_at || null,
+              }
+              setTopupData(confirmedTopup)
+              setIsChecking(false)
+              if (topupHandledRef.current !== confirmedTopup.order_id) {
+                topupHandledRef.current = confirmedTopup.order_id
+                removePendingByOrderId(confirmedTopup.order_id)
+                refreshProfile().catch(() => {})
+                addNotification({
+                  type: 'success',
+                  title: 'Top Up Saldo Berhasil!',
+                  message:
+                    confirmedTopup.bonus_points_granted > 0
+                      ? `Saldo ${formatCurrency(confirmedTopup.amount)} + Bonus ${confirmedTopup.bonus_points_granted.toLocaleString('id-ID')} Poin Lifetime masuk.`
+                      : `Saldo ${formatCurrency(confirmedTopup.amount)} telah ditambahkan ke dompet.`,
+                  data: {
+                    orderId: confirmedTopup.order_id,
+                    productName: 'Top Up Saldo Dompet',
+                    price: confirmedTopup.amount,
+                  },
+                })
+              }
+              return true
+            }
             setCode(res.data.voucher_code)
             setIsChecking(false)
             return true
@@ -59,21 +100,24 @@ function SuccessContent() {
       let interval: NodeJS.Timeout
 
       checkStatus().then((done) => {
-        if (!done) {
+        if (active && !done) {
           // If not confirmed yet, poll every 1 second
           interval = setInterval(async () => {
             const confirmed = await checkStatus()
             if (confirmed) {
               clearInterval(interval)
-              toast.success('Pembayaran terkonfirmasi!')
+              toast.success('Pembayaran terkonfirmasi!', { id: `payment-confirmed-${orderId}` })
             }
           }, 1000)
         }
       })
 
-      return () => clearInterval(interval)
+      return () => {
+        active = false
+        clearInterval(interval)
+      }
     }
-  }, [orderId, code])
+  }, [orderId, code, topupData])
 
   // Fetch voucher / bundle details once code is available
   useEffect(() => {
@@ -199,13 +243,74 @@ function SuccessContent() {
           </div>
           
           <h1 className="text-3xl md:text-4xl font-black mb-8 text-foreground tracking-tight text-center">
-            Pembayaran<br/>Berhasil
+            {topupData ? (
+              <>Top Up Saldo<br/>Berhasil</>
+            ) : orderId?.startsWith('TOPUP-') ? (
+              <>Memeriksa<br/>Top Up</>
+            ) : (
+              <>Pembayaran<br/>Berhasil</>
+            )}
           </h1>
 
           <hr className="border-border mb-8" />
 
-          {/* Voucher / Bundle Code Section */}
-          {bundleOrderData && bundleItems.length > 0 ? (
+          {/* Top Up Success Section */}
+          {topupData ? (
+            <div className="flex flex-col items-center justify-center mb-8 space-y-5">
+              <div className="w-full max-w-md rounded-2xl border border-border bg-muted/40 p-6 space-y-3">
+                <p className="text-[11px] uppercase tracking-widest text-muted-foreground font-bold">
+                  Saldo Dompet Masuk
+                </p>
+                <p className="text-3xl md:text-4xl font-black text-primary tracking-tight">
+                  {formatCurrency(topupData.amount)}
+                </p>
+
+                {topupData.bonus_points_granted > 0 && (
+                  <div className="mt-2 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs font-black">
+                    <Sparkles className="size-4 shrink-0" />
+                    <span>
+                      + Bonus {topupData.bonus_points_granted.toLocaleString('id-ID')} Poin Lifetime!
+                    </span>
+                  </div>
+                )}
+
+                <div className="pt-3 border-t border-border/70 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>No. Invoice</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono font-bold text-foreground">{topupData.order_id}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(topupData.order_id)
+                        toast.success('Nomor invoice disalin!')
+                      }}
+                      className="p-1 text-primary hover:bg-primary/10 rounded-lg transition-colors cursor-pointer"
+                      title="Salin Nomor Invoice"
+                    >
+                      <Copy className="size-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="w-full max-w-md grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Link
+                  href="/account?tab=wallet"
+                  className="py-3.5 px-5 bg-primary hover:bg-primary/90 text-primary-foreground font-bold rounded-xl transition-all duration-300 shadow-md flex items-center justify-center gap-2 text-sm"
+                >
+                  <Wallet className="size-4" />
+                  Cek Dompet &amp; Poin
+                </Link>
+                <Link
+                  href="/product"
+                  className="py-3.5 px-5 bg-background hover:bg-muted text-foreground border border-border font-bold rounded-xl transition-all duration-300 flex items-center justify-center gap-2 text-sm"
+                >
+                  <ShoppingBag className="size-4" />
+                  Belanja Sekarang
+                </Link>
+              </div>
+            </div>
+          ) : bundleOrderData && bundleItems.length > 0 ? (
             <div className="flex flex-col items-center justify-center mb-6 space-y-5">
               <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-primary/10 border border-primary/20 text-xs font-bold text-primary uppercase tracking-wider">
                 <Layers className="size-3.5" />
@@ -304,6 +409,12 @@ function SuccessContent() {
                 </Link>
               )}
             </div>
+          ) : orderId?.startsWith('TOPUP-') && !topupData ? (
+            <div className="flex flex-col items-center justify-center py-8 mb-6 space-y-3">
+              <Loader2 className="size-8 text-primary animate-spin" />
+              <p className="text-sm font-bold text-foreground">Mengonfirmasi pembayaran Top Up Anda...</p>
+              <p className="text-xs text-muted-foreground font-mono">{orderId}</p>
+            </div>
           ) : (
             <div className="flex flex-col items-center justify-center mb-6">
               <p className="text-xs uppercase tracking-widest text-slate-500 font-bold mb-2">
@@ -339,9 +450,11 @@ function SuccessContent() {
             </div>
           )}
 
-          <p className="text-sm text-slate-500 mb-10 font-medium px-4 text-center">
-            simpan kode voucher ini untuk Akses Akun dan Kode OTP Email
-          </p>
+          {!topupData && !orderId?.startsWith('TOPUP-') && (
+            <p className="text-sm text-slate-500 mb-10 font-medium px-4 text-center">
+              simpan kode voucher ini untuk Akses Akun dan Kode OTP Email
+            </p>
+          )}
 
           {activeExpiredAt && (
             <div className="mb-6 p-4 bg-orange-50 border border-orange-200 rounded-xl flex items-start gap-3 text-left">

@@ -2017,7 +2017,7 @@ export class StorefrontService {
     let paymentUrl = '';
     try {
       const tenantBaseUrl = await this.getTenantBaseUrl(tenantId);
-      const callbackUrl = `${tenantBaseUrl}/account?tab=wallet&topup_order_id=${encodeURIComponent(paymentId)}`;
+      const callbackUrl = `${tenantBaseUrl}/success?order_id=${encodeURIComponent(paymentId)}`;
       const dokuRes = await requestDokuCheckoutUrl(
         this.configService,
         {
@@ -2162,6 +2162,7 @@ export class StorefrontService {
       payment_status: rows[0].status,
       amount: Number(rows[0].amount),
       bonus_points_granted: Number(bonusRows?.[0]?.amount || 0),
+      paid_at: rows[0].paid_at || null,
       is_topup: true,
     };
   }

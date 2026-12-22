@@ -23,7 +23,7 @@ import {
   Wallet,
 } from 'lucide-react'
 import Link from 'next/link'
-import { useSearchParams } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Footer } from '@/components/footer'
@@ -45,8 +45,10 @@ const QUICK_REVIEW_TAGS = ['Proses Instan', 'Harga Termurah', 'Akun Stabil', 'Se
 const ORDERS_PER_PAGE = 10
 
 function AccountContent() {
+  const router = useRouter()
   const searchParams = useSearchParams()
   const { customer, isLoading: authLoading, refreshProfile, updateProfile, logout } = useCustomerAuth()
+  const handledTopupRef = useRef<string | null>(null)
 
   const initialTab =
     (searchParams.get('tab') as 'orders' | 'wallet' | 'points' | 'level' | 'profile') || 'orders'
@@ -216,10 +218,12 @@ function AccountContent() {
     }
   }, [customer, loadAccountData])
 
-  // Poll topup return from DOKU
+  // Poll topup return from DOKU (legacy callback URL support, deduplicated)
   useEffect(() => {
     const topupOrderId = searchParams.get('topup_order_id')
     if (!topupOrderId || !customer) return
+    if (handledTopupRef.current === topupOrderId) return
+    handledTopupRef.current = topupOrderId
     setActiveTab('wallet')
     let active = true
     ;(async () => {
@@ -231,8 +235,12 @@ function AccountContent() {
             grantedBonus > 0
               ? `Top up saldo berhasil + Bonus ${grantedBonus.toLocaleString('id-ID')} Poin Lifetime masuk!`
               : 'Top up saldo berhasil masuk!',
+            { id: `topup-paid-${topupOrderId}` },
           )
           await Promise.all([refreshProfile(), loadAccountData()])
+          if (active) {
+            router.replace('/account?tab=wallet', { scroll: false })
+          }
         }
       } catch {
         // ignore
@@ -241,7 +249,8 @@ function AccountContent() {
     return () => {
       active = false
     }
-  }, [searchParams, customer, refreshProfile, loadAccountData])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, customer?.id])
 
   const handleTopup = async () => {
     if (topupAmount < 10000) {
