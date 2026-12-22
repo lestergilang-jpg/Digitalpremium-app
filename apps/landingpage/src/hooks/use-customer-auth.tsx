@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { api, CUSTOMER_TOKEN_STORAGE_KEY } from '@/lib/api'
 import type { EvaluatedCustomerLevel } from '@/lib/member-level'
+import type { AuthConfigWithMemberPopup } from '@/lib/popup-gate'
 import { useTenant } from '@/hooks/use-tenant'
 
 export interface CustomerProfile {
@@ -26,11 +27,7 @@ export interface CustomerProfile {
   synced_orders_count?: number
 }
 
-interface GoogleAuthConfig {
-  google_enabled: boolean
-  google_client_id: string | null
-  oauth_redirect_enabled: boolean
-}
+type GoogleAuthConfig = AuthConfigWithMemberPopup
 
 interface CustomerAuthContextValue {
   customer: CustomerProfile | null
@@ -125,7 +122,10 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
     }
     ;(async () => {
       try {
-        const cfgRes = await api.get<GoogleAuthConfig>('/public/customer/auth/config')
+        const cfgRes = await api.get<GoogleAuthConfig>('/public/customer/auth/config', {
+          params: tenantId ? { tenant: tenantId, _t: Date.now() } : { _t: Date.now() },
+          headers: tenantId ? { 'x-tenant-id': tenantId } : undefined,
+        })
         if (active) setAuthConfig(cfgRes.data)
       } catch {
         // ignore config errors

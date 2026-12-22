@@ -452,13 +452,100 @@ export class StorefrontService {
 
   // ─── GOOGLE AUTH ────────────────────────────────────────────────────────────
 
-  getAuthConfig() {
+  async getMemberPopupConfig(
+    tenantId?: string | null,
+    tx?: SequelizeTransaction,
+  ): Promise<{
+    enabled: boolean;
+    delay_ms: number;
+    cooldown_hours: number;
+    title: string;
+    subtitle: string;
+    cta_label: string;
+    dismiss_label: string;
+  }> {
+    const defaults = {
+      enabled: true,
+      delay_ms: 500,
+      cooldown_hours: 0,
+      title: 'Masuk Member, Checkout Lebih Murah!',
+      subtitle: 'Cukup 1 klik pakai Google untuk buka semua diskon:',
+      cta_label: 'Masuk Google & Dapat Diskon',
+      dismiss_label: 'Gamau diskon, saya mau order sebagai tamu aja',
+    };
+    if (!tenantId) return defaults;
+    try {
+      const rows = (await this.postgresProvider.rawQuery(
+        `SELECT value FROM "${tenantId}"."tenant_setting" WHERE key = 'STOREFRONT_MEMBER_POPUP_CONFIG' LIMIT 1`,
+        { type: QueryTypes.SELECT, ...(tx ? { transaction: tx } : {}) },
+      )) as unknown as any[];
+      const raw = rows?.[0]?.value;
+      if (!raw) return defaults;
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      return {
+        enabled: parsed?.enabled === undefined ? defaults.enabled : Boolean(parsed.enabled),
+        delay_ms: Math.min(10000, Math.max(0, Math.round(Number(parsed?.delay_ms ?? defaults.delay_ms)))),
+        cooldown_hours: Math.min(720, Math.max(0, Math.round(Number(parsed?.cooldown_hours ?? defaults.cooldown_hours)))),
+        title: String(parsed?.title || '').trim() || defaults.title,
+        subtitle: String(parsed?.subtitle || '').trim() || defaults.subtitle,
+        cta_label: String(parsed?.cta_label || '').trim() || defaults.cta_label,
+        dismiss_label: String(parsed?.dismiss_label || '').trim() || defaults.dismiss_label,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  async getAuthConfig(tenantId?: string | null) {
     const clientId = process.env.GOOGLE_CLIENT_ID?.trim() || null;
     const hasSecret = Boolean(process.env.GOOGLE_CLIENT_SECRET?.trim());
+    const memberPopup = await this.getMemberPopupConfig(tenantId);
+
+    let topupBonusEnabled = true;
+    let topupBonusPercent = 20;
+    let topupMaxBonusPoints: number | null = 50000;
+    let maxMemberDiscountPercent = 2;
+    let reviewBonusEnabled = true;
+    let firstReviewBonus = 500;
+
+    if (tenantId) {
+      const [topupBonus, reviewReward] = await Promise.all([
+        this.getTopupBonusConfig(tenantId),
+        this.getReviewRewardConfig(tenantId),
+      ]);
+      topupBonusEnabled = topupBonus.enabled;
+      topupBonusPercent = topupBonus.bonus_percent;
+      topupMaxBonusPoints = topupBonus.max_bonus_points;
+      reviewBonusEnabled = reviewReward.enabled;
+      firstReviewBonus = reviewReward.first_review_bonus;
+
+      try {
+        const levelRows = (await this.postgresProvider.rawQuery(
+          `SELECT COALESCE(MAX(discount_percent), 0) AS max_discount FROM "${tenantId}"."member_level" WHERE is_active = TRUE`,
+          { type: QueryTypes.SELECT },
+        )) as unknown as any[];
+        const dbMax = Number(levelRows?.[0]?.max_discount ?? 0);
+        if (Number.isFinite(dbMax) && dbMax > 0) {
+          maxMemberDiscountPercent = dbMax;
+        }
+      } catch {
+        // fallback if member_level table not yet created
+      }
+    }
+
     return {
       google_enabled: Boolean(clientId),
       google_client_id: clientId,
       oauth_redirect_enabled: Boolean(clientId && hasSecret),
+      member_popup: memberPopup,
+      member_benefits: {
+        topup_bonus_enabled: topupBonusEnabled,
+        topup_bonus_percent: topupBonusPercent,
+        topup_max_bonus_points: topupMaxBonusPoints,
+        max_member_discount_percent: maxMemberDiscountPercent,
+        review_bonus_enabled: reviewBonusEnabled,
+        first_review_bonus: firstReviewBonus,
+      },
     };
   }
 

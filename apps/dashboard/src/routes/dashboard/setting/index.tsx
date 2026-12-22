@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { House, LayoutTemplate, Loader2, BookOpen, FileText, Bot, CheckCircle2, RefreshCw, Gift, Save, Coins } from 'lucide-react'
+import { House, LayoutTemplate, Loader2, BookOpen, FileText, Bot, CheckCircle2, RefreshCw, Gift, Save, Coins, Sparkles } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { toast } from 'sonner'
 
@@ -69,6 +69,26 @@ const DEFAULT_TOPUP_BONUS_FORM: FirstTopupBonusConfigForm = {
   max_bonus_points: 50000,
 }
 
+interface MemberPopupConfigForm {
+  enabled: boolean
+  delay_ms: number
+  cooldown_hours: number
+  title: string
+  subtitle: string
+  cta_label: string
+  dismiss_label: string
+}
+
+const DEFAULT_MEMBER_POPUP_FORM: MemberPopupConfigForm = {
+  enabled: true,
+  delay_ms: 500,
+  cooldown_hours: 0,
+  title: 'Masuk Member, Checkout Lebih Murah!',
+  subtitle: 'Cukup 1 klik pakai Google untuk buka semua diskon:',
+  cta_label: 'Masuk Google & Dapat Diskon',
+  dismiss_label: 'Gamau diskon, saya mau order sebagai tamu aja',
+}
+
 function RouteComponent() {
   const auth = useAuth()
   // savedBot = apa yang sudah tersimpan di localStorage
@@ -79,6 +99,8 @@ function RouteComponent() {
   const [isSavingReward, setIsSavingReward] = useState(false)
   const [topupBonusForm, setTopupBonusForm] = useState<FirstTopupBonusConfigForm>(DEFAULT_TOPUP_BONUS_FORM)
   const [isSavingTopupBonus, setIsSavingTopupBonus] = useState(false)
+  const [memberPopupForm, setMemberPopupForm] = useState<MemberPopupConfigForm>(DEFAULT_MEMBER_POPUP_FORM)
+  const [isSavingMemberPopup, setIsSavingMemberPopup] = useState(false)
 
   const settingService = SettingServiceGenerator(
     API_URL,
@@ -132,7 +154,38 @@ function RouteComponent() {
         // ignore invalid JSON
       }
     }
+
+    const rawMemberPopup = settingsData?.STOREFRONT_MEMBER_POPUP_CONFIG
+    if (rawMemberPopup) {
+      try {
+        const parsedPopup = JSON.parse(rawMemberPopup)
+        setMemberPopupForm({
+          enabled: parsedPopup?.enabled === undefined ? DEFAULT_MEMBER_POPUP_FORM.enabled : Boolean(parsedPopup.enabled),
+          delay_ms: Math.min(10000, Math.max(0, Math.round(Number(parsedPopup?.delay_ms ?? DEFAULT_MEMBER_POPUP_FORM.delay_ms)))),
+          cooldown_hours: Math.min(720, Math.max(0, Math.round(Number(parsedPopup?.cooldown_hours ?? DEFAULT_MEMBER_POPUP_FORM.cooldown_hours)))),
+          title: String(parsedPopup?.title || '').trim() || DEFAULT_MEMBER_POPUP_FORM.title,
+          subtitle: String(parsedPopup?.subtitle || '').trim() || DEFAULT_MEMBER_POPUP_FORM.subtitle,
+          cta_label: String(parsedPopup?.cta_label || '').trim() || DEFAULT_MEMBER_POPUP_FORM.cta_label,
+          dismiss_label: String(parsedPopup?.dismiss_label || '').trim() || DEFAULT_MEMBER_POPUP_FORM.dismiss_label,
+        })
+      } catch {
+        // ignore invalid JSON
+      }
+    }
   }, [settingsData])
+
+  const handleSaveMemberPopup = async () => {
+    setIsSavingMemberPopup(true)
+    try {
+      await settingService.updateSetting('STOREFRONT_MEMBER_POPUP_CONFIG', JSON.stringify(memberPopupForm))
+      await refetchSettings()
+      toast.success('Pengaturan Popup Ajakan Member berhasil disimpan!')
+    } catch (err: any) {
+      toast.error(err.message || 'Gagal menyimpan pengaturan popup member')
+    } finally {
+      setIsSavingMemberPopup(false)
+    }
+  }
 
   const handleSaveTopupBonus = async () => {
     setIsSavingTopupBonus(true)
@@ -629,6 +682,126 @@ function RouteComponent() {
               <Button onClick={handleSaveTopupBonus} disabled={isSavingTopupBonus} className="gap-2">
                 {isSavingTopupBonus ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
                 Simpan Promo Top Up Pertama
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+
+        {hasSettingView && (
+          <Card className="mt-6">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Sparkles className="size-5 text-primary" />
+                Popup Ajakan Gabung Member (Storefront)
+              </CardTitle>
+              <CardDescription>
+                Muncul otomatis sebagai popup utama bagi pengunjung yang belum login Google. Popup Flash Sale baru akan tampil setelah pengunjung menutup popup ini atau jika sudah login.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              <label className="flex items-center gap-2 text-sm font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={memberPopupForm.enabled}
+                  onChange={(e) => setMemberPopupForm({ ...memberPopupForm, enabled: e.target.checked })}
+                  className="size-4"
+                />
+                <span>Aktifkan Popup Utama Ajakan Login Member (untuk Guest)</span>
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground block mb-1">
+                    Delay Muncul (ms)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10000}
+                    step={100}
+                    value={memberPopupForm.delay_ms}
+                    onChange={(e) =>
+                      setMemberPopupForm({
+                        ...memberPopupForm,
+                        delay_ms: Math.min(10000, Math.max(0, Number(e.target.value || 0))),
+                      })
+                    }
+                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground block mb-1">
+                    Cooldown Setelah Ditolak (Jam, 0 = per sesi browser)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={720}
+                    step={1}
+                    value={memberPopupForm.cooldown_hours}
+                    onChange={(e) =>
+                      setMemberPopupForm({
+                        ...memberPopupForm,
+                        cooldown_hours: Math.min(720, Math.max(0, Number(e.target.value || 0))),
+                      })
+                    }
+                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-bold"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground block mb-1">Judul Popup</label>
+                  <input
+                    type="text"
+                    value={memberPopupForm.title}
+                    onChange={(e) => setMemberPopupForm({ ...memberPopupForm, title: e.target.value })}
+                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground block mb-1">Subjudul Popup</label>
+                  <input
+                    type="text"
+                    value={memberPopupForm.subtitle}
+                    onChange={(e) => setMemberPopupForm({ ...memberPopupForm, subtitle: e.target.value })}
+                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-xs font-semibold text-muted-foreground block mb-1">
+                      Teks Tombol Utama (CTA Google)
+                    </label>
+                    <input
+                      type="text"
+                      value={memberPopupForm.cta_label}
+                      onChange={(e) => setMemberPopupForm({ ...memberPopupForm, cta_label: e.target.value })}
+                      className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-semibold text-muted-foreground block mb-1">
+                      Teks Tombol Penolakan (Guest)
+                    </label>
+                    <input
+                      type="text"
+                      value={memberPopupForm.dismiss_label}
+                      onChange={(e) => setMemberPopupForm({ ...memberPopupForm, dismiss_label: e.target.value })}
+                      className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <Button onClick={handleSaveMemberPopup} disabled={isSavingMemberPopup} className="gap-2">
+                {isSavingMemberPopup ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
+                Simpan Pengaturan Popup Member
               </Button>
             </CardContent>
           </Card>

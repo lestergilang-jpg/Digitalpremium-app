@@ -23,6 +23,8 @@ import {
 import type { Product, ProductVariant } from '@/hooks/use-products'
 import type { PublicBundle } from '@/hooks/use-bundles'
 import { formatCurrency, formatDuration } from '@/lib/format'
+import { useCustomerAuth } from '@/hooks/use-customer-auth'
+import { MEMBER_INVITE_RESOLVED_EVENT, shouldWaitForMemberInviteGate } from '@/lib/popup-gate'
 import { CheckoutModal } from './checkout-modal'
 import { BundleCheckoutModal } from './bundle-checkout-modal'
 
@@ -49,8 +51,10 @@ export function FlashSalePopup() {
   const { tenantId } = useTenant()
   const pathname = usePathname()
   const { data } = useActiveFlashSale(tenantId)
+  const { customer, isLoading: authLoading, authConfig } = useCustomerAuth()
 
   const [mounted, setMounted] = useState(false)
+  const [memberGateTick, setMemberGateTick] = useState(0)
   const [isOpen, setIsOpen] = useState(false)
   const [isDismissed, setIsDismissed] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
@@ -64,6 +68,13 @@ export function FlashSalePopup() {
 
   useEffect(() => {
     setMounted(true)
+    const handleResolved = () => {
+      setMemberGateTick((prev) => prev + 1)
+    }
+    window.addEventListener(MEMBER_INVITE_RESOLVED_EVENT, handleResolved)
+    return () => {
+      window.removeEventListener(MEMBER_INVITE_RESOLVED_EVENT, handleResolved)
+    }
   }, [])
 
   const isHiddenRoute = Boolean(
@@ -101,16 +112,27 @@ export function FlashSalePopup() {
       return
     }
 
+    const waitForMemberGate = shouldWaitForMemberInviteGate({
+      authLoading,
+      customer,
+      authConfig,
+      pathname,
+    })
+    if (waitForMemberGate) {
+      setIsOpen(false)
+      return
+    }
+
     const alreadyDismissed = dismissKey ? sessionStorage.getItem(dismissKey) === '1' : false
     setIsDismissed(alreadyDismissed)
 
     if (!alreadyDismissed) {
       const timer = setTimeout(() => {
         setIsOpen(true)
-      }, 450)
+      }, 400)
       return () => clearTimeout(timer)
     }
-  }, [mounted, campaign, items.length, dismissKey, isHiddenRoute])
+  }, [mounted, campaign, items.length, dismissKey, isHiddenRoute, authLoading, customer, authConfig, pathname, memberGateTick])
 
   useEffect(() => {
     if (!campaign) return

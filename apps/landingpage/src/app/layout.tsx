@@ -3,6 +3,7 @@ import { Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 import { Providers } from "@/components/providers";
 import { WhatsAppFloating } from "@/components/whatsapp-floating";
+import { MemberInvitePopup } from "@/components/member-invite-popup";
 import { FlashSalePopup } from "@/components/flash-sale-popup";
 import { LivePurchaseNotification } from "@/components/live-purchase-notification";
 import { headers } from "next/headers";
@@ -80,6 +81,7 @@ export default async function RootLayout({
         <Providers tenantId={tenantId} hostname={host}>
           {children}
           <WhatsAppFloating />
+          <MemberInvitePopup />
           <FlashSalePopup />
           <LivePurchaseNotification />
         </Providers>

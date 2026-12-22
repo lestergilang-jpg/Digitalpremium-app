@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Headers,
   Param,
   Patch,
@@ -46,8 +47,21 @@ export class StorefrontPublicController {
   ) {}
 
   @Get('customer/auth/config')
-  getAuthConfig() {
-    return this.storefrontService.getAuthConfig();
+  @Header('Cache-Control', 'no-store')
+  async getAuthConfig(
+    @Headers() headers: Record<string, any>,
+    @Query('tenant') queryTenant?: string,
+  ) {
+    let tenantId: string | null = null;
+    try {
+      const mergedHeaders = queryTenant
+        ? { ...headers, 'x-tenant-id': queryTenant }
+        : headers;
+      tenantId = await this.tenantResolver.resolveTenantId(mergedHeaders);
+    } catch {
+      tenantId = null;
+    }
+    return this.storefrontService.getAuthConfig(tenantId);
   }
 
   @Get('member-levels')
