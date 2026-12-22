@@ -186,6 +186,26 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
               </motion.div>
             </div>
 
+            {(() => {
+              const previewPrice = selectedVariant
+                ? (selectedVariant.flash_sale ? selectedVariant.flash_sale.flash_price : selectedVariant.price)
+                : 0
+              const rewardHint = selectedVariant
+                ? estimateReviewReward(previewPrice, rewardConfig, '3D')
+                : getMaxProductReviewReward(product.variants || [], rewardConfig)
+              if (rewardHint <= 0) return null
+              return (
+                <div className="lg:hidden px-4 py-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center gap-3">
+                  <Gift className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400 leading-snug">
+                    {selectedVariant
+                      ? `Beli & ulas varian ini → Bonus s/d +${rewardHint.toLocaleString('id-ID')} Poin Belanja (pilih hingga 3x)!`
+                      : `Beli & ulas produk ini → Cashback Poin Belanja s/d +${rewardHint.toLocaleString('id-ID')} Poin!`}
+                  </p>
+                </div>
+              )
+            })()}
+
             <motion.div 
               animate={isVariantShaking ? shakeAnimation : {}}
               className="space-y-6"
