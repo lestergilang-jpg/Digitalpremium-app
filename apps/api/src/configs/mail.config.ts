@@ -6,4 +6,6 @@ export const MailConfig = registerAs('mail', () => ({
   user: process.env.MAIL_USER,
   pass: process.env.MAIL_PASS,
   from: process.env.MAIL_FROM,
+  zeptoApiKey: process.env.ZEPTOMAIL_API_KEY,
+  zeptoApiUrl: process.env.ZEPTOMAIL_API_URL || 'https://cpaas.zoho.com/v1.1/email',
 }));

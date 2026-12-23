@@ -11,7 +11,6 @@ import { ConfigService } from '@nestjs/config';
 import * as https from 'https';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
-import * as nodemailer from 'nodemailer';
 import { Op, QueryTypes } from 'sequelize';
 import {
   ACCOUNT_PROFILE_REPOSITORY,
@@ -63,6 +62,7 @@ import { ProductBundle } from 'src/database/models/product-bundle.model';
 import { ProductBundleItem } from 'src/database/models/product-bundle-item.model';
 import { BundleOrder } from 'src/database/models/bundle-order.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
+import { MailService } from '../utility/mail.service';
 import { queryVariantStockMap } from '../utility/stock-query.util';
 import { AccountService } from '../account/account.service';
 import { CrmSyncService } from '../crm/crm-sync.service';
@@ -148,6 +148,7 @@ export class PublicService {
     private readonly storefrontService: StorefrontService,
     private readonly memberLevelService: MemberLevelService,
     private readonly netflixRenewalService: NetflixRenewalService,
+    private readonly mailService: MailService,
     @Inject(SHORT_URL_REPOSITORY)
     private readonly shortUrlRepository: typeof ShortUrl,
     @Inject(ACCOUNT_SESSION_REPOSITORY)
@@ -244,23 +245,10 @@ export class PublicService {
   }
 
   private async sendWelcomeEmail(email: string, username: string) {
-    const host = this.configService.get<string>('mail.host');
-    const port = this.configService.get<number>('mail.port');
-    const user = this.configService.get<string>('mail.user');
-    const pass = this.configService.get<string>('mail.pass');
-    const from = this.configService.get<string>('mail.from');
-
-    if (!host || !user || !pass) return;
-
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      auth: { user, pass },
-    });
-
-    await transporter.sendMail({
-      from: `"Digital Premium" <${from}>`,
+    await this.mailService.sendMail({
+      fromName: 'Digital Premium',
       to: email,
+      toName: username,
       subject: 'Selamat Datang di Digital Premium!',
       html: `<div style="font-family: sans-serif; line-height: 1.6; color: #333;">
         <h2>Halo ${username}! 👋</h2>
@@ -359,25 +347,12 @@ export class PublicService {
   }
 
   private async sendResetPasswordEmail(email: string, name: string, token: string) {
-    const host = this.configService.get<string>('mail.host');
-    const port = this.configService.get<number>('mail.port');
-    const user = this.configService.get<string>('mail.user');
-    const pass = this.configService.get<string>('mail.pass');
-    const from = this.configService.get<string>('mail.from');
-
-    if (!host || !user || !pass) return;
-
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      auth: { user, pass },
-    });
-
     const resetUrl = `${this.configService.get('FRONTEND_URL')}/reset-password?token=${token}`;
 
-    await transporter.sendMail({
-      from: `"Digital Premium" <${from}>`,
+    await this.mailService.sendMail({
+      fromName: 'Digital Premium',
       to: email,
+      toName: name,
       subject: 'Reset Password Digital Premium',
       html: `<div style="font-family: sans-serif; line-height: 1.6; color: #333;">
         <h2>Halo ${name}!</h2>
@@ -3861,20 +3836,6 @@ export class PublicService {
     expiredAt: Date,
     siteName: string,
   ): Promise<void> {
-    const host = this.configService.get<string>('mail.host');
-    const port = this.configService.get<number>('mail.port');
-    const user = this.configService.get<string>('mail.user');
-    const pass = this.configService.get<string>('mail.pass');
-    const from = this.configService.get<string>('mail.from');
-
-    if (!host || !user || !pass) return;
-
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      auth: { user, pass },
-    });
-
     // Build Redeem URL
     const tenantBaseUrl = await this.getTenantBaseUrl(tenantId);
     const redeemUrl = `${tenantBaseUrl}/redeem?code=${voucherCode}`;
@@ -3887,9 +3848,10 @@ export class PublicService {
       minute: '2-digit',
     });
 
-    await transporter.sendMail({
-      from: `"${siteName}" <${from}>`,
+    await this.mailService.sendMail({
+      fromName: siteName,
       to: email,
+      toName: buyerName,
       subject: `Voucher ${productName} Anda telah berhasil dibuat`,
       html: `
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.6; color: #1e293b; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
@@ -3953,29 +3915,16 @@ export class PublicService {
     productName: string,
     amount: number,
   ): Promise<void> {
-    const host = this.configService.get<string>('mail.host');
-    const port = this.configService.get<number>('mail.port');
-    const user = this.configService.get<string>('mail.user');
-    const pass = this.configService.get<string>('mail.pass');
-    const from = this.configService.get<string>('mail.from');
-
-    if (!host || !user || !pass) return;
-
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      auth: { user, pass },
-    });
-
     const amountFormatted = new Intl.NumberFormat('id-ID', {
       style: 'currency',
       currency: 'IDR',
       maximumFractionDigits: 0,
     }).format(amount);
 
-    await transporter.sendMail({
-      from: `"Digital Premium" <${from}>`,
+    await this.mailService.sendMail({
+      fromName: 'Digital Premium',
       to: email,
+      toName: buyerName,
       subject: `Invoice Pembayaran ${productName}`,
       text: `Halo ${buyerName}! 👋\n\nTerima kasih telah memesan ${productName}.\n\nTotal Pembayaran: ${amountFormatted}\n\nSilakan selesaikan pembayaran melalui link berikut:\n${paymentUrl}\n\nLink ini akan kadaluarsa dalam 24 jam.\n\nTerima kasih! 🙏`,
       html: `<div style="font-family: sans-serif; line-height: 1.6; color: #333;">

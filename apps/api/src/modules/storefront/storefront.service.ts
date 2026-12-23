@@ -9,7 +9,6 @@ import {
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'node:crypto';
-import * as nodemailer from 'nodemailer';
 import { QueryTypes, Transaction as SequelizeTransaction } from 'sequelize';
 import {
   PRODUCT_BUNDLE_ITEM_REPOSITORY,
@@ -40,6 +39,7 @@ import {
   calculateBundlePricing,
   computeBundleStock,
 } from '../product-bundle/bundle-pricing.util';
+import { MailService } from '../utility/mail.service';
 import { queryVariantStockMap } from '../utility/stock-query.util';
 import { TokenProvider } from '../utility/token.provider';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
@@ -88,6 +88,7 @@ export class StorefrontService {
     private readonly crmSyncService: CrmSyncService,
     private readonly whatsappService: WhatsappService,
     private readonly memberLevelService: MemberLevelService,
+    private readonly mailService: MailService,
     private readonly logger: AppLoggerService,
     @Inject(VOUCHER_REPOSITORY) private readonly voucherRepository: typeof Voucher,
     @Inject(PRODUCT_VARIANT_REPOSITORY) private readonly productVariantRepository: typeof ProductVariant,
@@ -3660,14 +3661,6 @@ export class StorefrontService {
       vouchers: Array<{ voucherCode: string; productName: string; expiredAt: Date }>;
     },
   ) {
-    const host = this.configService.get<string>('mail.host');
-    const port = this.configService.get<number>('mail.port');
-    const user = this.configService.get<string>('mail.user');
-    const pass = this.configService.get<string>('mail.pass');
-    const from = this.configService.get<string>('mail.from');
-    if (!host || !user || !pass) return;
-
-    const transporter = nodemailer.createTransport({ host, port, auth: { user, pass } });
     const baseUrl = await this.getTenantBaseUrl(tenantId);
 
     const rowsHtml = payload.vouchers
@@ -3684,9 +3677,10 @@ export class StorefrontService {
       )
       .join('');
 
-    await transporter.sendMail({
-      from: `"${payload.siteName}" <${from}>`,
+    await this.mailService.sendMail({
+      fromName: payload.siteName,
       to: payload.buyerEmail,
+      toName: payload.buyerName,
       subject: `${payload.vouchers.length} Voucher Pesanan ${payload.orderNumber} Siap Digunakan`,
       html: `
         <div style="font-family:sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:16px;padding:24px;">
