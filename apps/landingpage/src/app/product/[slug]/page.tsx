@@ -2,7 +2,7 @@
 
 import { useState, use, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Zap, ArrowRight, Loader2, Sparkles, ShieldCheck, MessageSquare, Layers, Check, ShoppingCart, Star, Gift, ChevronLeft, ChevronRight } from 'lucide-react'
+import { ArrowLeft, Zap, ArrowRight, Loader2, Sparkles, ShieldCheck, MessageSquare, Layers, Check, ShoppingCart, Star, Gift, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
 import { useProducts, Product, ProductVariant } from '@/hooks/use-products'
 import { PublicBundle, useBundles } from '@/hooks/use-bundles'
 import { useCart } from '@/hooks/use-cart'
@@ -37,6 +37,15 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
   const router = useRouter()
   const searchParams = useSearchParams()
   const variantId = searchParams.get('variant')
+  const renewFrom = searchParams.get('renew_from')
+
+  const isVariantRenewable = (variantName?: string | null) => {
+    const clean = String(variantName || '').trim().toLowerCase()
+    if (!clean || clean.includes('sharing') || clean.includes('harian') || clean.includes('daily')) {
+      return false
+    }
+    return clean.includes('mingguan') || clean.includes('bulanan') || clean.includes('weekly') || clean.includes('monthly')
+  }
 
   const product = products?.find(p => p.slug === slug)
   const { data: relatedBundles } = useBundles(tenantId, product?.id || null)
@@ -106,15 +115,33 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
     reviewsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
-  // Auto-select variant from query param
+  // Auto-select variant from query param or Mingguan/Bulanan variant when coming from renew_from
   useEffect(() => {
-    if (product && variantId && !selectedVariant) {
+    if (!product) return
+    if (renewFrom) {
+      const currentlyValid = selectedVariant && isVariantRenewable(selectedVariant.name)
+      if (!currentlyValid) {
+        const paramVar = variantId ? product.variants.find((v) => v.id === variantId) : null
+        if (paramVar && isVariantRenewable(paramVar.name)) {
+          setSelectedVariant(paramVar)
+          return
+        }
+        const renewableVariant = product.variants.find((v) => isVariantRenewable(v.name))
+        if (renewableVariant) {
+          setSelectedVariant(renewableVariant)
+        } else {
+          setSelectedVariant(null)
+        }
+      }
+      return
+    }
+    if (variantId && !selectedVariant) {
       const variant = product.variants.find(v => v.id === variantId)
       if (variant) {
         setSelectedVariant(variant)
       }
     }
-  }, [product, variantId, selectedVariant])
+  }, [product, variantId, renewFrom, selectedVariant])
 
   const handleAddToCart = async () => {
     if (!product) return
@@ -227,6 +254,24 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
               </motion.div>
             </div>
 
+            {renewFrom && (
+              <div className="px-4 py-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-3">
+                  <RefreshCw className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300 leading-snug">
+                    Mode <span className="font-black">Perpanjang &amp; Bawa Profil</span> aktif untuk order{' '}
+                    <span className="font-mono">{renewFrom}</span>. Pilih varian <span className="font-bold">Mingguan</span> atau <span className="font-bold">Bulanan</span> lalu klik Lanjutkan Pembayaran.
+                  </p>
+                </div>
+                <Link
+                  href={`/product/${encodeURIComponent(product.slug)}`}
+                  className="shrink-0 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline self-end sm:self-center"
+                >
+                  Batal Perpanjang
+                </Link>
+              </div>
+            )}
+
             {(() => {
               const previewPrice = selectedVariant
                 ? (selectedVariant.flash_sale ? selectedVariant.flash_sale.flash_price : selectedVariant.price)
@@ -254,6 +299,7 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
               <h3 className="text-foreground font-black uppercase tracking-widest text-xs">Pilih Varian Paket</h3>
               <div className="grid grid-cols-1 gap-4">
                 {product.variants.map((variant, idx) => {
+                  const isDisabledForRenewal = Boolean(renewFrom && !isVariantRenewable(variant.name))
                   const variantFlash = variant.flash_sale
                   const effectiveVariantPrice = variantFlash ? variantFlash.flash_price : variant.price
                   const memberDisc = calculateMemberLevelPreviewDiscount({
@@ -273,22 +319,41 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
                   return (
                     <motion.button
                       key={variant.id}
+                      type="button"
+                      disabled={isDisabledForRenewal}
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ delay: 0.2 + idx * 0.1 }}
-                      onClick={() => setSelectedVariant(variant)}
+                      onClick={() => {
+                        if (!isDisabledForRenewal) setSelectedVariant(variant)
+                      }}
                       className={`p-6 md:p-8 rounded-2xl border transition-all duration-500 text-left flex justify-between items-center group relative overflow-hidden ${
-                        selectedVariant?.id === variant.id 
-                        ? 'bg-background border-primary shadow-xl shadow-primary/20 ring-1 ring-primary' 
-                        : 'bg-muted/50 border-border hover:border-border'
+                        isDisabledForRenewal
+                          ? 'bg-muted/25 border-border/60 opacity-45 grayscale cursor-not-allowed'
+                          : selectedVariant?.id === variant.id
+                            ? 'bg-background border-primary shadow-xl shadow-primary/20 ring-1 ring-primary cursor-pointer'
+                            : 'bg-muted/50 border-border hover:border-border cursor-pointer'
                       }`}
                     >
                       <div className="relative z-10">
                         <div className="flex flex-wrap items-center gap-2 mb-1">
-                          <span className={`font-black text-2xl block transition-colors ${selectedVariant?.id === variant.id ? 'text-primary' : 'text-foreground'}`}>
+                          <span
+                            className={`font-black text-2xl block transition-colors ${
+                              isDisabledForRenewal
+                                ? 'text-muted-foreground'
+                                : selectedVariant?.id === variant.id
+                                  ? 'text-primary'
+                                  : 'text-foreground'
+                            }`}
+                          >
                             {variant.name}
                           </span>
-                          {variantFlash && (
+                          {isDisabledForRenewal && (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-muted text-muted-foreground border border-border">
+                              Tidak tersedia untuk Perpanjang
+                            </span>
+                          )}
+                          {!isDisabledForRenewal && variantFlash && (
                             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
                               <Zap className="size-3 fill-current" />
                               Flash Sale {variantFlash.savings_percent > 0 ? `-${variantFlash.savings_percent}%` : ''}
@@ -449,7 +514,25 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
                 <h2 className="text-3xl md:text-4xl font-black mb-6 uppercase tracking-tighter leading-tight">Siap Untuk Berlangganan?</h2>
                 <p className="text-muted-foreground font-medium mb-6 leading-relaxed">Pilih varian paket yang Anda inginkan dan nikmati layanan premium secara instan tanpa ribet.</p>
 
-                {(() => {
+                {renewFrom && (
+              <div className="px-4 py-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-3">
+                  <RefreshCw className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300 leading-snug">
+                    Mode <span className="font-black">Perpanjang &amp; Bawa Profil</span> aktif untuk order{' '}
+                    <span className="font-mono">{renewFrom}</span>. Pilih varian <span className="font-bold">Mingguan</span> atau <span className="font-bold">Bulanan</span> lalu klik Lanjutkan Pembayaran.
+                  </p>
+                </div>
+                <Link
+                  href={`/product/${encodeURIComponent(product.slug)}`}
+                  className="shrink-0 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline self-end sm:self-center"
+                >
+                  Batal Perpanjang
+                </Link>
+              </div>
+            )}
+
+            {(() => {
                   const previewPrice = selectedVariant
                     ? (selectedVariant.flash_sale ? selectedVariant.flash_sale.flash_price : selectedVariant.price)
                     : 0
@@ -692,7 +775,25 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
                       <ChevronLeft className="size-4" />
                     </button>
 
-                    {(() => {
+                    {renewFrom && (
+              <div className="px-4 py-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-3">
+                  <RefreshCw className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300 leading-snug">
+                    Mode <span className="font-black">Perpanjang &amp; Bawa Profil</span> aktif untuk order{' '}
+                    <span className="font-mono">{renewFrom}</span>. Pilih varian <span className="font-bold">Mingguan</span> atau <span className="font-bold">Bulanan</span> lalu klik Lanjutkan Pembayaran.
+                  </p>
+                </div>
+                <Link
+                  href={`/product/${encodeURIComponent(product.slug)}`}
+                  className="shrink-0 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline self-end sm:self-center"
+                >
+                  Batal Perpanjang
+                </Link>
+              </div>
+            )}
+
+            {(() => {
                       const pages: (number | 'ellipsis')[] = []
                       if (totalReviewPages <= 7) {
                         for (let i = 1; i <= totalReviewPages; i++) pages.push(i)
@@ -765,11 +866,12 @@ export default function ProductDetailPage({ params }: { params: Promise<{ slug: 
       </div>
 
       <CheckoutModal 
-        key={`checkout-${selectedVariant?.id ?? 'none'}-${isCheckoutModalOpen}`}
+        key={`checkout-${selectedVariant?.id ?? 'none'}-${isCheckoutModalOpen}-${renewFrom ?? 'new'}`}
         isOpen={isCheckoutModalOpen}
         onClose={() => setIsCheckoutModalOpen(false)}
         product={product}
         variant={selectedVariant}
+        initialRenewSourceVoucherId={renewFrom}
       />
 
       <BundleCheckoutModal

@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from 'src/database/database.module';
+import { AccountModule } from '../account/account.module';
 import { CrmModule } from '../crm/crm.module';
 import { FlashSaleModule } from '../flash-sale/flash-sale.module';
 import { UtilityModule } from '../utility/utility.module';
@@ -11,22 +12,26 @@ import {
 } from './customer-auth.guard';
 import { MemberLevelAdminController } from './member-level.controller';
 import { MemberLevelService } from './member-level.service';
+import { NetflixRenewalService } from './netflix-renewal.service';
 import {
+  NetflixRenewalAdminController,
   StorefrontAdminReviewController,
   StorefrontPublicController,
 } from './storefront.controller';
 import { StorefrontService } from './storefront.service';
 
 @Module({
-  imports: [DatabaseModule, UtilityModule, FlashSaleModule, CrmModule, WhatsappModule],
+  imports: [DatabaseModule, UtilityModule, FlashSaleModule, CrmModule, WhatsappModule, AccountModule],
   controllers: [
     StorefrontPublicController,
     StorefrontAdminReviewController,
     MemberLevelAdminController,
+    NetflixRenewalAdminController,
   ],
   providers: [
     StorefrontService,
     MemberLevelService,
+    NetflixRenewalService,
     CustomerTenantResolver,
     CustomerAuthGuard,
     OptionalCustomerAuthGuard,
@@ -34,6 +39,7 @@ import { StorefrontService } from './storefront.service';
   exports: [
     StorefrontService,
     MemberLevelService,
+    NetflixRenewalService,
     CustomerTenantResolver,
     CustomerAuthGuard,
     OptionalCustomerAuthGuard,

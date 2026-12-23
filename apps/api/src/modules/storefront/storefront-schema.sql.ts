@@ -240,4 +240,46 @@ export const STOREFRONT_DDL_STATEMENTS = (schema: string) => `
   CREATE INDEX IF NOT EXISTS "idx_${schema}_point_lot_active_expires"
     ON "${schema}"."point_lot" ("expires_at")
     WHERE "status" = 'ACTIVE' AND "amount_remaining" > 0 AND "expires_at" IS NOT NULL;
+
+  ALTER TABLE "${schema}"."account_profile"
+    ADD COLUMN IF NOT EXISTS "netflix_profile_guid" VARCHAR(64) NULL,
+    ADD COLUMN IF NOT EXISTS "slot_index" SMALLINT NULL,
+    ADD COLUMN IF NOT EXISTS "is_owner" BOOLEAN NOT NULL DEFAULT FALSE;
+
+  ALTER TABLE "${schema}"."voucher"
+    ADD COLUMN IF NOT EXISTS "renewal_mode" VARCHAR(20) NOT NULL DEFAULT 'NEW',
+    ADD COLUMN IF NOT EXISTS "renewal_source_voucher_id" VARCHAR(80) NULL,
+    ADD COLUMN IF NOT EXISTS "renewal_source_account_id" BIGINT NULL,
+    ADD COLUMN IF NOT EXISTS "renewal_source_profile_id" BIGINT NULL;
+
+  CREATE TABLE IF NOT EXISTS "${schema}"."netflix_renewal_job" (
+    "id"                           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    "voucher_id"                   VARCHAR(80) NOT NULL UNIQUE,
+    "customer_account_id"          UUID NULL REFERENCES "${schema}"."customer_account"("id") ON DELETE SET NULL,
+    "source_account_id"            BIGINT NOT NULL,
+    "source_profile_id"            BIGINT NOT NULL,
+    "source_profile_guid"          VARCHAR(64) NULL,
+    "source_profile_name"          VARCHAR(120) NULL,
+    "source_account_user_id"       BIGINT NULL,
+    "target_account_id"            BIGINT NOT NULL,
+    "target_profile_id"            BIGINT NOT NULL,
+    "target_profile_guid"          VARCHAR(64) NULL,
+    "status"                       VARCHAR(30) NOT NULL DEFAULT 'QUEUED',
+    "current_step"                 VARCHAR(60) NOT NULL DEFAULT 'ALLOCATED',
+    "pin_removed"                  BOOLEAN NOT NULL DEFAULT FALSE,
+    "pin_restored"                 BOOLEAN NOT NULL DEFAULT FALSE,
+    "temp_encrypted_pin"           TEXT NULL,
+    "deleted_target_profile_name"  VARCHAR(120) NULL,
+    "error_message"                TEXT NULL,
+    "attempts"                     INTEGER NOT NULL DEFAULT 0,
+    "created_at"                   TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    "updated_at"                   TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    "completed_at"                 TIMESTAMP WITH TIME ZONE NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS "idx_${schema}_netflix_renewal_job_status"
+    ON "${schema}"."netflix_renewal_job" ("status", "created_at" DESC);
+  CREATE INDEX IF NOT EXISTS "idx_${schema}_netflix_renewal_job_customer"
+    ON "${schema}"."netflix_renewal_job" ("customer_account_id", "created_at" DESC)
+    WHERE "customer_account_id" IS NOT NULL;
 `;

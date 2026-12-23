@@ -72,3 +72,80 @@ export async function queryVariantStockMap(
 
   return stockMap;
 }
+
+/**
+ * Menghitung stok slot non-Owner (Slot 2-5) yang tersedia khusus untuk mode Perpanjang & Transfer Profil.
+ * Slot 1 (Owner) dikecualikan karena profil bawaan Slot 1 tidak bisa dihapus di akun tujuan Netflix.
+ */
+export async function queryVariantRenewalStockMap(
+  postgresProvider: PostgresProvider,
+  transaction: Transaction,
+  variantIds?: string[],
+  excludeAccountId?: string | null,
+): Promise<Map<string, number>> {
+  const stockMap = new Map<string, number>();
+
+  let normalizedIds: string[] | undefined;
+  if (variantIds !== undefined) {
+    normalizedIds = Array.from(new Set(variantIds.map(String).filter(Boolean)));
+    if (normalizedIds.length === 0) {
+      return stockMap;
+    }
+    for (const id of normalizedIds) {
+      stockMap.set(id, 0);
+    }
+  }
+
+  const filterClause = normalizedIds
+    ? 'AND a.product_variant_id IN (:variantIds)'
+    : '';
+  const excludeAccountClause = excludeAccountId
+    ? 'AND a.id <> :excludeAccountId'
+    : '';
+
+  const rows = (await postgresProvider.rawQuery(
+    `SELECT
+       a.product_variant_id::text AS product_variant_id,
+       COALESCE(
+         SUM(GREATEST(0, ap.max_user - COALESCE(au_cnt.active_users, 0))),
+         0
+       )::int AS stock
+     FROM account a
+     INNER JOIN account_profile ap
+       ON ap.account_id = a.id
+      AND ap.allow_generate = true
+      AND COALESCE(ap.is_owner, FALSE) = FALSE
+      AND (ap.slot_index IS NULL OR ap.slot_index >= 1)
+      AND ap.id > (
+        SELECT MIN(ap2.id)
+        FROM account_profile ap2
+        WHERE ap2.account_id = a.id
+      )
+     LEFT JOIN LATERAL (
+       SELECT COUNT(*)::int AS active_users
+       FROM account_user au
+       WHERE au.account_profile_id = ap.id
+         AND au.status = 'active'
+     ) au_cnt ON TRUE
+     WHERE a.status NOT IN ('disable', 'banned')
+       AND a.subscription_expiry > NOW()
+       AND a.freeze_until IS NULL
+       ${filterClause}
+       ${excludeAccountClause}
+     GROUP BY a.product_variant_id`,
+    {
+      replacements: {
+        ...(normalizedIds ? { variantIds: normalizedIds } : {}),
+        ...(excludeAccountId ? { excludeAccountId: String(excludeAccountId) } : {}),
+      },
+      type: QueryTypes.SELECT,
+      transaction,
+    },
+  )) as Array<{ product_variant_id: string; stock: number }>;
+
+  for (const row of rows) {
+    stockMap.set(String(row.product_variant_id), Number(row.stock || 0));
+  }
+
+  return stockMap;
+}

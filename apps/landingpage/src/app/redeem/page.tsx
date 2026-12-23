@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Search, Copy, Loader2, Key, BookOpen, Mail, User, Clock, Hash, AlertCircle, Layers, Gift, ArrowRight } from 'lucide-react'
+import { Search, Copy, Loader2, Key, BookOpen, Mail, User, Clock, Hash, AlertCircle, Layers, Gift, ArrowRight, RefreshCw, CheckCircle2, Lock } from 'lucide-react'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -12,6 +12,7 @@ import { EmailPortal } from '@/components/email-portal'
 import { NetflixLoginGuide } from '@/components/netflix-login-guide'
 import Link from 'next/link'
 import { useTenant } from '@/hooks/use-tenant'
+import { useCustomerAuth } from '@/hooks/use-customer-auth'
 import { useNotification } from '@/hooks/use-notification'
 import { useSearchParams } from 'next/navigation'
 
@@ -298,9 +299,11 @@ export default function RedeemPage() {
   const [copied, setCopied] = useState(false)
   const [accessToken, setAccessToken] = useState<string | null>(null)
   const { tenantId } = useTenant()
+  const { customer } = useCustomerAuth()
   const { markVoucherAsClaimed } = useNotification()
   const searchParams = useSearchParams()
   const urlCode = searchParams.get('code')
+  const [isRetryingRenewal, setIsRetryingRenewal] = useState(false)
 
   const handleSearch = async (e?: React.FormEvent, overrideCode?: string) => {
     if (e) e.preventDefault()
@@ -364,6 +367,46 @@ export default function RedeemPage() {
       setIsLoading(false)
     }
   }
+
+  const handleRetryRenewal = async (voucherCode: string) => {
+    setIsRetryingRenewal(true)
+    try {
+      await api.post(`/public/customer/voucher/${encodeURIComponent(voucherCode)}/renewal-retry`)
+      toast.success('Transfer profil dijadwalkan ulang...')
+      await handleSearch(undefined, voucherCode)
+    } catch (error: any) {
+      toast.error(
+        error.response?.data?.message ||
+          'Silakan login akun Google pemilik order atau hubungi admin untuk mengulang transfer.',
+      )
+    } finally {
+      setIsRetryingRenewal(false)
+    }
+  }
+
+  // Auto-poll renewal job progress while QUEUED or RUNNING
+  useEffect(() => {
+    const voucherCode = result?.voucher?.id
+    const job = result?.renewal_job
+    const shouldPoll =
+      Boolean(voucherCode) &&
+      result?.voucher?.status === 'USED' &&
+      result?.voucher?.renewal_mode === 'RENEW_TRANSFER' &&
+      (!job || job.status === 'QUEUED' || job.status === 'RUNNING')
+    if (!shouldPoll) return
+
+    const timer = setInterval(async () => {
+      try {
+        const { data } = await api.get(`/public/voucher/${encodeURIComponent(voucherCode)}/renewal-status`)
+        if (data?.job) {
+          setResult((prev: any) => (prev ? { ...prev, renewal_job: data.job } : prev))
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 1500)
+    return () => clearInterval(timer)
+  }, [result?.voucher?.id, result?.voucher?.status, result?.voucher?.renewal_mode, result?.renewal_job?.status])
 
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text)
@@ -499,6 +542,90 @@ export default function RedeemPage() {
                     )}
                 </div>
 
+                {result?.voucher?.renewal_mode === 'RENEW_TRANSFER' && result?.voucher?.status === 'USED' && (() => {
+                  const job = result.renewal_job
+                  const status = job?.status || 'QUEUED'
+                  const step = job?.current_step || 'ALLOCATED'
+                  const stepLabelMap: Record<string, string> = {
+                    ALLOCATED: 'Akun baru dialokasikan — masuk antrean transfer...',
+                    CHECKING_SOURCE: 'Memeriksa akun & profil Netflix lama...',
+                    REMOVING_PIN: 'Melepas PIN profil lama sementara untuk transfer...',
+                    PREPARING_TARGET: 'Menyiapkan slot profil pada akun baru...',
+                    TRANSFERRING: 'Mentransfer profil & riwayat tontonan ke akun baru...',
+                    RESTORING_PIN: 'Memasang ulang PIN lama Anda di akun baru...',
+                    DONE: 'Transfer profil & pemasangan akun selesai!',
+                  }
+                  const statusColors =
+                    status === 'COMPLETED'
+                      ? 'border-emerald-500/30 bg-emerald-500/10'
+                      : status === 'FAILED'
+                        ? 'border-rose-500/35 bg-rose-500/10'
+                        : 'border-amber-500/30 bg-amber-500/10'
+
+                  return (
+                    <div className={`p-6 rounded-3xl border space-y-3 ${statusColors}`}>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          {status === 'COMPLETED' ? (
+                            <CheckCircle2 className="size-6 text-emerald-500 shrink-0" />
+                          ) : status === 'FAILED' ? (
+                            <AlertCircle className="size-6 text-rose-500 shrink-0" />
+                          ) : (
+                            <Loader2 className="size-6 text-amber-500 animate-spin shrink-0" />
+                          )}
+                          <div>
+                            <p className="text-sm font-black text-foreground">
+                              {status === 'COMPLETED'
+                                ? 'Perpanjangan & Transfer Profil Berhasil!'
+                                : status === 'FAILED'
+                                  ? 'Transfer Profil Terkendala Sementara'
+                                  : 'Sedang Memindahkan Profil Lama Anda...'}
+                            </p>
+                            <p className="text-xs text-muted-foreground mt-0.5">
+                              {job?.source_email ? `${job.source_email} (${job.source_profile_name || 'Profil'}) → ` : ''}
+                              {job?.target_email || result.account?.email || 'Akun Baru'} •{' '}
+                              <span className="font-semibold text-foreground">{stepLabelMap[step] || step}</span>
+                            </p>
+                          </div>
+                        </div>
+
+                        {status === 'FAILED' && customer && (
+                          <button
+                            type="button"
+                            disabled={isRetryingRenewal}
+                            onClick={() => handleRetryRenewal(result.voucher.id)}
+                            className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-black flex items-center gap-1.5 hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                          >
+                            {isRetryingRenewal ? (
+                              <Loader2 className="size-3.5 animate-spin" />
+                            ) : (
+                              <RefreshCw className="size-3.5" />
+                            )}
+                            Coba Transfer Ulang
+                          </button>
+                        )}
+                      </div>
+
+                      {job?.pin_removed && (
+                        <p className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                          <Lock className="size-3.5 text-emerald-500 shrink-0" />
+                          {job.pin_restored
+                            ? 'PIN profil lama Anda telah otomatis dilepas saat transfer dan dipasang ulang di akun baru!'
+                            : status === 'COMPLETED'
+                              ? 'PIN lama dilepas saat transfer — silakan pasang ulang PIN jika dibutuhkan.'
+                              : 'PIN profil lama sementara dilepas dan akan otomatis dipasang ulang setelah transfer selesai.'}
+                        </p>
+                      )}
+
+                      {job?.error_message && (
+                        <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">
+                          {job.error_message}
+                        </p>
+                      )}
+                    </div>
+                  )
+                })()}
+
                 {reviewRewardBanner}
 
                 <div className="space-y-6">
@@ -612,6 +739,90 @@ export default function RedeemPage() {
                     </button>
                   )}
                 </div>
+
+                {result?.voucher?.renewal_mode === 'RENEW_TRANSFER' && result?.voucher?.status === 'USED' && (() => {
+                  const job = result.renewal_job
+                  const status = job?.status || 'QUEUED'
+                  const step = job?.current_step || 'ALLOCATED'
+                  const stepLabelMap: Record<string, string> = {
+                    ALLOCATED: 'Akun baru dialokasikan — masuk antrean transfer...',
+                    CHECKING_SOURCE: 'Memeriksa akun & profil Netflix lama...',
+                    REMOVING_PIN: 'Melepas PIN profil lama sementara untuk transfer...',
+                    PREPARING_TARGET: 'Menyiapkan slot profil pada akun baru...',
+                    TRANSFERRING: 'Mentransfer profil & riwayat tontonan ke akun baru...',
+                    RESTORING_PIN: 'Memasang ulang PIN lama Anda di akun baru...',
+                    DONE: 'Transfer profil & pemasangan akun selesai!',
+                  }
+                  const statusColors =
+                    status === 'COMPLETED'
+                      ? 'border-emerald-500/30 bg-emerald-500/10'
+                      : status === 'FAILED'
+                        ? 'border-rose-500/35 bg-rose-500/10'
+                        : 'border-amber-500/30 bg-amber-500/10'
+
+                  return (
+                    <div className={`p-6 rounded-3xl border space-y-3 ${statusColors}`}>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          {status === 'COMPLETED' ? (
+                            <CheckCircle2 className="size-6 text-emerald-500 shrink-0" />
+                          ) : status === 'FAILED' ? (
+                            <AlertCircle className="size-6 text-rose-500 shrink-0" />
+                          ) : (
+                            <Loader2 className="size-6 text-amber-500 animate-spin shrink-0" />
+                          )}
+                          <div>
+                            <p className="text-sm font-black text-foreground">
+                              {status === 'COMPLETED'
+                                ? 'Perpanjangan & Transfer Profil Berhasil!'
+                                : status === 'FAILED'
+                                  ? 'Transfer Profil Terkendala Sementara'
+                                  : 'Sedang Memindahkan Profil Lama Anda...'}
+                            </p>
+                            <p className="text-xs text-muted-foreground mt-0.5">
+                              {job?.source_email ? `${job.source_email} (${job.source_profile_name || 'Profil'}) → ` : ''}
+                              {job?.target_email || result.account?.email || 'Akun Baru'} •{' '}
+                              <span className="font-semibold text-foreground">{stepLabelMap[step] || step}</span>
+                            </p>
+                          </div>
+                        </div>
+
+                        {status === 'FAILED' && customer && (
+                          <button
+                            type="button"
+                            disabled={isRetryingRenewal}
+                            onClick={() => handleRetryRenewal(result.voucher.id)}
+                            className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-black flex items-center gap-1.5 hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                          >
+                            {isRetryingRenewal ? (
+                              <Loader2 className="size-3.5 animate-spin" />
+                            ) : (
+                              <RefreshCw className="size-3.5" />
+                            )}
+                            Coba Transfer Ulang
+                          </button>
+                        )}
+                      </div>
+
+                      {job?.pin_removed && (
+                        <p className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                          <Lock className="size-3.5 text-emerald-500 shrink-0" />
+                          {job.pin_restored
+                            ? 'PIN profil lama Anda telah otomatis dilepas saat transfer dan dipasang ulang di akun baru!'
+                            : status === 'COMPLETED'
+                              ? 'PIN lama dilepas saat transfer — silakan pasang ulang PIN jika dibutuhkan.'
+                              : 'PIN profil lama sementara dilepas dan akan otomatis dipasang ulang setelah transfer selesai.'}
+                        </p>
+                      )}
+
+                      {job?.error_message && (
+                        <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">
+                          {job.error_message}
+                        </p>
+                      )}
+                    </div>
+                  )
+                })()}
 
                 {reviewRewardBanner}
 

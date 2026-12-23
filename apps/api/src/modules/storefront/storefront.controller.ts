@@ -35,6 +35,7 @@ import {
   UpdateCustomerProfileDto,
 } from './dto/storefront.dto';
 import { MemberLevelService } from './member-level.service';
+import { NetflixRenewalService } from './netflix-renewal.service';
 import { StorefrontService } from './storefront.service';
 
 @Controller('public')
@@ -43,6 +44,7 @@ export class StorefrontPublicController {
   constructor(
     private readonly storefrontService: StorefrontService,
     private readonly memberLevelService: MemberLevelService,
+    private readonly netflixRenewalService: NetflixRenewalService,
     private readonly tenantResolver: CustomerTenantResolver,
   ) {}
 
@@ -279,6 +281,67 @@ export class StorefrontPublicController {
     const tenantId = await this.tenantResolver.resolveTenantId(headers);
     const parsedLimit = limit ? Math.min(12, Math.max(1, Number(limit))) : 6;
     return this.storefrontService.getRecentPublicTestimonials(tenantId, parsedLimit);
+  }
+
+  @Get('customer/netflix-renewable-orders')
+  @UseGuards(CustomerAuthGuard)
+  getCustomerNetflixRenewableOrders(
+    @Req() req: CustomerRequest,
+    @Query('variantId') variantId?: string,
+  ) {
+    return this.netflixRenewalService.getCustomerRenewableOrders(
+      req.customerTenantId!,
+      req.customerUser!.sub,
+      variantId,
+    );
+  }
+
+  @Get('voucher/:code/renewal-status')
+  async getVoucherRenewalStatus(
+    @Headers() headers: Record<string, any>,
+    @Param('code') code: string,
+  ) {
+    const tenantId = await this.tenantResolver.resolveTenantId(headers);
+    return this.netflixRenewalService.getRenewalStatusByVoucherCode(tenantId, code);
+  }
+
+  @Post('customer/voucher/:code/renewal-retry')
+  @UseGuards(CustomerAuthGuard)
+  @RateLimit({ limit: 10, windowSeconds: 60 })
+  retryCustomerVoucherRenewal(
+    @Req() req: CustomerRequest,
+    @Param('code') code: string,
+  ) {
+    return this.netflixRenewalService.retryRenewalJobByVoucher(
+      req.customerTenantId!,
+      code,
+      req.customerUser!.sub,
+    );
+  }
+}
+
+@Controller('netflix-renewal')
+export class NetflixRenewalAdminController {
+  constructor(private readonly netflixRenewalService: NetflixRenewalService) {}
+
+  @Get('jobs')
+  @RequirePermissions('account.view')
+  listJobs(
+    @Req() req: AppRequest,
+    @Query('status') status?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const parsedLimit = limit ? Number(limit) : 50;
+    return this.netflixRenewalService.listAdminRenewalJobs(req.tenant_id!, status, parsedLimit);
+  }
+
+  @Post('jobs/:voucherCode/retry')
+  @RequirePermissions('account.edit')
+  retryJob(
+    @Req() req: AppRequest,
+    @Param('voucherCode') voucherCode: string,
+  ) {
+    return this.netflixRenewalService.retryRenewalJobByVoucher(req.tenant_id!, voucherCode);
   }
 }
 

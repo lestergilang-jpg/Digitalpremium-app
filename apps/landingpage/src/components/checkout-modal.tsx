@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { X, ShieldCheck, Loader2, AlertCircle, Shield, ReceiptText, Zap, Wallet, Coins, Crown } from 'lucide-react'
+import { X, ShieldCheck, Loader2, AlertCircle, Shield, ReceiptText, Zap, Wallet, Coins, Crown, RefreshCw, Lock } from 'lucide-react'
 import { Product, ProductVariant } from '@/hooks/use-products'
 import { useCustomerAuth } from '@/hooks/use-customer-auth'
 import { CustomerRecipientCard } from '@/components/customer-recipient-card'
@@ -22,15 +22,34 @@ declare global {
   }
 }
 
+interface RenewableOrderItem {
+  voucher_id: string
+  product_id: string
+  product_name: string
+  variant_id: string
+  variant_name: string
+  account_id: string | null
+  account_email: string
+  profile_id: string | null
+  profile_name: string
+  expired_at: string
+  ms_remaining: number
+  already_renewed: boolean
+  renewal_stock: number | null
+  eligible: boolean
+  ineligible_reason: string | null
+}
+
 interface CheckoutModalProps {
   isOpen: boolean
   onClose: () => void
   product: Product | null
   variant: ProductVariant | null
   initialData?: any
+  initialRenewSourceVoucherId?: string | null
 }
 
-export function CheckoutModal({ isOpen, onClose, product, variant, initialData }: CheckoutModalProps) {
+export function CheckoutModal({ isOpen, onClose, product, variant, initialData, initialRenewSourceVoucherId }: CheckoutModalProps) {
   const [step, setStep] = useState(1)
   const [formData, setFormData] = useState({ name: '', email: '', whatsapp: '' })
   const [isLoading, setIsLoading] = useState(false)
@@ -51,8 +70,25 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
   const [qrisData, setQrisData] = useState<{ isOpen: boolean; qrString: string; orderId: string; amount: number; productName: string } | null>(null)
   const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'GATEWAY'>('GATEWAY')
   const [usePoints, setUsePoints] = useState(false)
+  const [renewalMode, setRenewalMode] = useState<'NEW' | 'RENEW_TRANSFER'>('NEW')
+  const [renewalSourceVoucherId, setRenewalSourceVoucherId] = useState<string>(initialRenewSourceVoucherId || '')
+  const [renewableOrders, setRenewableOrders] = useState<RenewableOrderItem[]>([])
+  const [isLoadingRenewables, setIsLoadingRenewables] = useState(false)
   const { addNotification } = useNotification()
   const { customer, refreshProfile, updateProfile } = useCustomerAuth()
+
+  const isNetflixProduct = /netflix/i.test(product?.name || '')
+  const isRenewableVariant = (() => {
+    const clean = String(variant?.name || '').trim().toLowerCase()
+    if (!clean) return false
+    if (clean.includes('sharing') || clean.includes('harian') || clean.includes('daily')) return false
+    return (
+      clean.includes('mingguan') ||
+      clean.includes('bulanan') ||
+      clean.includes('weekly') ||
+      clean.includes('monthly')
+    )
+  })()
   
   // Handle initial data population and local storage / logged-in Google account
   useEffect(() => {
@@ -97,8 +133,58 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
       setPromoError('')
       setUsePoints(false)
       setStep(1)
+      if (!isRenewableVariant) {
+        setRenewalMode('NEW')
+      }
     }
-  }, [variant?.id, isOpen, initialData])
+  }, [variant?.id, isOpen, initialData, isRenewableVariant])
+
+  useEffect(() => {
+    if (!isOpen || !customer || !isNetflixProduct || !variant?.id) {
+      setRenewableOrders([])
+      setRenewalMode('NEW')
+      return
+    }
+    let active = true
+    setIsLoadingRenewables(true)
+    api
+      .get('/public/customer/netflix-renewable-orders', {
+        params: { variantId: variant.id },
+      })
+      .then((res) => {
+        if (!active) return
+        const items: RenewableOrderItem[] = Array.isArray(res.data?.items) ? res.data.items : []
+        setRenewableOrders(items)
+        if (isRenewableVariant) {
+          const preferred = initialRenewSourceVoucherId
+            ? items.find((it) => it.voucher_id === initialRenewSourceVoucherId && it.eligible)
+            : null
+          if (preferred) {
+            setRenewalMode('RENEW_TRANSFER')
+            setRenewalSourceVoucherId(preferred.voucher_id)
+          } else {
+            const firstEligible = items.find((it) => it.eligible)
+            if (firstEligible && !renewalSourceVoucherId) {
+              setRenewalSourceVoucherId(firstEligible.voucher_id)
+            }
+          }
+        }
+      })
+      .catch(() => {
+        if (active) setRenewableOrders([])
+      })
+      .finally(() => {
+        if (active) setIsLoadingRenewables(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [isOpen, customer, isNetflixProduct, variant?.id, isRenewableVariant, initialRenewSourceVoucherId])
+
+  const selectedRenewalOrder =
+    renewalMode === 'RENEW_TRANSFER'
+      ? renewableOrders.find((it) => it.voucher_id === renewalSourceVoucherId) || null
+      : null
 
 
   const flashSale = variant?.flash_sale ?? null
@@ -199,6 +285,21 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
       localStorage.setItem('checkout_buyer_info', JSON.stringify(nextFormData))
     }
 
+    if (renewalMode === 'RENEW_TRANSFER') {
+      if (!selectedRenewalOrder) {
+        setIsShaking(true)
+        toast.error('Pilih akun Netflix lama yang ingin diperpanjang terlebih dahulu')
+        setTimeout(() => setIsShaking(false), 500)
+        return
+      }
+      if (!selectedRenewalOrder.eligible) {
+        setIsShaking(true)
+        toast.error(selectedRenewalOrder.ineligible_reason || 'Akun lama ini tidak memenuhi syarat perpanjang')
+        setTimeout(() => setIsShaking(false), 500)
+        return
+      }
+    }
+
     setStep(2)
   }
 
@@ -272,6 +373,11 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
         flash_sale_item_id: variant.flash_sale?.flash_sale_item_id,
         payment_method: canPayWithWallet ? paymentMethod : 'GATEWAY',
         use_points: Boolean(usePoints && appliedPoints > 0),
+        renewal_mode: renewalMode === 'RENEW_TRANSFER' && isRenewableVariant ? 'RENEW_TRANSFER' : 'NEW',
+        renewal_source_voucher_id:
+          renewalMode === 'RENEW_TRANSFER' && isRenewableVariant && selectedRenewalOrder
+            ? selectedRenewalOrder.voucher_id
+            : undefined,
       })
 
       if (data.is_free_checkout && data.voucher_code) {
@@ -391,6 +497,139 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                         animate={isShaking ? shakeAnimation : {}}
                         className="lg:col-span-3 space-y-6"
                       >
+                        {customer && isNetflixProduct && (
+                          <div className="p-4 sm:p-5 rounded-2xl border border-border bg-muted/25 space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <RefreshCw className="size-4 text-primary" />
+                                <span className="text-xs font-black uppercase tracking-wider text-foreground">
+                                  Mode Pembelian Netflix
+                                </span>
+                              </div>
+                              {isLoadingRenewables && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
+                            </div>
+
+                            {!isRenewableVariant ? (
+                              <p className="text-xs text-muted-foreground leading-relaxed">
+                                Varian <span className="font-bold text-foreground">{variant?.name}</span> hanya mendukung{' '}
+                                <span className="font-bold text-foreground">Beli Akun Baru</span>. Pilih varian{' '}
+                                <span className="font-bold text-foreground">Mingguan</span> atau{' '}
+                                <span className="font-bold text-foreground">Bulanan</span> untuk perpanjang &amp; bawa profil lama.
+                              </p>
+                            ) : renewableOrders.length === 0 && !isLoadingRenewables ? (
+                              <p className="text-xs text-muted-foreground">
+                                Belum ada langganan Netflix Mingguan/Bulanan sebelumnya pada akun Google Anda. Order ini diproses sebagai <span className="font-bold text-foreground">Akun Baru</span>.
+                              </p>
+                            ) : (
+                              <>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setRenewalMode('NEW')}
+                                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                                      renewalMode === 'NEW'
+                                        ? 'border-primary bg-primary/10'
+                                        : 'border-border bg-background hover:bg-muted/40'
+                                    }`}
+                                  >
+                                    <p className="text-xs font-black text-foreground">Beli Akun Baru</p>
+                                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                                      Dapat akun &amp; profil baru
+                                    </p>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRenewalMode('RENEW_TRANSFER')
+                                      if (!renewalSourceVoucherId) {
+                                        const first = renewableOrders.find((o) => o.eligible) || renewableOrders[0]
+                                        if (first) setRenewalSourceVoucherId(first.voucher_id)
+                                      }
+                                    }}
+                                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                                      renewalMode === 'RENEW_TRANSFER'
+                                        ? 'border-emerald-500 bg-emerald-500/10'
+                                        : 'border-border bg-background hover:bg-muted/40'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1">
+                                      <p className="text-xs font-black text-emerald-600 dark:text-emerald-400">
+                                        Perpanjang &amp; Bawa Profil
+                                      </p>
+                                    </div>
+                                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                                      Riwayat tontonan &amp; PIN ikut pindah otomatis
+                                    </p>
+                                  </button>
+                                </div>
+
+                                {renewalMode === 'RENEW_TRANSFER' && (
+                                  <div className="space-y-2 pt-1">
+                                    <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                                      Pilih Akun Lama yang Akan Diperpanjang (Wajib Sebelum Jatuh Tempo):
+                                    </p>
+                                    <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                                      {renewableOrders.map((ord) => {
+                                        const selected = renewalSourceVoucherId === ord.voucher_id
+                                        return (
+                                          <button
+                                            key={ord.voucher_id}
+                                            type="button"
+                                            disabled={!ord.eligible}
+                                            onClick={() => setRenewalSourceVoucherId(ord.voucher_id)}
+                                            className={`w-full p-3 rounded-xl border text-left transition-all ${
+                                              !ord.eligible
+                                                ? 'border-border/60 bg-muted/30 opacity-60 cursor-not-allowed'
+                                                : selected
+                                                  ? 'border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/30 cursor-pointer'
+                                                  : 'border-border bg-background hover:border-emerald-500/40 cursor-pointer'
+                                            }`}
+                                          >
+                                            <div className="flex items-center justify-between gap-2">
+                                              <span className="text-xs font-black text-foreground truncate">
+                                                {ord.account_email} • Profil {ord.profile_name}
+                                              </span>
+                                              <span
+                                                className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${
+                                                  ord.eligible
+                                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                    : 'bg-rose-500/15 text-rose-500'
+                                                }`}
+                                              >
+                                                {ord.eligible ? 'Aktif' : 'Terkunci'}
+                                              </span>
+                                            </div>
+                                            <p className="text-[11px] text-muted-foreground mt-0.5">
+                                              {ord.variant_name} • Jatuh tempo:{' '}
+                                              {new Date(ord.expired_at).toLocaleString('id-ID', {
+                                                day: '2-digit',
+                                                month: 'short',
+                                                hour: '2-digit',
+                                                minute: '2-digit',
+                                              })}
+                                            </p>
+                                            {!ord.eligible && ord.ineligible_reason && (
+                                              <p className="text-[11px] font-semibold text-rose-500 mt-1 flex items-center gap-1">
+                                                <Lock className="size-3 shrink-0" />
+                                                <span>{ord.ineligible_reason}</span>
+                                              </p>
+                                            )}
+                                          </button>
+                                        )
+                                      })}
+                                    </div>
+                                    <p className="text-[11px] text-muted-foreground leading-relaxed">
+                                      Sistem otomatis melepas PIN profil lama sementara untuk proses transfer lalu{' '}
+                                      <span className="font-bold text-foreground">memasang ulang PIN yang sama</span> di akun baru.
+                                    </p>
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
+
                         <div className="space-y-6">
                           <h3 className="text-xl font-medium text-foreground">Data Pemesan</h3>
 
@@ -537,6 +776,12 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData }
                               <div>
                                 <p className="text-xl font-black text-foreground leading-tight">{product?.name}</p>
                                 <p className="text-xs font-black text-primary uppercase tracking-[0.2em] mt-1">{variant?.name}</p>
+                                {selectedRenewalOrder && (
+                                  <span className="mt-1.5 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-black">
+                                    <RefreshCw className="size-3" />
+                                    Perpanjang: {selectedRenewalOrder.account_email} ({selectedRenewalOrder.profile_name})
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </div>

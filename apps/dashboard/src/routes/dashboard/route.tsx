@@ -18,6 +18,7 @@ import {
   MessageSquareHeart,
   Package,
   Receipt,
+  RefreshCw,
   Settings,
   BookOpen,
   Tags,
@@ -76,6 +77,7 @@ const navGroups = [
     items: [
       { title: 'Email', url: '/dashboard/email', icon: Mail, permission: 'email.view' },
       { title: 'Akun', url: '/dashboard/account', icon: User, permission: 'account.view' },
+      { title: 'Perpanjangan Netflix', url: '/dashboard/netflix-renewal', icon: RefreshCw, permission: 'account.view' },
     ],
   },
   {

@@ -43,6 +43,10 @@ export interface VoucherAttributes {
   member_level_id?: string | null;
   member_level_name?: string | null;
   member_discount_amount?: number;
+  renewal_mode?: 'NEW' | 'RENEW_TRANSFER';
+  renewal_source_voucher_id?: string | null;
+  renewal_source_account_id?: string | null;
+  renewal_source_profile_id?: string | null;
   product_variant?: ProductVariantAttributes;
   transaction?: TransactionAttributes;
   used_at?: Date | null;
@@ -210,4 +214,20 @@ export class Voucher extends Model<VoucherAttributes, VoucherCreationAttributes>
     defaultValue: 0,
   })
   declare member_discount_amount?: number;
+
+  @Column({
+    type: DataType.STRING(20),
+    allowNull: false,
+    defaultValue: 'NEW',
+  })
+  declare renewal_mode?: 'NEW' | 'RENEW_TRANSFER';
+
+  @Column(DataType.STRING(80))
+  declare renewal_source_voucher_id?: string | null;
+
+  @Column(DataType.BIGINT)
+  declare renewal_source_account_id?: string | null;
+
+  @Column(DataType.BIGINT)
+  declare renewal_source_profile_id?: string | null;
 }

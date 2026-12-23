@@ -2978,6 +2978,14 @@ export class AccountService {
     }
   }
 
+  async getNetflixSessionContext(tenantId: string, accountId: string) {
+    return this.loadNetflixAccountWithSession(tenantId, accountId);
+  }
+
+  invalidateNetflixDetailsCache(tenantId: string, accountId: string) {
+    this.netflixDetailsCache.delete(`${tenantId}:${accountId}`);
+  }
+
   private async loadNetflixAccountWithSession(
     tenantId: string,
     accountId: string,

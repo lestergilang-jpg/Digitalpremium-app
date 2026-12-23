@@ -1223,6 +1223,7 @@ export class StorefrontService {
             v.expired_at,
             v.created_at,
             v.storefront_order_id,
+            v.renewal_mode,
             so.order_number AS storefront_order_number,
             so.payment_status AS storefront_payment_status,
             so.payment_url AS storefront_payment_url,
@@ -1230,9 +1231,25 @@ export class StorefrontService {
             pv.id AS product_variant_id,
             pv.name AS variant_name,
             pv.price AS variant_price,
+            pv.duration AS variant_duration,
             p.id AS product_id,
             p.name AS product_name,
             p.slug AS product_slug,
+            au.expired_at AS account_user_expired_at,
+            ap.name AS assigned_profile_name,
+            e_acc.email AS assigned_account_email,
+            nrj.status AS renewal_job_status,
+            nrj.current_step AS renewal_job_step,
+            nrj.error_message AS renewal_job_error,
+            nrj.pin_removed AS renewal_pin_removed,
+            nrj.pin_restored AS renewal_pin_restored,
+            EXISTS (
+              SELECT 1
+              FROM voucher v_next
+              WHERE v_next.renewal_source_voucher_id = v.id
+                AND v_next.renewal_mode = 'RENEW_TRANSFER'
+                AND v_next.payment_status = 'PAID'
+            ) AS already_renewed,
             pr.id AS review_id,
             pr.rating AS review_rating,
             pr.comment AS review_comment,
@@ -1249,6 +1266,12 @@ export class StorefrontService {
           LEFT JOIN storefront_order so ON so.id = v.storefront_order_id
           LEFT JOIN product_variant pv ON pv.id = v.product_variant_id
           LEFT JOIN product p ON p.id = pv.product_id
+          LEFT JOIN transaction_item ti ON ti.id = v.transaction_item_id
+          LEFT JOIN account_user au ON au.id = ti.account_user_id
+          LEFT JOIN account_profile ap ON ap.id = au.account_profile_id
+          LEFT JOIN account a_acc ON a_acc.id = ap.account_id
+          LEFT JOIN email e_acc ON e_acc.id = a_acc.email_id
+          LEFT JOIN netflix_renewal_job nrj ON UPPER(nrj.voucher_id) = UPPER(v.id)
           LEFT JOIN product_review pr ON pr.voucher_id = v.id
           WHERE v.customer_account_id = :customerId
           ORDER BY v.created_at DESC
@@ -1305,6 +1328,44 @@ export class StorefrontService {
           storefront_payment_status: r.storefront_payment_status || null,
           storefront_payment_url: r.storefront_payment_url || null,
           storefront_wallet_used: Number(r.storefront_wallet_used || 0),
+          renewal_mode: r.renewal_mode || 'NEW',
+          renewal_job: r.renewal_job_status
+            ? {
+                status: r.renewal_job_status,
+                current_step: r.renewal_job_step,
+                error_message: r.renewal_job_error || null,
+                pin_removed: Boolean(r.renewal_pin_removed),
+                pin_restored: Boolean(r.renewal_pin_restored),
+              }
+            : null,
+          assigned_account: r.assigned_account_email
+            ? {
+                email: r.assigned_account_email,
+                profile_name: r.assigned_profile_name || '-',
+                expired_at: r.account_user_expired_at || null,
+              }
+            : null,
+          already_renewed: Boolean(r.already_renewed),
+          can_renew: Boolean(
+            r.status === 'USED' &&
+              r.payment_status === 'PAID' &&
+              /netflix/i.test(String(r.product_name || '')) &&
+              (() => {
+                const v = String(r.variant_name || '').trim().toLowerCase();
+                if (!v || v.includes('sharing') || v.includes('harian') || v.includes('daily')) {
+                  return false;
+                }
+                return (
+                  v.includes('mingguan') ||
+                  v.includes('bulanan') ||
+                  v.includes('weekly') ||
+                  v.includes('monthly')
+                );
+              })() &&
+              !r.already_renewed &&
+              r.account_user_expired_at &&
+              new Date(r.account_user_expired_at).getTime() > Date.now(),
+          ),
           product: r.product_id
             ? { id: r.product_id, name: r.product_name, slug: r.product_slug }
             : null,

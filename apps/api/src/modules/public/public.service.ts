@@ -74,6 +74,10 @@ import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { SocketGateway } from '../socket/socket.gateway';
 import { StorefrontService } from '../storefront/storefront.service';
 import { MemberLevelService } from '../storefront/member-level.service';
+import {
+  NetflixRenewalService,
+  ValidatedRenewalSource,
+} from '../storefront/netflix-renewal.service';
 import { computeMemberLevelDiscount } from '../storefront/member-level.util';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { CreateBundlePaymentDto } from './dto/create-bundle-payment.dto';
@@ -143,6 +147,7 @@ export class PublicService {
     private readonly flashSaleService: FlashSaleService,
     private readonly storefrontService: StorefrontService,
     private readonly memberLevelService: MemberLevelService,
+    private readonly netflixRenewalService: NetflixRenewalService,
     @Inject(SHORT_URL_REPOSITORY)
     private readonly shortUrlRepository: typeof ShortUrl,
     @Inject(ACCOUNT_SESSION_REPOSITORY)
@@ -1334,6 +1339,22 @@ export class PublicService {
         throw new ServiceUnavailableException(`Stok untuk ${fullVariantName} habis silahkan hubungi admin untuk restock`);
       }
 
+      let validatedRenewal: ValidatedRenewalSource | null = null;
+      if (dto.renewal_mode === 'RENEW_TRANSFER') {
+        validatedRenewal = await this.netflixRenewalService.validateRenewalCheckoutInTx(
+          transaction,
+          {
+            tenantId,
+            customerId: customerAccountId,
+            targetVariantId: String(variant.id),
+            targetProductName: (variant as any).product?.name,
+            targetVariantName: variant.name,
+            targetVariantDurationMs: Number(variant.duration || 0),
+            renewalSourceVoucherId: dto.renewal_source_voucher_id,
+          },
+        );
+      }
+
       // 3. Create order record (Payment Status: PENDING)
       const orderId = this.generateUniqueOrderId(tenantId);
       const baseVariantPrice = Math.max(0, Number(variant.price || 0));
@@ -1542,6 +1563,10 @@ export class PublicService {
             member_level_id: memberLevelId,
             member_level_name: memberLevelName,
             member_discount_amount: memberDiscountAmount,
+            renewal_mode: validatedRenewal ? 'RENEW_TRANSFER' : 'NEW',
+            renewal_source_voucher_id: validatedRenewal?.sourceVoucherId || null,
+            renewal_source_account_id: validatedRenewal?.sourceAccountId || null,
+            renewal_source_profile_id: validatedRenewal?.sourceProfileId || null,
           },
           { transaction },
         );
@@ -1693,6 +1718,10 @@ export class PublicService {
           member_level_id: memberLevelId,
           member_level_name: memberLevelName,
           member_discount_amount: memberDiscountAmount,
+          renewal_mode: validatedRenewal ? 'RENEW_TRANSFER' : 'NEW',
+          renewal_source_voucher_id: validatedRenewal?.sourceVoucherId || null,
+          renewal_source_account_id: validatedRenewal?.sourceAccountId || null,
+          renewal_source_profile_id: validatedRenewal?.sourceProfileId || null,
         },
         { transaction },
       );
@@ -2972,17 +3001,38 @@ export class PublicService {
 
       const { account: accountData, is_expired: isExpired } =
         this.formatVoucherAccountData(voucher);
+      const isRenewalVoucher = (voucher as any).renewal_mode === 'RENEW_TRANSFER';
+      const sanVoucher = this.sanitizePublicVoucher(voucher);
 
       await transaction.commit();
+
+      let renewalJob: any = null;
+      if (isRenewalVoucher) {
+        try {
+          const renewalStatus = await this.netflixRenewalService.getRenewalStatusByVoucherCode(
+            tenantId,
+            voucher.id,
+          );
+          renewalJob = renewalStatus?.job || null;
+        } catch (err: any) {
+          this.logger.warn(
+            `[GetVoucher] Failed to load renewal status for ${voucher.id}: ${err?.message || err}`,
+          );
+        }
+      }
+
       return { 
         is_bundle: false,
-        voucher: this.sanitizePublicVoucher(voucher), 
+        voucher: sanVoucher, 
         account: accountData,
-        is_expired: isExpired
+        is_expired: isExpired,
+        renewal_job: renewalJob,
       };
     }
     catch (error) {
-      await transaction.rollback();
+      if (!(transaction as any).finished) {
+        await transaction.rollback();
+      }
       throw error;
     }
   }
@@ -3316,11 +3366,17 @@ export class PublicService {
   private async redeemSingleVoucherInTransaction(
     voucher: Voucher,
     transaction: any,
+    tenantId?: string,
   ) {
     const variant = voucher.product_variant;
     if (!variant) {
       throw new NotFoundException('Varian produk tidak ditemukan');
     }
+
+    const isRenewalTransfer =
+      (voucher as any).renewal_mode === 'RENEW_TRANSFER' &&
+      Boolean((voucher as any).renewal_source_account_id) &&
+      Boolean((voucher as any).renewal_source_profile_id);
 
     const accounts = await this.accountRepository.findAll({
       where: {
@@ -3328,13 +3384,16 @@ export class PublicService {
         status: { [Op.notIn]: ['disable', 'banned'] },
         subscription_expiry: { [Op.gt]: new Date() },
         freeze_until: null,
+        ...(isRenewalTransfer
+          ? { id: { [Op.ne]: String((voucher as any).renewal_source_account_id) } }
+          : {}),
       },
       include: [
         { model: Email, as: 'email' },
         {
           model: AccountProfile,
           as: 'profile',
-          where: { allow_generate: true },
+          required: true,
         },
       ],
       order: [
@@ -3348,8 +3407,23 @@ export class PublicService {
     let chosenProfile: AccountProfile | null = null;
 
     for (const account of accounts) {
-      const profiles: AccountProfile[] = (account as any).profile ?? [];
-      for (const profile of profiles) {
+      const rawProfiles: AccountProfile[] = ((account as any).profile ?? [])
+        .slice()
+        .sort((a: AccountProfile, b: AccountProfile) => Number(a.id) - Number(b.id));
+      const minProfileId = rawProfiles.length > 0 ? Number(rawProfiles[0].id) : 0;
+
+      const candidateProfiles = rawProfiles.filter((profile) => {
+        if (!profile.allow_generate) return false;
+        if (!isRenewalTransfer) return true;
+        // Mode Perpanjang dilarang mendapat Slot 1 (Owner) agar slot lama bisa dihapus & diganti profil hasil transfer
+        if ((profile as any).is_owner) return false;
+        if ((profile as any).slot_index !== null && (profile as any).slot_index !== undefined && Number((profile as any).slot_index) === 0) {
+          return false;
+        }
+        return Number(profile.id) > minProfileId;
+      });
+
+      for (const profile of candidateProfiles) {
         const activeUsers = await this.accountUserRepository.count({
           where: {
             account_profile_id: profile.id,
@@ -3370,6 +3444,11 @@ export class PublicService {
       const fullLabel = (variant as any).product?.name
         ? `${(variant as any).product.name} - ${variant.name}`
         : variant.name;
+      if (isRenewalTransfer) {
+        throw new ServiceUnavailableException(
+          `Maaf, stok slot khusus Perpanjang (non-Owner) untuk ${fullLabel} sedang habis — sisa slot hanya profil utama. Silakan hubungi admin untuk restock akun baru.`,
+        );
+      }
       throw new ServiceUnavailableException(
         `Maaf, stok akun untuk ${fullLabel} sedang habis atau semua slot penuh. Hubungi admin.`,
       );
@@ -3452,6 +3531,49 @@ export class PublicService {
       }
     }
 
+    let renewalJobId: string | null = null;
+    if (isRenewalTransfer && tenantId) {
+      let sourceProfileName: string | null = null;
+      let sourceAccountUserId: string | null = null;
+      try {
+        const srcRows = (await this.postgresProvider.rawQuery(
+          `
+            SELECT ap.name AS profile_name, ti.account_user_id
+            FROM voucher v_src
+            LEFT JOIN transaction_item ti ON ti.id = v_src.transaction_item_id
+            LEFT JOIN account_profile ap ON ap.id = :srcProfId
+            WHERE UPPER(v_src.id) = UPPER(:srcVoucherId)
+            LIMIT 1
+          `,
+          {
+            replacements: {
+              srcProfId: (voucher as any).renewal_source_profile_id,
+              srcVoucherId: (voucher as any).renewal_source_voucher_id || '',
+            },
+            type: QueryTypes.SELECT,
+            transaction,
+          },
+        )) as unknown as any[];
+        sourceProfileName = srcRows?.[0]?.profile_name || null;
+        sourceAccountUserId = srcRows?.[0]?.account_user_id
+          ? String(srcRows[0].account_user_id)
+          : null;
+      } catch {
+        // ignore metadata lookup failure
+      }
+
+      renewalJobId = await this.netflixRenewalService.enqueueRenewalJobInTx(transaction, tenantId, {
+        voucherId: voucher.id,
+        customerAccountId: voucher.customer_account_id || null,
+        sourceAccountId: String((voucher as any).renewal_source_account_id),
+        sourceProfileId: String((voucher as any).renewal_source_profile_id),
+        sourceAccountUserId,
+        sourceProfileName,
+        targetAccountId: String(chosenAccount.id),
+        targetProfileId: String(chosenProfile.id),
+      });
+    }
+
     return {
       voucher_code: voucher.id,
       access_token: accessToken,
@@ -3460,6 +3582,7 @@ export class PublicService {
       password: chosenAccount.account_password,
       profile_name: chosenProfile.name,
       updatedAccountForTasks,
+      renewalJobId,
     };
   }
 
@@ -3501,7 +3624,7 @@ export class PublicService {
     const accountsForTasks: Account[] = [];
 
     for (const cv of unredeemed) {
-      const res = await this.redeemSingleVoucherInTransaction(cv, transaction);
+      const res = await this.redeemSingleVoucherInTransaction(cv, transaction, tenantId);
       redeemedResults.push(res);
       if (res.updatedAccountForTasks) {
         accountsForTasks.push(res.updatedAccountForTasks);
@@ -3512,6 +3635,12 @@ export class PublicService {
       await options.beforeCommit();
     }
     await transaction.commit();
+
+    for (const r of redeemedResults) {
+      if (r.renewalJobId) {
+        this.netflixRenewalService.triggerJobAsync(tenantId, r.renewalJobId);
+      }
+    }
 
     for (const acc of accountsForTasks) {
       this.accountService
@@ -3617,7 +3746,7 @@ export class PublicService {
         );
       }
 
-      const redeemed = await this.redeemSingleVoucherInTransaction(voucher, transaction);
+      const redeemed = await this.redeemSingleVoucherInTransaction(voucher, transaction, tenantId);
 
       // If this voucher is part of a bundle, update bundleOrder status accordingly
       if (voucher.bundle_order_id) {
@@ -3632,6 +3761,10 @@ export class PublicService {
       }
 
       await transaction.commit();
+
+      if (redeemed.renewalJobId) {
+        this.netflixRenewalService.triggerJobAsync(tenantId, redeemed.renewalJobId);
+      }
 
       if (redeemed.updatedAccountForTasks) {
         const accountIdForLog = redeemed.updatedAccountForTasks.id;
@@ -3658,10 +3791,13 @@ export class PublicService {
         email: redeemed.email,
         password: redeemed.password,
         profile_name: redeemed.profile_name,
+        renewal_job_id: redeemed.renewalJobId || null,
       };
     }
     catch (error) {
-      await transaction.rollback();
+      if (!(transaction as any).finished) {
+        await transaction.rollback();
+      }
       throw error;
     }
   }

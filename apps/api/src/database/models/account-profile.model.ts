@@ -21,6 +21,9 @@ export interface AccountProfileAttributes {
   max_user: number;
   allow_generate: boolean;
   metadata?: string;
+  netflix_profile_guid?: string | null;
+  slot_index?: number | null;
+  is_owner?: boolean;
   account_id: string;
   account: AccountAttributes;
   user?: AccountUserAttributes[];
@@ -60,6 +63,16 @@ export class AccountProfile extends Model<
 
   @Column(DataType.TEXT)
   declare metadata?: string;
+
+  @Column(DataType.STRING(64))
+  declare netflix_profile_guid?: string | null;
+
+  @Column(DataType.SMALLINT)
+  declare slot_index?: number | null;
+
+  @Default(false)
+  @Column(DataType.BOOLEAN)
+  declare is_owner?: boolean;
 
   @ForeignKey(() => Account)
   @AllowNull(false)

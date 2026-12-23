@@ -34,4 +34,12 @@ export class CreatePaymentDto {
   @IsOptional()
   @IsBoolean()
   use_points?: boolean;
+
+  @IsOptional()
+  @IsIn(['NEW', 'RENEW_TRANSFER'])
+  renewal_mode?: 'NEW' | 'RENEW_TRANSFER';
+
+  @IsOptional()
+  @IsString()
+  renewal_source_voucher_id?: string;
 }

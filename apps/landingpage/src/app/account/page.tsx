@@ -15,6 +15,7 @@ import {
   Loader2,
   LogOut,
   Plus,
+  RefreshCw,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
@@ -872,6 +873,25 @@ function AccountContent() {
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-muted font-bold text-muted-foreground">
                             {item.payment_method}
                           </span>
+                          {item.renewal_mode === 'RENEW_TRANSFER' && (
+                            <span
+                              className={`text-[10px] px-2 py-0.5 rounded-full font-black ${
+                                item.renewal_job?.status === 'COMPLETED'
+                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                  : item.renewal_job?.status === 'FAILED'
+                                    ? 'bg-rose-500/15 text-rose-500'
+                                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                              }`}
+                            >
+                              {item.renewal_job?.status === 'COMPLETED'
+                                ? 'Perpanjang & Transfer Selesai'
+                                : item.renewal_job?.status === 'FAILED'
+                                  ? 'Transfer Perpanjang Gagal'
+                                  : item.renewal_job
+                                    ? 'Transfer Profil Diproses...'
+                                    : 'Order Perpanjang'}
+                            </span>
+                          )}
                         </div>
                         <p className="font-bold text-base text-foreground">
                           {item.product?.name || 'Produk'} — {item.variant?.name || '-'}
@@ -879,6 +899,25 @@ function AccountContent() {
                         <p className="text-xs text-muted-foreground">
                           {new Date(item.created_at).toLocaleString('id-ID')} • {formatCurrency(item.price)}
                         </p>
+                        {item.assigned_account?.email && (
+                          <p className="text-[11px] text-muted-foreground">
+                            Akun: <span className="font-mono font-bold text-foreground">{item.assigned_account.email}</span> • Profil{' '}
+                            <span className="font-bold text-foreground">{item.assigned_account.profile_name}</span>
+                            {item.assigned_account.expired_at && (
+                              <>
+                                {' '}• Jatuh tempo:{' '}
+                                <span className="font-bold text-foreground">
+                                  {new Date(item.assigned_account.expired_at).toLocaleString('id-ID', {
+                                    day: '2-digit',
+                                    month: 'short',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                              </>
+                            )}
+                          </p>
+                        )}
                         {item.review && (
                           <div className="mt-2 p-3 rounded-xl bg-muted/40 border border-border text-xs space-y-1">
                             <div className="flex items-center gap-1.5 text-amber-500 font-bold flex-wrap">
@@ -942,6 +981,15 @@ function AccountContent() {
                         >
                           <Copy className="size-3.5" /> Salin
                         </button>
+                        {item.can_renew && (
+                          <Link
+                            href={`/product/${encodeURIComponent(item.product?.slug || 'netflix')}?renew_from=${encodeURIComponent(item.id)}`}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 transition-colors"
+                          >
+                            <RefreshCw className="size-3.5" />
+                            <span>Perpanjang &amp; Bawa Profil</span>
+                          </Link>
+                        )}
                         {item.payment_status === 'PAID' && (
                           <Link
                             href={`/redeem?code=${encodeURIComponent(item.id)}`}

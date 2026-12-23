@@ -25,6 +25,7 @@ import { Route as DashboardProductIndexRouteImport } from './routes/dashboard/pr
 import { Route as DashboardProductCategoryIndexRouteImport } from './routes/dashboard/product-category/index'
 import { Route as DashboardProductBundleIndexRouteImport } from './routes/dashboard/product-bundle/index'
 import { Route as DashboardPlatformProductIndexRouteImport } from './routes/dashboard/platform-product/index'
+import { Route as DashboardNetflixRenewalIndexRouteImport } from './routes/dashboard/netflix-renewal/index'
 import { Route as DashboardMemberLevelIndexRouteImport } from './routes/dashboard/member-level/index'
 import { Route as DashboardManualBookIndexRouteImport } from './routes/dashboard/manual-book/index'
 import { Route as DashboardFlashSaleIndexRouteImport } from './routes/dashboard/flash-sale/index'
@@ -143,6 +144,12 @@ const DashboardPlatformProductIndexRoute =
   DashboardPlatformProductIndexRouteImport.update({
     id: '/platform-product/',
     path: '/platform-product/',
+    getParentRoute: () => DashboardRouteRoute,
+  } as any)
+const DashboardNetflixRenewalIndexRoute =
+  DashboardNetflixRenewalIndexRouteImport.update({
+    id: '/netflix-renewal/',
+    path: '/netflix-renewal/',
     getParentRoute: () => DashboardRouteRoute,
   } as any)
 const DashboardMemberLevelIndexRoute =
@@ -370,6 +377,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/flash-sale': typeof DashboardFlashSaleIndexRoute
   '/dashboard/manual-book': typeof DashboardManualBookIndexRoute
   '/dashboard/member-level': typeof DashboardMemberLevelIndexRoute
+  '/dashboard/netflix-renewal': typeof DashboardNetflixRenewalIndexRoute
   '/dashboard/platform-product': typeof DashboardPlatformProductIndexRoute
   '/dashboard/product-bundle': typeof DashboardProductBundleIndexRoute
   '/dashboard/product-category': typeof DashboardProductCategoryIndexRoute
@@ -421,6 +429,7 @@ export interface FileRoutesByTo {
   '/dashboard/flash-sale': typeof DashboardFlashSaleIndexRoute
   '/dashboard/manual-book': typeof DashboardManualBookIndexRoute
   '/dashboard/member-level': typeof DashboardMemberLevelIndexRoute
+  '/dashboard/netflix-renewal': typeof DashboardNetflixRenewalIndexRoute
   '/dashboard/platform-product': typeof DashboardPlatformProductIndexRoute
   '/dashboard/product-bundle': typeof DashboardProductBundleIndexRoute
   '/dashboard/product-category': typeof DashboardProductCategoryIndexRoute
@@ -474,6 +483,7 @@ export interface FileRoutesById {
   '/dashboard/flash-sale/': typeof DashboardFlashSaleIndexRoute
   '/dashboard/manual-book/': typeof DashboardManualBookIndexRoute
   '/dashboard/member-level/': typeof DashboardMemberLevelIndexRoute
+  '/dashboard/netflix-renewal/': typeof DashboardNetflixRenewalIndexRoute
   '/dashboard/platform-product/': typeof DashboardPlatformProductIndexRoute
   '/dashboard/product-bundle/': typeof DashboardProductBundleIndexRoute
   '/dashboard/product-category/': typeof DashboardProductCategoryIndexRoute
@@ -528,6 +538,7 @@ export interface FileRouteTypes {
     | '/dashboard/flash-sale'
     | '/dashboard/manual-book'
     | '/dashboard/member-level'
+    | '/dashboard/netflix-renewal'
     | '/dashboard/platform-product'
     | '/dashboard/product-bundle'
     | '/dashboard/product-category'
@@ -579,6 +590,7 @@ export interface FileRouteTypes {
     | '/dashboard/flash-sale'
     | '/dashboard/manual-book'
     | '/dashboard/member-level'
+    | '/dashboard/netflix-renewal'
     | '/dashboard/platform-product'
     | '/dashboard/product-bundle'
     | '/dashboard/product-category'
@@ -631,6 +643,7 @@ export interface FileRouteTypes {
     | '/dashboard/flash-sale/'
     | '/dashboard/manual-book/'
     | '/dashboard/member-level/'
+    | '/dashboard/netflix-renewal/'
     | '/dashboard/platform-product/'
     | '/dashboard/product-bundle/'
     | '/dashboard/product-category/'
@@ -776,6 +789,13 @@ declare module '@tanstack/react-router' {
       path: '/platform-product'
       fullPath: '/dashboard/platform-product'
       preLoaderRoute: typeof DashboardPlatformProductIndexRouteImport
+      parentRoute: typeof DashboardRouteRoute
+    }
+    '/dashboard/netflix-renewal/': {
+      id: '/dashboard/netflix-renewal/'
+      path: '/netflix-renewal'
+      fullPath: '/dashboard/netflix-renewal'
+      preLoaderRoute: typeof DashboardNetflixRenewalIndexRouteImport
       parentRoute: typeof DashboardRouteRoute
     }
     '/dashboard/member-level/': {
@@ -1042,6 +1062,7 @@ interface DashboardRouteRouteChildren {
   DashboardFlashSaleIndexRoute: typeof DashboardFlashSaleIndexRoute
   DashboardManualBookIndexRoute: typeof DashboardManualBookIndexRoute
   DashboardMemberLevelIndexRoute: typeof DashboardMemberLevelIndexRoute
+  DashboardNetflixRenewalIndexRoute: typeof DashboardNetflixRenewalIndexRoute
   DashboardPlatformProductIndexRoute: typeof DashboardPlatformProductIndexRoute
   DashboardProductBundleIndexRoute: typeof DashboardProductBundleIndexRoute
   DashboardProductCategoryIndexRoute: typeof DashboardProductCategoryIndexRoute
@@ -1089,6 +1110,7 @@ const DashboardRouteRouteChildren: DashboardRouteRouteChildren = {
   DashboardFlashSaleIndexRoute: DashboardFlashSaleIndexRoute,
   DashboardManualBookIndexRoute: DashboardManualBookIndexRoute,
   DashboardMemberLevelIndexRoute: DashboardMemberLevelIndexRoute,
+  DashboardNetflixRenewalIndexRoute: DashboardNetflixRenewalIndexRoute,
   DashboardPlatformProductIndexRoute: DashboardPlatformProductIndexRoute,
   DashboardProductBundleIndexRoute: DashboardProductBundleIndexRoute,
   DashboardProductCategoryIndexRoute: DashboardProductCategoryIndexRoute,
