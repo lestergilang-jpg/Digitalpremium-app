@@ -278,9 +278,9 @@ export class StorefrontService {
         `SELECT value FROM "${tenantId}"."tenant_setting" WHERE key = 'SITE_NAME' LIMIT 1`,
         { type: QueryTypes.SELECT, ...(tx ? { transaction: tx } : {}) },
       )) as unknown as any[];
-      return rows?.[0]?.value || 'Volve Capital';
+      return rows?.[0]?.value || 'Digital Premium';
     } catch {
-      return 'Volve Capital';
+      return 'Digital Premium';
     }
   }
 
@@ -2548,7 +2548,7 @@ export class StorefrontService {
     const createdVoucherIds: string[] = [];
     const emailJobs: Array<{ voucherCode: string; productName: string; expiredAt: Date }> = [];
     const flashSaleIncrements: Array<{ flashSaleItemId: string; qty: number }> = [];
-    let siteName = 'Volve Capital';
+    let siteName = 'Digital Premium';
     let resolvedName = '';
     let resolvedEmail = '';
     let resolvedWa = '';

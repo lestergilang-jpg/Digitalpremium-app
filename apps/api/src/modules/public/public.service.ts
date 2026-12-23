@@ -912,13 +912,13 @@ export class PublicService {
           if (lockedPromo.end_date && new Date() > new Date(lockedPromo.end_date)) {
             throw new BadRequestException('Promo sudah berakhir');
           }
-          const availableBalance = Number(lockedPromo.remaining_balance ?? 0);
+          const availableBalance = Math.max(0, Math.round(Number(lockedPromo.remaining_balance ?? 0)));
           if (availableBalance <= 0) {
             throw new BadRequestException('Saldo kode promo sudah habis');
           }
 
-          discountAmount = Math.min(availableBalance, grossAmount);
-          grossAmount = Math.max(0, grossAmount - discountAmount);
+          discountAmount = Math.min(availableBalance, Math.round(grossAmount));
+          grossAmount = Math.max(0, Math.round(grossAmount - discountAmount));
           promoRemainingBalance = Math.max(0, availableBalance - discountAmount);
 
           await lockedPromo.update(
@@ -930,8 +930,8 @@ export class PublicService {
           );
         }
         else {
-          discountAmount = promoResult.discount_amount;
-          grossAmount = Math.max(0, grossAmount - discountAmount);
+          discountAmount = Math.max(0, Math.min(Math.round(Number(promoResult.discount_amount || 0)), Math.round(grossAmount)));
+          grossAmount = Math.max(0, Math.round(grossAmount - discountAmount));
         }
       }
 
@@ -993,11 +993,12 @@ export class PublicService {
             idempotencyKey: `order:${orderId}:wallet`,
             description: `Pembelian Bundle ${bundle.name} (${orderId})`,
           });
-          paidWithWalletAmount = grossAmount;
+          paidWithWalletAmount = Math.round(grossAmount);
           grossAmount = 0;
         }
       }
 
+      grossAmount = Math.max(0, Math.round(grossAmount));
       const allocatedPrices = allocateBundleVoucherPrices(
         expandedVariants.map(v => Number(v.price || 0)),
         paidWithWalletAmount > 0 ? paidWithWalletAmount : grossAmount,
@@ -1122,17 +1123,7 @@ export class PublicService {
         }
       }
 
-      let siteName = 'Volve Capital';
-      try {
-        const setting = await this.tenantSettingRepository.findOne({
-          where: { key: 'SITE_NAME' } as any,
-          transaction,
-        });
-        if (setting) siteName = setting.value;
-      }
-      catch {
-        // ignore
-      }
+      const siteName = await this.resolveEmailSiteName(tenantId, transaction);
 
       if (isFreeCheckout && flashSaleItemId) {
         await this.flashSaleService.incrementSoldCount(flashSaleItemId, transaction);
@@ -1409,13 +1400,13 @@ export class PublicService {
             if (lockedPromo.end_date && new Date() > new Date(lockedPromo.end_date)) {
               throw new BadRequestException('Promo sudah berakhir');
             }
-            const availableBalance = Number(lockedPromo.remaining_balance ?? 0);
+            const availableBalance = Math.max(0, Math.round(Number(lockedPromo.remaining_balance ?? 0)));
             if (availableBalance <= 0) {
               throw new BadRequestException('Saldo kode promo sudah habis');
             }
 
-            discountAmount = Math.min(availableBalance, grossAmount);
-            grossAmount = Math.max(0, grossAmount - discountAmount);
+            discountAmount = Math.min(availableBalance, Math.round(grossAmount));
+            grossAmount = Math.max(0, Math.round(grossAmount - discountAmount));
             promoRemainingBalance = Math.max(0, availableBalance - discountAmount);
 
             await lockedPromo.update(
@@ -1427,9 +1418,8 @@ export class PublicService {
             );
           }
           else {
-            discountAmount = promoResult.discount_amount;
-            grossAmount -= discountAmount;
-            if (grossAmount < 0) grossAmount = 0;
+            discountAmount = Math.max(0, Math.min(Math.round(Number(promoResult.discount_amount || 0)), Math.round(grossAmount)));
+            grossAmount = Math.max(0, Math.round(grossAmount - discountAmount));
           }
         } catch (error: any) {
           throw new BadRequestException(error.message || 'Kode promo tidak valid');
@@ -1482,10 +1472,12 @@ export class PublicService {
             idempotencyKey: `order:${orderId}:wallet`,
             description: `Pembelian ${productFullName} (${orderId})`,
           });
-          paidWithWalletAmount = grossAmount;
+          paidWithWalletAmount = Math.round(grossAmount);
           grossAmount = 0;
         }
       }
+
+      grossAmount = Math.max(0, Math.round(grossAmount));
 
       // 3b. Free checkout or 100% Wallet payment bypass (total gateway bayar Rp 0)
       if (grossAmount === 0) {
@@ -1573,17 +1565,7 @@ export class PublicService {
           }
         }
 
-        let siteName = 'Volve Capital';
-        try {
-          const setting = await this.tenantSettingRepository.findOne({
-            where: { key: 'SITE_NAME' } as any,
-            transaction,
-          });
-          if (setting) siteName = setting.value;
-        }
-        catch {
-          // ignore
-        }
+        const siteName = await this.resolveEmailSiteName(tenantId, transaction);
 
         await transaction.commit();
 
@@ -2442,19 +2424,9 @@ export class PublicService {
           }
         }
 
-        let siteName = 'Volve Capital';
-        if (shouldSendBundleNotif) {
-          try {
-            const setting = await this.tenantSettingRepository.findOne({
-              where: { key: 'SITE_NAME' } as any,
-              transaction: dbTransaction,
-            });
-            if (setting) siteName = setting.value;
-          }
-          catch {
-            // ignore
-          }
-        }
+        const siteName = shouldSendBundleNotif
+          ? await this.resolveEmailSiteName(tenantId, dbTransaction)
+          : 'Digital Premium';
 
         await dbTransaction.commit();
 
@@ -2580,18 +2552,9 @@ export class PublicService {
         }
       }
 
-      let siteName = 'Volve Capital';
-      if (shouldSendEmail) {
-        try {
-          const setting = await this.tenantSettingRepository.findOne({
-            where: { key: 'SITE_NAME' } as any,
-            transaction: dbTransaction,
-          });
-          if (setting) siteName = setting.value;
-        } catch (e) {
-          this.logger.error(`Failed to fetch SITE_NAME for email in notify: ${e.message}`);
-        }
-      }
+      const siteName = shouldSendEmail
+        ? await this.resolveEmailSiteName(tenantId, dbTransaction)
+        : 'Digital Premium';
 
       await dbTransaction.commit();
 
@@ -3826,6 +3789,21 @@ export class PublicService {
   }
 
   // ─── EMAIL UTILS ─────────────────────────────────────────────────────────────
+
+  private async resolveEmailSiteName(tenantId: string, transaction?: any): Promise<string> {
+    try {
+      const setting = await this.tenantSettingRepository.findOne({
+        where: { key: 'SITE_NAME' } as any,
+        ...(transaction ? { transaction } : {}),
+      });
+      if (setting?.value?.trim()) {
+        return setting.value.trim();
+      }
+    } catch (e: any) {
+      this.logger.warn(`Failed to fetch SITE_NAME for ${tenantId}: ${e?.message}`);
+    }
+    return 'Digital Premium';
+  }
 
   private async sendPaymentConfirmationEmail(
     tenantId: string,

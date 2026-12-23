@@ -210,23 +210,23 @@ export class PromoService {
       let remainingAfterPurchase: number | null = null;
 
       if (isBalanceMode) {
-        remainingBalance = Number(promoCode.remaining_balance ?? 0);
-        initialBalance = Number(promoCode.initial_balance ?? promoCode.value ?? 0);
+        remainingBalance = Math.max(0, Math.round(Number(promoCode.remaining_balance ?? 0)));
+        initialBalance = Math.max(0, Math.round(Number(promoCode.initial_balance ?? promoCode.value ?? 0)));
         if (remainingBalance <= 0) {
           throw new BadRequestException('Saldo kode promo sudah habis');
         }
-        discountAmount = Math.min(remainingBalance, totalPurchase);
+        discountAmount = Math.min(remainingBalance, Math.round(totalPurchase));
         remainingAfterPurchase = Math.max(0, remainingBalance - discountAmount);
       }
       else if (promoCode.type === 'FIXED') {
-        discountAmount = promoCode.value;
+        discountAmount = Math.round(Number(promoCode.value || 0));
       }
       else {
-        discountAmount = (totalPurchase * promoCode.value) / 100;
+        discountAmount = Math.round((totalPurchase * Number(promoCode.value || 0)) / 100);
       }
 
-      // Ensure discount doesn't exceed total
-      discountAmount = Math.min(discountAmount, totalPurchase);
+      // Ensure discount is a clean integer and doesn't exceed total
+      discountAmount = Math.max(0, Math.min(Math.round(discountAmount), Math.round(totalPurchase)));
 
       await transaction.commit();
       return {
