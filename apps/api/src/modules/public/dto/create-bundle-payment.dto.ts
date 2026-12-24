@@ -34,4 +34,8 @@ export class CreateBundlePaymentDto {
   @IsOptional()
   @IsBoolean()
   use_points?: boolean;
+
+  @IsOptional()
+  @IsString()
+  traffic_session_id?: string;
 }

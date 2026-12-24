@@ -320,6 +320,9 @@ export class PublicController {
     const xTenantId = headers['x-tenant-id'];
     const xForwardedHost = headers['x-forwarded-host'];
     const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
+    if (!dto.traffic_session_id && headers['x-traffic-session']) {
+      dto.traffic_session_id = String(headers['x-traffic-session']);
+    }
     return this.publicService.createBundlePayment(tenantId, dto, req.customerUser?.sub);
   }
 
@@ -359,6 +362,9 @@ export class PublicController {
     const xTenantId = headers['x-tenant-id'];
     const xForwardedHost = headers['x-forwarded-host'];
     const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
+    if (!dto.traffic_session_id && headers['x-traffic-session']) {
+      dto.traffic_session_id = String(headers['x-traffic-session']);
+    }
     return this.publicService.createPayment(tenantId, dto, req.customerUser?.sub);
   }
 

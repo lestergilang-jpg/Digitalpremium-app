@@ -62,6 +62,7 @@ import { ProductBundle } from 'src/database/models/product-bundle.model';
 import { ProductBundleItem } from 'src/database/models/product-bundle-item.model';
 import { BundleOrder } from 'src/database/models/bundle-order.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
+import { TrafficService } from '../traffic/traffic.service';
 import { MailService } from '../utility/mail.service';
 import { queryVariantStockMap } from '../utility/stock-query.util';
 import { AccountService } from '../account/account.service';
@@ -149,6 +150,7 @@ export class PublicService {
     private readonly memberLevelService: MemberLevelService,
     private readonly netflixRenewalService: NetflixRenewalService,
     private readonly mailService: MailService,
+    private readonly trafficService: TrafficService,
     @Inject(SHORT_URL_REPOSITORY)
     private readonly shortUrlRepository: typeof ShortUrl,
     @Inject(ACCOUNT_SESSION_REPOSITORY)
@@ -1125,8 +1127,20 @@ export class PublicService {
 
       const siteName = await this.resolveEmailSiteName(tenantId, transaction);
 
+      await this.trafficService.attachSessionToOrderInTx(transaction, tenantId, {
+        trafficSessionId: dto.traffic_session_id,
+        transactionId: txn.id,
+      });
+
       if (isFreeCheckout && flashSaleItemId) {
         await this.flashSaleService.incrementSoldCount(flashSaleItemId, transaction);
+      }
+
+      if (isFreeCheckout) {
+        await this.trafficService.markOrderConvertedInTx(transaction, tenantId, {
+          transactionId: txn.id,
+          paidAmount: recordedPrice,
+        });
       }
 
       await transaction.commit();
@@ -1567,6 +1581,15 @@ export class PublicService {
 
         const siteName = await this.resolveEmailSiteName(tenantId, transaction);
 
+        await this.trafficService.attachSessionToOrderInTx(transaction, tenantId, {
+          trafficSessionId: dto.traffic_session_id,
+          transactionId: txn.id,
+        });
+        await this.trafficService.markOrderConvertedInTx(transaction, tenantId, {
+          transactionId: txn.id,
+          paidAmount: finalRecordedPrice,
+        });
+
         await transaction.commit();
 
         if (buyerWhatsapp) {
@@ -1695,6 +1718,11 @@ export class PublicService {
           { transaction },
         );
       }
+
+      await this.trafficService.attachSessionToOrderInTx(transaction, tenantId, {
+        trafficSessionId: dto.traffic_session_id,
+        transactionId: txn.id,
+      });
 
       await transaction.commit();
 
@@ -2394,6 +2422,11 @@ export class PublicService {
               },
             );
           }
+
+          await this.trafficService.markOrderConvertedInTx(dbTransaction, tenantId, {
+            transactionId: bundleOrder.transaction_id || orderId,
+            paidAmount: Number(transaction?.amount ?? order?.amount ?? 0),
+          });
         }
         else if (isExpiredOrFailed && bundleOrder.payment_status !== 'PAID') {
           await bundleOrder.update(
@@ -2531,6 +2564,11 @@ export class PublicService {
             },
           );
         }
+
+        await this.trafficService.markOrderConvertedInTx(dbTransaction, tenantId, {
+          transactionId: voucher.transaction_id || orderId,
+          paidAmount: Number(transaction?.amount ?? order?.amount ?? 0),
+        });
       }
       else if (isExpiredOrFailed && voucher.payment_status !== 'PAID') {
         await voucher.update(

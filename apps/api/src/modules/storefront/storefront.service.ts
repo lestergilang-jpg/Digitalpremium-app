@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  forwardRef,
   Inject,
   Injectable,
   NotFoundException,
@@ -39,6 +40,7 @@ import {
   calculateBundlePricing,
   computeBundleStock,
 } from '../product-bundle/bundle-pricing.util';
+import { TrafficService } from '../traffic/traffic.service';
 import { MailService } from '../utility/mail.service';
 import { queryVariantStockMap } from '../utility/stock-query.util';
 import { TokenProvider } from '../utility/token.provider';
@@ -89,6 +91,8 @@ export class StorefrontService {
     private readonly whatsappService: WhatsappService,
     private readonly memberLevelService: MemberLevelService,
     private readonly mailService: MailService,
+    @Inject(forwardRef(() => TrafficService))
+    private readonly trafficService: TrafficService,
     private readonly logger: AppLoggerService,
     @Inject(VOUCHER_REPOSITORY) private readonly voucherRepository: typeof Voucher,
     @Inject(PRODUCT_VARIANT_REPOSITORY) private readonly productVariantRepository: typeof ProductVariant,
@@ -2852,6 +2856,12 @@ export class StorefrontService {
         { transaction: tx },
       );
 
+      await this.trafficService.attachSessionToOrderInTx(tx, tenantId, {
+        trafficSessionId: dto.traffic_session_id,
+        transactionId: txn.id,
+        storefrontOrderId,
+      });
+
       for (const item of preparedLineItems) {
         const itemIsEligible = !item.flashSaleItemId || allowStackFlash;
         if (item.kind === 'VARIANT' && item.variant) {
@@ -2987,6 +2997,11 @@ export class StorefrontService {
             await this.flashSaleService.incrementSoldCount(inc.flashSaleItemId, tx);
           }
         }
+        await this.trafficService.markOrderConvertedInTx(tx, tenantId, {
+          transactionId: orderNumber,
+          storefrontOrderId,
+          paidAmount: payableAfterPoints,
+        });
       }
 
       // Hapus item keranjang yang baru di-checkout
@@ -3504,6 +3519,14 @@ export class StorefrontService {
           await this.flashSaleService.incrementSoldCount(v.flash_sale_item_id, tx);
         }
       }
+
+      const paidCartAmount =
+        Number(order.wallet_amount_used || 0) + Number(order.gateway_amount_due || 0);
+      await this.trafficService.markOrderConvertedInTx(tx, tenantId, {
+        transactionId: order.order_number,
+        storefrontOrderId: String(order.id),
+        paidAmount: paidCartAmount > 0 ? paidCartAmount : Number(order.total_amount || 0),
+      });
 
       const siteName = await this.getSiteName(tenantId, tx);
       return {

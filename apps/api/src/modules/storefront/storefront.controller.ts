@@ -219,7 +219,14 @@ export class StorefrontPublicController {
   @Post('customer/cart/checkout')
   @UseGuards(CustomerAuthGuard)
   @RateLimit({ limit: 20, windowSeconds: 60 })
-  checkoutCart(@Req() req: CustomerRequest, @Body() dto: CheckoutCartDto) {
+  checkoutCart(
+    @Headers() headers: Record<string, any>,
+    @Req() req: CustomerRequest,
+    @Body() dto: CheckoutCartDto,
+  ) {
+    if (!dto.traffic_session_id && headers['x-traffic-session']) {
+      dto.traffic_session_id = String(headers['x-traffic-session']);
+    }
     return this.storefrontService.checkoutCart(
       req.customerTenantId!,
       req.customerUser!.sub,

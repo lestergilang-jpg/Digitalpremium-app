@@ -7,6 +7,7 @@ import { PeakHourChart } from '@/dashboard/components/chart/peak-hour-chart'
 import { PlatformList } from '@/dashboard/components/chart/platform-list'
 import { ProductSales } from '@/dashboard/components/chart/product-sales'
 import RevenueChart from '@/dashboard/components/chart/revenue-chart'
+import { TrafficAnalyticsTab } from '@/dashboard/components/traffic-analytics-tab'
 import { Button } from '@/dashboard/components/ui/button'
 import { Calendar } from '@/dashboard/components/ui/calendar'
 import {
@@ -37,6 +38,7 @@ import {
   SelectValue,
 } from '@/dashboard/components/ui/select'
 import { Skeleton } from '@/dashboard/components/ui/skeleton'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/dashboard/components/ui/tabs'
 import { PermissionGate } from '@/dashboard/components/permission-gate'
 import { API_URL } from '@/dashboard/constants/api-url.cont'
 import { useAuth } from '@/dashboard/context-providers/auth.provider'
@@ -44,6 +46,7 @@ import { formatRupiah } from '@/dashboard/lib/currency.util'
 import { formatDateIdStandard } from '@/dashboard/lib/time-converter.util'
 import { ProductServiceGenerator } from '@/dashboard/services/product.service'
 import { statisticServiceGenerator } from '@/dashboard/services/statistic.service'
+import { trafficServiceGenerator } from '@/dashboard/services/traffic.service'
 
 export const Route = createFileRoute('/dashboard/')({
   component: RouteComponent,
@@ -56,12 +59,18 @@ function RouteComponent() {
     auth.tenant!.accessToken,
     auth.tenant!.id,
   )
+  const trafficService = trafficServiceGenerator(
+    API_URL,
+    auth.tenant!.accessToken,
+    auth.tenant!.id,
+  )
   const productService = ProductServiceGenerator(
     API_URL,
     auth.tenant!.accessToken,
     auth.tenant!.id,
   )
 
+  const [activeTab, setActiveTab] = useState<'revenue' | 'traffic'>('revenue')
   const [filter, setFilter] = useState<string>('today')
   const [customDate, setCustomDate] = useState<string>('')
   const [customMonth, setCustomMonth] = useState<string>('')
@@ -102,6 +111,28 @@ function RouteComponent() {
       }
       return statisticService.getAllStatistic(params, signal)
     },
+    enabled: activeTab === 'revenue',
+  })
+
+  const { data: trafficAnalytics, isLoading: isFetchTrafficLoading } = useQuery({
+    queryKey: ['trafficAnalytics', filter, customDate, customMonth, customYear],
+    queryFn: ({ signal }) => {
+      const params: any = { filter }
+      if (filter === 'custom_day' && customDate) {
+        params.date = customDate
+      }
+      if (filter === 'custom_month' && customMonth) {
+        const [y, m] = customMonth.split('-')
+        params.year = y
+        params.month = m
+      }
+      if (filter === 'custom_year' && customYear) {
+        params.year = customYear
+      }
+      return trafficService.getTrafficAnalytics(params, signal)
+    },
+    enabled: activeTab === 'traffic',
+    refetchInterval: activeTab === 'traffic' ? 30_000 : false,
   })
 
   const renderPercentage = (percentage?: number) => {
@@ -134,34 +165,36 @@ function RouteComponent() {
             Dashboard
           </h1>
           <div className="flex flex-col gap-2 w-full md:w-auto md:flex-row md:items-center">
-            <div className="flex gap-2">
-              <Select value={selectedVariantId} onValueChange={setSelectedVariantId}>
-                <SelectTrigger className="flex-1 min-w-0 md:w-[180px]">
-                  <SelectValue placeholder="Semua Varian" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Semua Varian</SelectItem>
-                  {variants?.items?.map((v: any) => (
-                    <SelectItem key={v.id} value={v.id}>
-                      {v.product?.name ? `${v.product.name} - ${v.name}` : v.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+            {activeTab === 'revenue' && (
+              <div className="flex gap-2">
+                <Select value={selectedVariantId} onValueChange={setSelectedVariantId}>
+                  <SelectTrigger className="flex-1 min-w-0 md:w-[180px]">
+                    <SelectValue placeholder="Semua Varian" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Semua Varian</SelectItem>
+                    {variants?.items?.map((v: any) => (
+                      <SelectItem key={v.id} value={v.id}>
+                        {v.product?.name ? `${v.product.name} - ${v.name}` : v.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
 
-              <Select value={selectedPlatform} onValueChange={setSelectedPlatform}>
-                <SelectTrigger className="flex-1 min-w-0 md:w-[150px]">
-                  <SelectValue placeholder="Semua Platform" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Semua Platform</SelectItem>
-                  <SelectItem value="Whatsapp">WhatsApp</SelectItem>
-                  <SelectItem value="landing">Landing</SelectItem>
-                  <SelectItem value="Shopee">Shopee</SelectItem>
-                  <SelectItem value="dashboard">Dashboard</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+                <Select value={selectedPlatform} onValueChange={setSelectedPlatform}>
+                  <SelectTrigger className="flex-1 min-w-0 md:w-[150px]">
+                    <SelectValue placeholder="Semua Platform" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Semua Platform</SelectItem>
+                    <SelectItem value="Whatsapp">WhatsApp</SelectItem>
+                    <SelectItem value="landing">Landing</SelectItem>
+                    <SelectItem value="Shopee">Shopee</SelectItem>
+                    <SelectItem value="dashboard">Dashboard</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
 
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -261,8 +294,15 @@ function RouteComponent() {
           </div>
         </div>
 
-        {isFetchStatisticLoading
-          ? (
+        <Tabs value={activeTab} onValueChange={v => setActiveTab(v as 'revenue' | 'traffic')} className="w-full">
+          <TabsList className="mb-4">
+            <TabsTrigger value="revenue">Revenue &amp; Profit</TabsTrigger>
+            <TabsTrigger value="traffic">Traffic Analitik</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="revenue">
+            {isFetchStatisticLoading
+              ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                 <Skeleton className="h-28 rounded-md" />
                 <Skeleton className="h-28 rounded-md" />
@@ -375,6 +415,16 @@ function RouteComponent() {
                   : null}
               </div>
             )}
+          </TabsContent>
+
+          <TabsContent value="traffic">
+            <TrafficAnalyticsTab
+              data={trafficAnalytics}
+              isLoading={isFetchTrafficLoading}
+              storefrontBaseUrl={`https://${auth.tenant?.id || 'paytronik'}.digitalpremium.id`}
+            />
+          </TabsContent>
+        </Tabs>
         {/* Dialog Detail Modal */}
         <Dialog
           open={isCapitalDetailsOpen}

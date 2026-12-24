@@ -1,8 +1,9 @@
-import { Module } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { DatabaseModule } from 'src/database/database.module';
 import { AccountModule } from '../account/account.module';
 import { CrmModule } from '../crm/crm.module';
 import { FlashSaleModule } from '../flash-sale/flash-sale.module';
+import { TrafficModule } from '../traffic/traffic.module';
 import { UtilityModule } from '../utility/utility.module';
 import { WhatsappModule } from '../whatsapp/whatsapp.module';
 import {
@@ -21,7 +22,15 @@ import {
 import { StorefrontService } from './storefront.service';
 
 @Module({
-  imports: [DatabaseModule, UtilityModule, FlashSaleModule, CrmModule, WhatsappModule, AccountModule],
+  imports: [
+    DatabaseModule,
+    UtilityModule,
+    FlashSaleModule,
+    CrmModule,
+    WhatsappModule,
+    AccountModule,
+    forwardRef(() => TrafficModule),
+  ],
   controllers: [
     StorefrontPublicController,
     StorefrontAdminReviewController,

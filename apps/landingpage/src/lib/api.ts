@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { getActiveTrafficSessionId } from './traffic-tracker'
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000'
 
@@ -36,6 +37,11 @@ api.interceptors.request.use((config) => {
     const customerToken = localStorage.getItem(CUSTOMER_TOKEN_STORAGE_KEY)
     if (customerToken && !config.headers['Authorization']) {
       config.headers['Authorization'] = `Bearer ${customerToken}`
+    }
+
+    const trafficSessionId = getActiveTrafficSessionId()
+    if (trafficSessionId && !config.headers['x-traffic-session']) {
+      config.headers['x-traffic-session'] = trafficSessionId
     }
   }
   return config

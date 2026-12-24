@@ -9,6 +9,7 @@ import { CustomerRecipientCard } from '@/components/customer-recipient-card'
 import { GoogleLoginButton } from '@/components/google-login-button'
 import { GuestEmailInput } from '@/components/guest-email-input'
 import { api } from '@/lib/api'
+import { trackBeginCheckout } from '@/lib/traffic-tracker'
 import { validateCheckoutEmail } from '@/lib/email-validation'
 import { calculateMemberLevelPreviewDiscount } from '@/lib/member-level'
 import { QrisModal } from './qris-modal'
@@ -90,6 +91,12 @@ export function CheckoutModal({ isOpen, onClose, product, variant, initialData, 
     )
   })()
   
+  useEffect(() => {
+    if (isOpen) {
+      trackBeginCheckout(product?.slug)
+    }
+  }, [isOpen, product?.slug])
+
   // Handle initial data population and local storage / logged-in Google account
   useEffect(() => {
     if (isOpen) {

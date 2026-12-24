@@ -4,13 +4,15 @@ import { SYSLOG_REPOSITORY } from 'src/constants/database.const';
 import { Syslog } from 'src/database/models/syslog.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
 import { AppLoggerService } from '../logger/logger.service';
+import { TrafficService } from '../traffic/traffic.service';
 
 @Injectable()
 export class LogTtlService {
   constructor(
     private readonly logger: AppLoggerService,
     private readonly postgresProvider: PostgresProvider,
-    @Inject(SYSLOG_REPOSITORY) private readonly syslogRepository: typeof Syslog
+    @Inject(SYSLOG_REPOSITORY) private readonly syslogRepository: typeof Syslog,
+    private readonly trafficService: TrafficService,
   ) {}
 
   async deleteOldLog() {
@@ -38,5 +40,7 @@ export class LogTtlService {
         'LogTtl',
       );
     }
+
+    await this.trafficService.cleanupOldTrafficEvents(90);
   }
 }

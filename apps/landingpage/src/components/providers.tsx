@@ -11,6 +11,7 @@ import { CartProvider } from '@/hooks/use-cart'
 import { ThemeProvider } from 'next-themes'
 import { ThemeInjector } from './theme-injector'
 import { CartDrawer } from './cart-drawer'
+import { TrafficTracker } from './traffic-tracker'
 
 export function Providers({ 
   children,
@@ -54,6 +55,7 @@ export function Providers({
           <CustomerAuthProvider>
             <CartProvider>
               <ThemeInjector />
+              <TrafficTracker />
               {children}
               <CartDrawer />
               <Toaster position="top-center" richColors />

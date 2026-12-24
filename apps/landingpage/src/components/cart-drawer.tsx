@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { CustomerRecipientCard } from '@/components/customer-recipient-card'
 import { GoogleLoginButton } from '@/components/google-login-button'
 import { useCart } from '@/hooks/use-cart'
+import { trackBeginCheckout } from '@/lib/traffic-tracker'
 import { useCustomerAuth } from '@/hooks/use-customer-auth'
 import { api } from '@/lib/api'
 import { formatCurrency } from '@/lib/format'
@@ -24,6 +25,7 @@ export function CartDrawer() {
   const [usePoints, setUsePoints] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const initializedMethodRef = useRef(false)
+  const trackedOpenRef = useRef(false)
 
   const walletBalance = customer?.wallet_balance || 0
   const memberLevel = customer?.member_level?.current_level || null
@@ -52,9 +54,14 @@ export function CartDrawer() {
 
   useEffect(() => {
     if (!isOpen) {
+      trackedOpenRef.current = false
       initializedMethodRef.current = false
       setUsePoints(false)
       return
+    }
+    if (!trackedOpenRef.current && items.length > 0) {
+      trackedOpenRef.current = true
+      trackBeginCheckout()
     }
     if (customer) {
       setBuyerName(customer.full_name && customer.full_name !== '-' ? customer.full_name : '')
@@ -75,7 +82,7 @@ export function CartDrawer() {
         setPaymentMethod(customer.wallet_balance > 0 ? 'SPLIT' : 'GATEWAY')
       }
     }
-  }, [isOpen, customer, payableAfterPoints, paymentMethod])
+  }, [isOpen, customer, payableAfterPoints, paymentMethod, items.length])
 
   const canPayFullWallet = Boolean(customer) && walletBalance >= payableAfterPoints && payableAfterPoints > 0
   const hasOutOfStock = items.some((i) => i.in_stock === false)

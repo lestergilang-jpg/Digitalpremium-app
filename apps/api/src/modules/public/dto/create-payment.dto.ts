@@ -42,4 +42,8 @@ export class CreatePaymentDto {
   @IsOptional()
   @IsString()
   renewal_source_voucher_id?: string;
+
+  @IsOptional()
+  @IsString()
+  traffic_session_id?: string;
 }

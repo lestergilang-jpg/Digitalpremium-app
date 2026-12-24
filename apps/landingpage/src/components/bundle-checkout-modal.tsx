@@ -10,6 +10,7 @@ import { CustomerRecipientCard } from '@/components/customer-recipient-card'
 import { GoogleLoginButton } from '@/components/google-login-button'
 import { GuestEmailInput } from '@/components/guest-email-input'
 import { api } from '@/lib/api'
+import { trackBeginCheckout } from '@/lib/traffic-tracker'
 import { validateCheckoutEmail } from '@/lib/email-validation'
 import { formatCurrency } from '@/lib/format'
 import { calculateMemberLevelPreviewDiscount } from '@/lib/member-level'
@@ -53,6 +54,12 @@ export function BundleCheckoutModal({ isOpen, onClose, bundle }: BundleCheckoutM
   } | null>(null)
   const { addNotification } = useNotification()
   const { customer, updateProfile, refreshProfile } = useCustomerAuth()
+
+  useEffect(() => {
+    if (isOpen) {
+      trackBeginCheckout(bundle?.id)
+    }
+  }, [isOpen, bundle?.id])
 
   useEffect(() => {
     if (!isOpen) return

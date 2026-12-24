@@ -99,6 +99,10 @@ export class CheckoutCartDto {
   @IsString()
   buyer_whatsapp?: string;
 
+  @IsOptional()
+  @IsString()
+  traffic_session_id?: string;
+
   @IsIn(['WALLET', 'GATEWAY', 'SPLIT'])
   payment_method: 'WALLET' | 'GATEWAY' | 'SPLIT';
 

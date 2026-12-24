@@ -52,6 +52,7 @@ import { StatisticModule } from './modules/statistic/statistic.module';
 import { StorefrontModule } from './modules/storefront/storefront.module';
 import { TaskQueueModule } from './modules/task-queue/task-queue.module';
 import { TenantModule } from './modules/tenant/tenant.module';
+import { TrafficModule } from './modules/traffic/traffic.module';
 import { TransactionModule } from './modules/transaction/transaction.module';
 import { TutorialModule } from './modules/tutorial/tutorial.module';
 import { UtilityModule } from './modules/utility/utility.module';
@@ -102,6 +103,7 @@ import { WithdrawalModule } from './modules/withdrawal/withdrawal.module';
     AccountUserModule,
     TransactionModule,
     StatisticModule,
+    TrafficModule,
     EmailForwardModule,
     PublicModule,
     StorefrontModule,
