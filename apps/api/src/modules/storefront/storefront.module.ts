@@ -6,6 +6,8 @@ import { FlashSaleModule } from '../flash-sale/flash-sale.module';
 import { TrafficModule } from '../traffic/traffic.module';
 import { UtilityModule } from '../utility/utility.module';
 import { WhatsappModule } from '../whatsapp/whatsapp.module';
+import { AffiliateAdminController } from './affiliate.controller';
+import { AffiliateService } from './affiliate.service';
 import {
   CustomerAuthGuard,
   CustomerTenantResolver,
@@ -36,11 +38,13 @@ import { StorefrontService } from './storefront.service';
     StorefrontAdminReviewController,
     MemberLevelAdminController,
     NetflixRenewalAdminController,
+    AffiliateAdminController,
   ],
   providers: [
     StorefrontService,
     MemberLevelService,
     NetflixRenewalService,
+    AffiliateService,
     CustomerTenantResolver,
     CustomerAuthGuard,
     OptionalCustomerAuthGuard,
@@ -49,6 +53,7 @@ import { StorefrontService } from './storefront.service';
     StorefrontService,
     MemberLevelService,
     NetflixRenewalService,
+    AffiliateService,
     CustomerTenantResolver,
     CustomerAuthGuard,
     OptionalCustomerAuthGuard,

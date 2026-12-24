@@ -46,6 +46,10 @@ function resolveTenantHeader(): string | null {
   return localStorage.getItem('last_tenant')
 }
 
+export function getTrafficVisitorId(): string {
+  return getOrCreateVisitorId()
+}
+
 function getOrCreateVisitorId(): string {
   if (typeof window === 'undefined') return ''
   try {

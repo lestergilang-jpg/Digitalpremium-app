@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  OnModuleInit,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -31,6 +32,10 @@ import { TransactionItem } from 'src/database/models/transaction-item.model';
 import { Transaction } from 'src/database/models/transaction.model';
 import { Voucher } from 'src/database/models/voucher.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
+import {
+  ensureTenantDdlOnce,
+  listActiveTenantSchemas,
+} from 'src/database/tenant-schema-ensure.util';
 import { CrmSyncService } from '../crm/crm-sync.service';
 import { FlashSaleService } from '../flash-sale/flash-sale.service';
 import { AppLoggerService } from '../logger/logger.service';
@@ -54,6 +59,7 @@ import {
   ReviewRewardConfig,
   RewardDurationOption,
 } from './review-reward.util';
+import { AffiliateNotifyPayload, AffiliateService } from './affiliate.service';
 import { computeMemberLevelDiscount, EvaluatedCustomerLevel } from './member-level.util';
 import { MemberLevelService } from './member-level.service';
 import { requestDokuCheckoutUrl } from './doku-checkout.helper';
@@ -79,9 +85,7 @@ export interface PointHoldSlice {
 }
 
 @Injectable()
-export class StorefrontService {
-  private ensuredSchemas = new Set<string>();
-
+export class StorefrontService implements OnModuleInit {
   constructor(
     private readonly postgresProvider: PostgresProvider,
     private readonly configService: ConfigService,
@@ -93,6 +97,8 @@ export class StorefrontService {
     private readonly mailService: MailService,
     @Inject(forwardRef(() => TrafficService))
     private readonly trafficService: TrafficService,
+    @Inject(forwardRef(() => AffiliateService))
+    private readonly affiliateService: AffiliateService,
     private readonly logger: AppLoggerService,
     @Inject(VOUCHER_REPOSITORY) private readonly voucherRepository: typeof Voucher,
     @Inject(PRODUCT_VARIANT_REPOSITORY) private readonly productVariantRepository: typeof ProductVariant,
@@ -110,17 +116,35 @@ export class StorefrontService {
     }
   }
 
+  async onModuleInit(): Promise<void> {
+    try {
+      const schemas = await listActiveTenantSchemas(this.postgresProvider);
+      for (const schema of schemas) {
+        try {
+          await this.ensureStorefrontSchema(schema);
+        } catch (err: any) {
+          this.logger.warn(
+            `[StorefrontInit][${schema}] Skip schema ensure: ${err?.message || err}`,
+          );
+        }
+      }
+    } catch {
+      // Non-fatal during fresh bootstrap before DB ready
+    }
+  }
+
   async ensureStorefrontSchema(
     tenantId: string,
     tx?: SequelizeTransaction,
   ): Promise<void> {
     this.assertSafeTenantId(tenantId);
-    if (this.ensuredSchemas.has(tenantId)) return;
-
-    await this.postgresProvider.rawQuery(STOREFRONT_DDL_STATEMENTS(tenantId), {
-      ...(tx ? { transaction: tx } : {}),
+    await ensureTenantDdlOnce({
+      postgresProvider: this.postgresProvider,
+      tenantId,
+      scope: 'storefront',
+      ddlSql: STOREFRONT_DDL_STATEMENTS(tenantId),
+      tx,
     });
-    this.ensuredSchemas.add(tenantId);
   }
 
   private normalizeWhatsapp(raw?: string | null): string | null {
@@ -2566,6 +2590,7 @@ export class StorefrontService {
     let walletUsed = 0;
     let gatewayDue = 0;
     let storefrontOrderId = '';
+    let affiliateNotifyPayload: AffiliateNotifyPayload | null = null;
 
     try {
       await this.postgresProvider.setSchema(tenantId, tx);
@@ -2861,6 +2886,12 @@ export class StorefrontService {
         transactionId: txn.id,
         storefrontOrderId,
       });
+      await this.affiliateService.attachReferralMetadataInTx(tx, tenantId, {
+        referralCode: dto.referral_code,
+        visitorId: dto.traffic_visitor_id,
+        transactionId: txn.id,
+        storefrontOrderId,
+      });
 
       for (const item of preparedLineItems) {
         const itemIsEligible = !item.flashSaleItemId || allowStackFlash;
@@ -3002,6 +3033,19 @@ export class StorefrontService {
           storefrontOrderId,
           paidAmount: payableAfterPoints,
         });
+        affiliateNotifyPayload = await this.affiliateService.processOrderCommissionInTx(
+          tx,
+          tenantId,
+          {
+            orderId: orderNumber,
+            customerAccountId: customerId,
+            buyerEmail: resolvedEmail,
+            buyerWhatsapp: resolvedWa,
+            cashPaidAmount: payableAfterPoints,
+            referralCode: dto.referral_code,
+            visitorId: dto.traffic_visitor_id,
+          },
+        );
       }
 
       // Hapus item keranjang yang baru di-checkout
@@ -3071,6 +3115,9 @@ export class StorefrontService {
     }
 
     // Instant paid via WALLET: kirim WA + Email + CRM non-blocking
+    if (affiliateNotifyPayload) {
+      this.affiliateService.sendCommissionNotification(affiliateNotifyPayload).catch(() => {});
+    }
     this.dispatchCartOrderNotifications(tenantId, {
       orderNumber,
       buyerName: resolvedName,
@@ -3486,7 +3533,7 @@ export class StorefrontService {
     orderId: string,
     transactionStatus: string,
     tx: SequelizeTransaction,
-  ): Promise<{ handled: boolean; paidNotifyPayload?: any }> {
+  ): Promise<{ handled: boolean; paidNotifyPayload?: any; affiliateNotifyPayload?: AffiliateNotifyPayload | null }> {
     await this.ensureStorefrontSchema(tenantId, tx);
     const rows = (await this.postgresProvider.rawQuery(
       `SELECT * FROM storefront_order WHERE order_number = :orderId FOR UPDATE`,
@@ -3527,10 +3574,24 @@ export class StorefrontService {
         storefrontOrderId: String(order.id),
         paidAmount: paidCartAmount > 0 ? paidCartAmount : Number(order.total_amount || 0),
       });
+      const affiliateNotifyPayload = await this.affiliateService.processOrderCommissionInTx(
+        tx,
+        tenantId,
+        {
+          orderId: order.order_number,
+          customerAccountId: order.customer_account_id ? String(order.customer_account_id) : null,
+          buyerEmail: order.buyer_email,
+          buyerWhatsapp: order.buyer_whatsapp,
+          cashPaidAmount: paidCartAmount > 0 ? paidCartAmount : Number(order.total_amount || 0),
+          referralCode: order.referral_code || null,
+          visitorId: order.visitor_id || null,
+        },
+      );
 
       const siteName = await this.getSiteName(tenantId, tx);
       return {
         handled: true,
+        affiliateNotifyPayload,
         paidNotifyPayload: {
           orderNumber: order.order_number,
           buyerName: order.buyer_name,

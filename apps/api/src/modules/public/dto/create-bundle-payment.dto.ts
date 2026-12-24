@@ -38,4 +38,12 @@ export class CreateBundlePaymentDto {
   @IsOptional()
   @IsString()
   traffic_session_id?: string;
+
+  @IsOptional()
+  @IsString()
+  referral_code?: string;
+
+  @IsOptional()
+  @IsString()
+  traffic_visitor_id?: string;
 }

@@ -323,6 +323,12 @@ export class PublicController {
     if (!dto.traffic_session_id && headers['x-traffic-session']) {
       dto.traffic_session_id = String(headers['x-traffic-session']);
     }
+    if (!dto.referral_code && headers['x-referral-code']) {
+      dto.referral_code = String(headers['x-referral-code']);
+    }
+    if (!dto.traffic_visitor_id && headers['x-traffic-visitor']) {
+      dto.traffic_visitor_id = String(headers['x-traffic-visitor']);
+    }
     return this.publicService.createBundlePayment(tenantId, dto, req.customerUser?.sub);
   }
 
@@ -364,6 +370,12 @@ export class PublicController {
     const tenantId = await this.getTenantId(host, xTenantId, xForwardedHost);
     if (!dto.traffic_session_id && headers['x-traffic-session']) {
       dto.traffic_session_id = String(headers['x-traffic-session']);
+    }
+    if (!dto.referral_code && headers['x-referral-code']) {
+      dto.referral_code = String(headers['x-referral-code']);
+    }
+    if (!dto.traffic_visitor_id && headers['x-traffic-visitor']) {
+      dto.traffic_visitor_id = String(headers['x-traffic-visitor']);
     }
     return this.publicService.createPayment(tenantId, dto, req.customerUser?.sub);
   }

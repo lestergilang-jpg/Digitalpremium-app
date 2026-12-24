@@ -8,8 +8,10 @@ import {
 import {
   Blocks,
 
+  BookOpen,
   ChevronDown,
   Crown,
+  Gift,
   House,
   Inbox,
   Layers,
@@ -20,7 +22,6 @@ import {
   Receipt,
   RefreshCw,
   Settings,
-  BookOpen,
   Tags,
   Ticket,
   User,
@@ -28,10 +29,6 @@ import {
 } from 'lucide-react'
 import { PermissionGate } from '@/dashboard/components/permission-gate'
 import { StockNotification } from '@/dashboard/components/stock-notification'
-import { AttendanceCheck } from './components/attendance-check'
-
-import { can } from '@/dashboard/lib/permission'
-
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -40,6 +37,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/dashboard/components/ui/dropdown-menu'
+
 import {
   Sidebar,
   SidebarContent,
@@ -53,8 +51,11 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from '@/dashboard/components/ui/sidebar'
+
 import { useAuth } from '@/dashboard/context-providers/auth.provider'
+import { can } from '@/dashboard/lib/permission'
 import logo from '@/dashboard/logo.svg'
+import { AttendanceCheck } from './components/attendance-check'
 
 const navGroups = [
   {
@@ -106,6 +107,12 @@ const navGroups = [
         title: 'Level Nasabah',
         url: '/dashboard/member-level',
         icon: Crown,
+        permission: 'product.view',
+      },
+      {
+        title: 'Affiliate & Referral',
+        url: '/dashboard/affiliate',
+        icon: Gift,
         permission: 'product.view',
       },
     ],
@@ -195,11 +202,13 @@ function RouteComponent() {
           {navGroups.map((nav, i) => {
             // Filter items based on user permissions
             const visibleItems = nav.items.filter((item) => {
-              if (!(item as any).permission) return true
+              if (!(item as any).permission)
+                return true
               return can((item as any).permission, auth.tenant)
             })
 
-            if (visibleItems.length === 0) return null
+            if (visibleItems.length === 0)
+              return null
 
             return (
               <SidebarGroup key={`nav=${i}`}>

@@ -18,6 +18,8 @@ import { RequirePermissions } from 'src/guards/permissions.decorator';
 import { PublicRoute } from 'src/guards/public-route.decorator';
 import { RateLimit } from 'src/guards/rate-limit.guard';
 import { AppRequest } from 'src/types/app-request.type';
+import { BindReferralDto, UpdateAffiliateCodeDto } from './affiliate.dto';
+import { AffiliateService } from './affiliate.service';
 import {
   CustomerAuthGuard,
   CustomerRequest,
@@ -45,6 +47,7 @@ export class StorefrontPublicController {
     private readonly storefrontService: StorefrontService,
     private readonly memberLevelService: MemberLevelService,
     private readonly netflixRenewalService: NetflixRenewalService,
+    private readonly affiliateService: AffiliateService,
     private readonly tenantResolver: CustomerTenantResolver,
   ) {}
 
@@ -227,6 +230,12 @@ export class StorefrontPublicController {
     if (!dto.traffic_session_id && headers['x-traffic-session']) {
       dto.traffic_session_id = String(headers['x-traffic-session']);
     }
+    if (!dto.referral_code && headers['x-referral-code']) {
+      dto.referral_code = String(headers['x-referral-code']);
+    }
+    if (!dto.traffic_visitor_id && headers['x-traffic-visitor']) {
+      dto.traffic_visitor_id = String(headers['x-traffic-visitor']);
+    }
     return this.storefrontService.checkoutCart(
       req.customerTenantId!,
       req.customerUser!.sub,
@@ -323,6 +332,55 @@ export class StorefrontPublicController {
       req.customerTenantId!,
       code,
       req.customerUser!.sub,
+    );
+  }
+
+  @Get('customer/affiliate/info/:code')
+  async getPublicReferralInfo(
+    @Headers() headers: Record<string, any>,
+    @Param('code') code: string,
+  ) {
+    const tenantId = await this.tenantResolver.resolveTenantId(headers);
+    return this.affiliateService.getPublicReferralInfo(tenantId, code);
+  }
+
+  @Get('customer/affiliate/summary')
+  @UseGuards(CustomerAuthGuard)
+  getAffiliateSummary(@Req() req: CustomerRequest) {
+    return this.affiliateService.getCustomerAffiliateSummary(
+      req.customerTenantId!,
+      req.customerUser!.sub,
+    );
+  }
+
+  @Post('customer/affiliate/bind')
+  @UseGuards(CustomerAuthGuard)
+  @RateLimit({ limit: 20, windowSeconds: 60 })
+  bindAffiliateReferral(
+    @Headers() headers: Record<string, any>,
+    @Req() req: CustomerRequest,
+    @Body() dto: BindReferralDto,
+  ) {
+    const visitorId = dto.visitor_id || (headers['x-traffic-visitor'] ? String(headers['x-traffic-visitor']) : null);
+    return this.affiliateService.bindReferralForCustomer(
+      req.customerTenantId!,
+      req.customerUser!.sub,
+      dto.referral_code,
+      visitorId,
+    );
+  }
+
+  @Patch('customer/affiliate/code')
+  @UseGuards(CustomerAuthGuard)
+  @RateLimit({ limit: 10, windowSeconds: 60 })
+  updateAffiliateCode(
+    @Req() req: CustomerRequest,
+    @Body() dto: UpdateAffiliateCodeDto,
+  ) {
+    return this.affiliateService.customizeReferralCode(
+      req.customerTenantId!,
+      req.customerUser!.sub,
+      dto.referral_code,
     );
   }
 }

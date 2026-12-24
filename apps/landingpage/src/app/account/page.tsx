@@ -11,6 +11,7 @@ import {
   Copy,
   Crown,
   Flame,
+  Gift,
   Key,
   Loader2,
   LogOut,
@@ -29,6 +30,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Footer } from '@/components/footer'
+import { AccountAffiliateTab, AffiliateSummaryData } from '@/components/account-affiliate-tab'
 import { GoogleLoginButton } from '@/components/google-login-button'
 import { Navbar } from '@/components/navbar'
 import { useCustomerAuth } from '@/hooks/use-customer-auth'
@@ -54,8 +56,8 @@ function AccountContent() {
   const handledTopupRef = useRef<string | null>(null)
 
   const initialTab =
-    (searchParams.get('tab') as 'orders' | 'wallet' | 'points' | 'level' | 'profile') || 'orders'
-  const [activeTab, setActiveTab] = useState<'orders' | 'wallet' | 'points' | 'level' | 'profile'>(
+    (searchParams.get('tab') as 'orders' | 'wallet' | 'points' | 'level' | 'affiliate' | 'profile') || 'orders'
+  const [activeTab, setActiveTab] = useState<'orders' | 'wallet' | 'points' | 'level' | 'affiliate' | 'profile'>(
     initialTab,
   )
 
@@ -66,6 +68,7 @@ function AccountContent() {
       tabParam === 'wallet' ||
       tabParam === 'points' ||
       tabParam === 'level' ||
+      tabParam === 'affiliate' ||
       tabParam === 'profile'
     ) {
       setActiveTab(tabParam)
@@ -107,6 +110,8 @@ function AccountContent() {
     recovery_mode: string
     count_basis?: string
   } | null>(null)
+  const [affiliateData, setAffiliateData] = useState<AffiliateSummaryData | null>(null)
+  const [affiliateError, setAffiliateError] = useState<string | null>(null)
   const [isLoadingData, setIsLoadingData] = useState(false)
 
   // Topup form
@@ -149,14 +154,25 @@ function AccountContent() {
     if (!customer) return
     const targetPage = pageOverride ?? ordersPageRef.current ?? 1
     setIsLoadingData(true)
+    setAffiliateError(null)
     try {
-      const [purchasesRes, walletRes, pointsRes, memberLevelsRes] = await Promise.all([
+      const [purchasesRes, walletRes, pointsRes, memberLevelsRes, affiliateResult] = await Promise.all([
         api.get('/public/customer/purchases', {
           params: { limit: ORDERS_PER_PAGE, offset: (targetPage - 1) * ORDERS_PER_PAGE },
         }),
         api.get('/public/customer/wallet'),
         api.get('/public/customer/points'),
         api.get('/public/member-levels').catch(() => ({ data: null })),
+        api
+          .get('/public/customer/affiliate/summary')
+          .then((res) => ({ data: res.data, error: null as string | null }))
+          .catch((err: unknown) => {
+            const msg =
+              (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message ||
+              (err as { message?: string })?.message ||
+              'Gagal memuat data affiliate'
+            return { data: null, error: msg }
+          }),
       ])
       const payload = purchasesRes.data
       const items = Array.isArray(payload) ? payload : payload?.items || []
@@ -170,6 +186,12 @@ function AccountContent() {
       if (memberLevelsRes?.data) {
         setMemberLevelsCatalog(memberLevelsRes.data.levels || [])
         setMemberLevelRules(memberLevelsRes.data.rules || null)
+      }
+      if (affiliateResult.data) {
+        setAffiliateData(affiliateResult.data)
+        setAffiliateError(null)
+      } else if (affiliateResult.error) {
+        setAffiliateError(affiliateResult.error)
       }
     } catch {
       // ignore
@@ -798,7 +820,7 @@ function AccountContent() {
                   {/* Row 4: Clean Single-Line Segmented Navigation Tabs */}
                   <div className="relative z-10 pt-2">
                     <div
-                      className={`grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 p-1.5 rounded-2xl border ${
+                      className={`grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 p-1.5 rounded-2xl border ${
                         isLight
                           ? 'bg-muted/70 border-border'
                           : 'bg-black/25 border-white/10 backdrop-blur-md'
@@ -809,15 +831,14 @@ function AccountContent() {
                         { key: 'wallet', label: 'Dompet & Top Up', icon: Wallet },
                         { key: 'points', label: 'Poin Belanja', icon: Coins },
                         { key: 'level', label: 'Level Nasabah', icon: Crown },
+                        { key: 'affiliate', label: 'Affiliate & Poin', icon: Gift },
                         { key: 'profile', label: 'Profil & WhatsApp', icon: User },
-                      ].map((t, idx) => (
+                      ].map((t) => (
                         <button
                           key={t.key}
                           type="button"
                           onClick={() => setActiveTab(t.key as any)}
                           className={`h-10 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
-                            idx === 4 ? 'col-span-2 sm:col-span-1' : ''
-                          } ${
                             activeTab === t.key
                               ? isLight
                                 ? 'bg-primary text-primary-foreground shadow-sm font-black'
@@ -1561,6 +1582,16 @@ function AccountContent() {
                   })}
                 </div>
               </div>
+            )}
+
+            {/* Tab: Affiliate */}
+            {activeTab === 'affiliate' && (
+              <AccountAffiliateTab
+                data={affiliateData}
+                loading={isLoadingData}
+                error={affiliateError}
+                onReload={() => loadAccountData()}
+              />
             )}
 
             {/* Tab: Profile */}

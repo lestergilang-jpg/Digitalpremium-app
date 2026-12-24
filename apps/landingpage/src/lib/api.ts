@@ -1,5 +1,6 @@
 import axios from 'axios'
-import { getActiveTrafficSessionId } from './traffic-tracker'
+import { getStoredReferralCode } from './affiliate'
+import { getActiveTrafficSessionId, getTrafficVisitorId } from './traffic-tracker'
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000'
 
@@ -42,6 +43,16 @@ api.interceptors.request.use((config) => {
     const trafficSessionId = getActiveTrafficSessionId()
     if (trafficSessionId && !config.headers['x-traffic-session']) {
       config.headers['x-traffic-session'] = trafficSessionId
+    }
+
+    const visitorId = getTrafficVisitorId()
+    if (visitorId && !config.headers['x-traffic-visitor']) {
+      config.headers['x-traffic-visitor'] = visitorId
+    }
+
+    const referralCode = getStoredReferralCode()
+    if (referralCode && !config.headers['x-referral-code']) {
+      config.headers['x-referral-code'] = referralCode
     }
   }
   return config

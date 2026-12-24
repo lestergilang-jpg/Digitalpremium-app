@@ -103,6 +103,14 @@ export class CheckoutCartDto {
   @IsString()
   traffic_session_id?: string;
 
+  @IsOptional()
+  @IsString()
+  referral_code?: string;
+
+  @IsOptional()
+  @IsString()
+  traffic_visitor_id?: string;
+
   @IsIn(['WALLET', 'GATEWAY', 'SPLIT'])
   payment_method: 'WALLET' | 'GATEWAY' | 'SPLIT';
 

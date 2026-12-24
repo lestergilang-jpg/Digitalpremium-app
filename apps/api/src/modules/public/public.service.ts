@@ -62,6 +62,7 @@ import { ProductBundle } from 'src/database/models/product-bundle.model';
 import { ProductBundleItem } from 'src/database/models/product-bundle-item.model';
 import { BundleOrder } from 'src/database/models/bundle-order.model';
 import { PostgresProvider } from 'src/database/postgres.provider';
+import { AffiliateNotifyPayload, AffiliateService } from '../storefront/affiliate.service';
 import { TrafficService } from '../traffic/traffic.service';
 import { MailService } from '../utility/mail.service';
 import { queryVariantStockMap } from '../utility/stock-query.util';
@@ -151,6 +152,7 @@ export class PublicService {
     private readonly netflixRenewalService: NetflixRenewalService,
     private readonly mailService: MailService,
     private readonly trafficService: TrafficService,
+    private readonly affiliateService: AffiliateService,
     @Inject(SHORT_URL_REPOSITORY)
     private readonly shortUrlRepository: typeof ShortUrl,
     @Inject(ACCOUNT_SESSION_REPOSITORY)
@@ -1131,19 +1133,41 @@ export class PublicService {
         trafficSessionId: dto.traffic_session_id,
         transactionId: txn.id,
       });
+      await this.affiliateService.attachReferralMetadataInTx(transaction, tenantId, {
+        referralCode: dto.referral_code,
+        visitorId: dto.traffic_visitor_id,
+        transactionId: txn.id,
+      });
 
       if (isFreeCheckout && flashSaleItemId) {
         await this.flashSaleService.incrementSoldCount(flashSaleItemId, transaction);
       }
 
+      let bundleAffiliateNotify: AffiliateNotifyPayload | null = null;
       if (isFreeCheckout) {
         await this.trafficService.markOrderConvertedInTx(transaction, tenantId, {
           transactionId: txn.id,
           paidAmount: recordedPrice,
         });
+        bundleAffiliateNotify = await this.affiliateService.processOrderCommissionInTx(
+          transaction,
+          tenantId,
+          {
+            orderId: txn.id,
+            customerAccountId,
+            buyerEmail,
+            buyerWhatsapp,
+            cashPaidAmount: recordedPrice,
+            referralCode: dto.referral_code,
+            visitorId: dto.traffic_visitor_id,
+          },
+        );
       }
 
       await transaction.commit();
+      if (bundleAffiliateNotify) {
+        this.affiliateService.sendCommissionNotification(bundleAffiliateNotify).catch(() => {});
+      }
 
       let paymentUrl: string | null = null;
       if (!isFreeCheckout) {
@@ -1585,12 +1609,33 @@ export class PublicService {
           trafficSessionId: dto.traffic_session_id,
           transactionId: txn.id,
         });
+        await this.affiliateService.attachReferralMetadataInTx(transaction, tenantId, {
+          referralCode: dto.referral_code,
+          visitorId: dto.traffic_visitor_id,
+          transactionId: txn.id,
+        });
         await this.trafficService.markOrderConvertedInTx(transaction, tenantId, {
           transactionId: txn.id,
           paidAmount: finalRecordedPrice,
         });
+        const instantAffiliateNotify = await this.affiliateService.processOrderCommissionInTx(
+          transaction,
+          tenantId,
+          {
+            orderId: txn.id,
+            customerAccountId,
+            buyerEmail,
+            buyerWhatsapp,
+            cashPaidAmount: finalRecordedPrice,
+            referralCode: dto.referral_code,
+            visitorId: dto.traffic_visitor_id,
+          },
+        );
 
         await transaction.commit();
+        if (instantAffiliateNotify) {
+          this.affiliateService.sendCommissionNotification(instantAffiliateNotify).catch(() => {});
+        }
 
         if (buyerWhatsapp) {
           this.crmSyncService
@@ -1721,6 +1766,11 @@ export class PublicService {
 
       await this.trafficService.attachSessionToOrderInTx(transaction, tenantId, {
         trafficSessionId: dto.traffic_session_id,
+        transactionId: txn.id,
+      });
+      await this.affiliateService.attachReferralMetadataInTx(transaction, tenantId, {
+        referralCode: dto.referral_code,
+        visitorId: dto.traffic_visitor_id,
         transactionId: txn.id,
       });
 
@@ -2361,6 +2411,9 @@ export class PublicService {
           dbTransaction,
         );
         await dbTransaction.commit();
+        if (cartRes.affiliateNotifyPayload) {
+          this.affiliateService.sendCommissionNotification(cartRes.affiliateNotifyPayload).catch(() => {});
+        }
         if (cartRes.paidNotifyPayload) {
           this.storefrontService.dispatchCartOrderNotifications(tenantId, cartRes.paidNotifyPayload);
         }
@@ -2388,6 +2441,7 @@ export class PublicService {
         const isExpiredOrFailed = transactionStatus === 'FAILED' || transactionStatus === 'EXPIRED';
         let shouldSendBundleNotif = false;
 
+        let bundleAffiliateNotify: AffiliateNotifyPayload | null = null;
         if (isPaid && bundleOrder.payment_status !== 'PAID') {
           shouldSendBundleNotif = true;
           await bundleOrder.update(
@@ -2423,10 +2477,33 @@ export class PublicService {
             );
           }
 
+          const bundleCashPaid = Number(transaction?.amount ?? order?.amount ?? 0);
           await this.trafficService.markOrderConvertedInTx(dbTransaction, tenantId, {
             transactionId: bundleOrder.transaction_id || orderId,
-            paidAmount: Number(transaction?.amount ?? order?.amount ?? 0),
+            paidAmount: bundleCashPaid,
           });
+          const bundleRefMeta = await this.affiliateService.readOrderReferralMetadataInTx(
+            dbTransaction,
+            tenantId,
+            bundleOrder.transaction_id || orderId,
+          );
+          const firstChildVoucher = await this.voucherRepository.findOne({
+            where: { bundle_order_id: bundleOrder.id },
+            transaction: dbTransaction,
+          });
+          bundleAffiliateNotify = await this.affiliateService.processOrderCommissionInTx(
+            dbTransaction,
+            tenantId,
+            {
+              orderId: bundleOrder.transaction_id || orderId,
+              customerAccountId: firstChildVoucher?.customer_account_id || null,
+              buyerEmail: bundleOrder.buyer_email,
+              buyerWhatsapp: bundleOrder.buyer_whatsapp,
+              cashPaidAmount: bundleCashPaid > 0 ? bundleCashPaid : bundleRefMeta.totalPrice,
+              referralCode: bundleRefMeta.referralCode,
+              visitorId: bundleRefMeta.visitorId,
+            },
+          );
         }
         else if (isExpiredOrFailed && bundleOrder.payment_status !== 'PAID') {
           await bundleOrder.update(
@@ -2462,6 +2539,9 @@ export class PublicService {
           : 'Digital Premium';
 
         await dbTransaction.commit();
+        if (bundleAffiliateNotify) {
+          this.affiliateService.sendCommissionNotification(bundleAffiliateNotify).catch(() => {});
+        }
 
         if (shouldSendBundleNotif) {
           const bundleProductName = `Paket Bundle: ${bundleOrder.bundle?.name || 'Bundling'}`;
@@ -2534,6 +2614,7 @@ export class PublicService {
       this.logger.log(`[PaymentNotify DEBUG] Evaluated status: isPaid=${isPaid}, isExpiredOrFailed=${isExpiredOrFailed}`);
 
       let shouldSendEmail = false;
+      let singleAffiliateNotify: AffiliateNotifyPayload | null = null;
       if (isPaid && voucher.payment_status !== 'PAID') {
         this.logger.log(`[PaymentNotify DEBUG] Updating voucher ${voucher.id} to PAID and UNUSED`);
         shouldSendEmail = true;
@@ -2565,10 +2646,29 @@ export class PublicService {
           );
         }
 
+        const singleCashPaid = Number(transaction?.amount ?? order?.amount ?? 0);
         await this.trafficService.markOrderConvertedInTx(dbTransaction, tenantId, {
           transactionId: voucher.transaction_id || orderId,
-          paidAmount: Number(transaction?.amount ?? order?.amount ?? 0),
+          paidAmount: singleCashPaid,
         });
+        const singleRefMeta = await this.affiliateService.readOrderReferralMetadataInTx(
+          dbTransaction,
+          tenantId,
+          voucher.transaction_id || orderId,
+        );
+        singleAffiliateNotify = await this.affiliateService.processOrderCommissionInTx(
+          dbTransaction,
+          tenantId,
+          {
+            orderId: voucher.transaction_id || orderId,
+            customerAccountId: voucher.customer_account_id || null,
+            buyerEmail: voucher.buyer_email,
+            buyerWhatsapp: voucher.buyer_whatsapp,
+            cashPaidAmount: singleCashPaid > 0 ? singleCashPaid : singleRefMeta.totalPrice,
+            referralCode: singleRefMeta.referralCode,
+            visitorId: singleRefMeta.visitorId,
+          },
+        );
       }
       else if (isExpiredOrFailed && voucher.payment_status !== 'PAID') {
         await voucher.update(
@@ -2595,6 +2695,9 @@ export class PublicService {
         : 'Digital Premium';
 
       await dbTransaction.commit();
+      if (singleAffiliateNotify) {
+        this.affiliateService.sendCommissionNotification(singleAffiliateNotify).catch(() => {});
+      }
 
       if (shouldSendEmail) {
         if (voucher.buyer_whatsapp) {

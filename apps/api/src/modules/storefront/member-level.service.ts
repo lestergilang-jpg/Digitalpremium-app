@@ -8,6 +8,7 @@ import {
 import * as crypto from 'node:crypto';
 import { QueryTypes, Transaction as SequelizeTransaction } from 'sequelize';
 import { PostgresProvider } from 'src/database/postgres.provider';
+import { ensureTenantDdlOnce } from 'src/database/tenant-schema-ensure.util';
 import {
   CreateMemberLevelDto,
   OverrideCustomerLevelDto,
@@ -95,8 +96,12 @@ export class MemberLevelService implements OnModuleInit {
       throw new BadRequestException('Tenant ID tidak valid');
     }
 
-    await this.postgresProvider.rawQuery(STOREFRONT_DDL_STATEMENTS(tenantId), {
-      transaction: tx,
+    await ensureTenantDdlOnce({
+      postgresProvider: this.postgresProvider,
+      tenantId,
+      scope: 'storefront',
+      ddlSql: STOREFRONT_DDL_STATEMENTS(tenantId),
+      tx,
     });
 
     const countRows = (await this.postgresProvider.rawQuery(
@@ -145,7 +150,13 @@ export class MemberLevelService implements OnModuleInit {
       }
     }
 
-    this.seededSchemas.add(tenantId);
+    if (typeof (tx as { afterCommit?: unknown }).afterCommit === 'function') {
+      tx.afterCommit(() => {
+        this.seededSchemas.add(tenantId);
+      });
+    } else {
+      this.seededSchemas.add(tenantId);
+    }
   }
 
   async getRulesInTx(tx: SequelizeTransaction): Promise<MemberLevelRulesConfig> {

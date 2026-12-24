@@ -1,8 +1,13 @@
-import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import type Redis from 'ioredis';
 import { QueryTypes, Transaction as SequelizeTransaction } from 'sequelize';
 import { REDIS_CLIENT } from 'src/constants/provider.const';
 import { PostgresProvider } from 'src/database/postgres.provider';
+import {
+  ensureTenantDdlOnce,
+  listActiveTenantSchemas,
+} from 'src/database/tenant-schema-ensure.util';
+import { STOREFRONT_DDL_STATEMENTS } from '../storefront/storefront-schema.sql';
 import {
   resolveStatisticDateRange,
   StatisticParams,
@@ -20,15 +25,31 @@ import {
 } from './traffic.util';
 
 @Injectable()
-export class TrafficService {
+export class TrafficService implements OnModuleInit {
   private readonly logger = new Logger(TrafficService.name);
-  private readonly ensuredSchemas = new Set<string>();
   private static readonly ONLINE_WINDOW_MS = 5 * 60 * 1000;
 
   constructor(
     private readonly postgresProvider: PostgresProvider,
     @Inject(REDIS_CLIENT) private readonly redisClient: Redis,
   ) {}
+
+  async onModuleInit(): Promise<void> {
+    try {
+      const schemas = await listActiveTenantSchemas(this.postgresProvider);
+      for (const schema of schemas) {
+        try {
+          await this.ensureTrafficSchema(schema);
+        } catch (err: any) {
+          this.logger.warn(
+            `[TrafficInit][${schema}] Skip schema ensure: ${err?.message || err}`,
+          );
+        }
+      }
+    } catch {
+      // Non-fatal during fresh bootstrap before DB ready
+    }
+  }
 
   private assertSafeTenantId(tenantId: string): void {
     if (!tenantId || !/^[a-z0-9_]+$/i.test(tenantId)) {
@@ -41,12 +62,20 @@ export class TrafficService {
     tx?: SequelizeTransaction,
   ): Promise<void> {
     this.assertSafeTenantId(tenantId);
-    if (this.ensuredSchemas.has(tenantId)) return;
-
-    await this.postgresProvider.rawQuery(TRAFFIC_DDL_STATEMENTS(tenantId), {
-      ...(tx ? { transaction: tx } : {}),
+    await ensureTenantDdlOnce({
+      postgresProvider: this.postgresProvider,
+      tenantId,
+      scope: 'storefront',
+      ddlSql: STOREFRONT_DDL_STATEMENTS(tenantId),
+      tx,
     });
-    this.ensuredSchemas.add(tenantId);
+    await ensureTenantDdlOnce({
+      postgresProvider: this.postgresProvider,
+      tenantId,
+      scope: 'traffic',
+      ddlSql: TRAFFIC_DDL_STATEMENTS(tenantId),
+      tx,
+    });
   }
 
   private async touchOnlineVisitor(
