@@ -14,6 +14,7 @@ import {
   Key,
   Loader2,
   LogOut,
+  MessageCircle,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -41,6 +42,7 @@ import {
 } from '@/lib/member-level'
 import { formatPointCountdown } from '@/lib/review-reward'
 
+const ADMIN_COMPLAINT_WHATSAPP = '6285161377039'
 const TOPUP_PRESETS = [10000, 20000, 50000, 100000, 250000, 500000]
 const QUICK_REVIEW_TAGS = ['Proses Instan', 'Harga Termurah', 'Akun Stabil', 'Seller Ramah']
 const ORDERS_PER_PAGE = 10
@@ -860,7 +862,18 @@ function AccountContent() {
                     >
                       <div className="space-y-1.5">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-xs font-black text-primary">{item.id}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText(item.id)
+                              toast.success('Kode voucher disalin')
+                            }}
+                            title="Klik untuk salin kode voucher"
+                            className="font-mono text-xs font-black text-primary inline-flex items-center gap-1 hover:underline cursor-pointer"
+                          >
+                            <span>{item.id}</span>
+                            <Copy className="size-3 opacity-60" />
+                          </button>
                           <span
                             className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
                               item.payment_status === 'PAID'
@@ -971,16 +984,16 @@ function AccountContent() {
                             </button>
                           </>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigator.clipboard.writeText(item.id)
-                            toast.success('Kode voucher disalin')
-                          }}
-                          className="px-3 py-2 rounded-xl border border-border text-xs font-bold flex items-center gap-1.5 hover:bg-muted cursor-pointer"
+                        <a
+                          href={`https://wa.me/${ADMIN_COMPLAINT_WHATSAPP}?text=${encodeURIComponent(
+                            `halo min saya ada kendala untuk akun dengan kode voucher ${item.id}`,
+                          )}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-2 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-1.5 hover:bg-rose-500/20 transition-colors"
                         >
-                          <Copy className="size-3.5" /> Salin
-                        </button>
+                          <MessageCircle className="size-3.5" /> Komplain
+                        </a>
                         {item.can_renew && (
                           <Link
                             href={`/product/${encodeURIComponent(item.product?.slug || 'netflix')}?renew_from=${encodeURIComponent(item.id)}`}
