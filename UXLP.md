@@ -97,14 +97,14 @@ html.reveal-ready .reveal.reveal-settled {
 ```
 
 ### C. Upgrade Hook `useScrollReveal` ([use-scroll-reveal.ts](file:///d:/coding/Digitalpremium-app/apps/landingpage/src/hooks/use-scroll-reveal.ts))
-- Amati container section (atau tiap elemen `.reveal` langsung) dengan opsi:
-  - `threshold: 0.15` dan `rootMargin: '0px 0px -12% 0px'`.
-  - Fallback safety check saat mount/async update (`getBoundingClientRect().top < window.innerHeight * 0.92`) untuk elemen yang sudah berada dalam viewport atau baru di-render secara async (seperti `liveReviews` di `Testimonials` atau `products`).
-- Saat elemen masuk viewport:
-  1. Baca `data-delay` (misal `data-delay="200"` atau dari index * `100ms`), set `--reveal-delay: <ms>ms`.
+- Amati tiap elemen `.reveal` dengan opsi:
+  - `threshold: 0.05` dan `rootMargin: '0px 0px -6% 0px'`.
+  - Animasi berulang halus (bidirectional): saat masuk viewport tambahkan `.in-view` + delay stagger dari `data-delay`; saat benar-benar keluar viewport reset `.in-view` dengan `--reveal-delay: 0ms` dan batalkan timer `reveal-settled` agar scroll naik maupun turun selalu menganimasikan elemen secara mulus.
+- Fallback safety check saat mount/async update untuk elemen yang sudah berada di dalam viewport.
+- Saat elemen masuk viewport & selesai transisi:
+  1. Baca `data-delay`, set `--reveal-delay: <ms>ms`.
   2. Tambahkan class `.in-view`.
-  3. **Segera `unobserve(target)`** agar tidak pernah replay saat user scroll naik-turun.
-  4. Pasang listener `{ once: true }` pada `transitionend` (dengan timeout fallback `duration + delay + 100ms`) untuk menambahkan `.reveal-settled` agar `will-change` dilepas.
+  3. Pasang listener `{ once: true }` pada `transitionend` (dengan timeout fallback) untuk menambahkan `.reveal-settled` agar `will-change` dilepas sampai elemen keluar viewport lagi.
 - Jika `window.matchMedia('(prefers-reduced-motion: reduce)').matches`, langsung tandai `.in-view` + `.reveal-settled` tanpa animasi.
 
 ### D. Aturan Utilitas Hover Kartu & Tombol CTA (Konsisten di Semua Section)

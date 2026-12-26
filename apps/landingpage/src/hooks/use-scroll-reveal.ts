@@ -2,40 +2,68 @@
 
 import { useEffect, useRef } from 'react'
 
+const settleCleanups = new WeakMap<HTMLElement, () => void>()
+
+function cancelSettle(el: HTMLElement) {
+  const cleanup = settleCleanups.get(el)
+  if (cleanup) {
+    cleanup()
+    settleCleanups.delete(el)
+  }
+}
+
 function markSettled(el: HTMLElement, delayMs: number) {
+  cancelSettle(el)
   let done = false
+
+  const cleanup = () => {
+    el.removeEventListener('transitionend', onEnd)
+    window.clearTimeout(timerId)
+  }
+
   const settle = () => {
     if (done) return
     done = true
-    el.classList.add('reveal-settled')
+    cleanup()
+    settleCleanups.delete(el)
+    if (el.classList.contains('in-view')) {
+      el.classList.add('reveal-settled')
+    }
   }
 
   const onEnd = (e: TransitionEvent) => {
     if (e.target === el && (e.propertyName === 'transform' || e.propertyName === 'opacity')) {
-      el.removeEventListener('transitionend', onEnd)
       settle()
     }
   }
 
   el.addEventListener('transitionend', onEnd)
-  window.setTimeout(() => {
-    el.removeEventListener('transitionend', onEnd)
-    settle()
-  }, 950 + delayMs)
+  const timerId = window.setTimeout(settle, 950 + delayMs)
+
+  settleCleanups.set(el, () => {
+    done = true
+    cleanup()
+  })
 }
 
 function revealElement(el: HTMLElement) {
   if (el.classList.contains('in-view')) return
   const rawDelay = Number(el.getAttribute('data-delay') || '0')
   const delayMs = Number.isFinite(rawDelay) && rawDelay > 0 ? rawDelay : 0
-  if (delayMs > 0) {
-    el.style.setProperty('--reveal-delay', `${delayMs}ms`)
-  }
+  el.style.setProperty('--reveal-delay', `${delayMs}ms`)
+  el.classList.remove('reveal-settled')
   el.classList.add('in-view')
   if (el.classList.contains('reveal-hidden')) {
     el.classList.add('reveal-visible')
   }
   markSettled(el, delayMs)
+}
+
+function hideElement(el: HTMLElement) {
+  if (!el.classList.contains('in-view') && !el.classList.contains('reveal-settled')) return
+  cancelSettle(el)
+  el.style.setProperty('--reveal-delay', '0ms')
+  el.classList.remove('in-view', 'reveal-visible', 'reveal-settled')
 }
 
 export function useScrollReveal(depsKey: number | string = 0) {
@@ -60,33 +88,29 @@ export function useScrollReveal(depsKey: number | string = 0) {
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
-          if (!entry.isIntersecting) return
           const target = entry.target as HTMLElement
-          revealElement(target)
-          observer.unobserve(target)
+          if (entry.isIntersecting) {
+            revealElement(target)
+          } else {
+            hideElement(target)
+          }
         })
       },
       {
-        threshold: 0.15,
-        rootMargin: '0px 0px -12% 0px',
+        threshold: 0.05,
+        rootMargin: '0px 0px -6% 0px',
       },
     )
 
-    const viewportTriggerY = window.innerHeight * 0.92
+    const viewportTriggerY = window.innerHeight * 0.94
     const immediateVisible: HTMLElement[] = []
 
     targets.forEach((el) => {
-      if (el.classList.contains('in-view')) return
       const rect = el.getBoundingClientRect()
-      if (rect.top <= viewportTriggerY && rect.bottom >= 0) {
+      if (!el.classList.contains('in-view') && rect.top <= viewportTriggerY && rect.bottom >= 0) {
         immediateVisible.push(el)
-      } else if (rect.bottom < 0) {
-        // Above current scroll position (e.g., mid-page reload) -> show immediately without popping
-        el.classList.add('in-view', 'reveal-settled')
-        if (el.classList.contains('reveal-hidden')) el.classList.add('reveal-visible')
-      } else {
-        observer.observe(el)
       }
+      observer.observe(el)
     })
 
     let rafId = 0
@@ -98,6 +122,7 @@ export function useScrollReveal(depsKey: number | string = 0) {
 
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId)
+      targets.forEach((el) => cancelSettle(el))
       observer.disconnect()
     }
   }, [depsKey])
