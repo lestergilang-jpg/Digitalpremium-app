@@ -4,29 +4,49 @@ import { ArrowRight, Zap } from 'lucide-react'
 import Link from 'next/link'
 import type { LandingHeroConfig } from '@volvecapital/shared/types'
 import { useEffect, useState } from 'react'
+import { useScrollReveal } from '@/hooks/use-scroll-reveal'
 
 interface HeroProps {
   config?: LandingHeroConfig | null
 }
 
-export function Hero({ config }: HeroProps) {
-  const badge = config?.badge || "Sistem Voucher Otomatis 24/7"
-  const title = config?.title || "Akses Layanan Premium Seketika."
-  const subtitle = config?.subtitle || "Dapatkan akses instan ke hiburan favoritmu. Proses otomatis, pembayaran aman, dan voucher terkirim detik ini juga."
-  const button1Text = config?.button1Text || "Mulai Berlangganan"
-  const button2Text = config?.button2Text || "Tukarkan Voucher"
+const DEFAULT_TITLE = 'Akses Layanan Premium Seketika.'
+const DEFAULT_ROTATING_WORDS = ['Seketika.', 'Otomatis.', 'Terpercaya.']
 
-  const [mounted, setMounted] = useState(false)
+export function Hero({ config }: HeroProps) {
+  const badge = config?.badge || 'Sistem Voucher Otomatis 24/7'
+  const isCustomTitle = Boolean(config?.title && config.title.trim() && config.title.trim() !== DEFAULT_TITLE)
+  const title = config?.title || DEFAULT_TITLE
+  const subtitle =
+    config?.subtitle ||
+    'Dapatkan akses instan ke hiburan favoritmu. Proses otomatis, pembayaran aman, dan voucher terkirim detik ini juga.'
+  const button1Text = config?.button1Text || 'Mulai Berlangganan'
+  const button2Text = config?.button2Text || 'Tukarkan Voucher'
+
+  const ref = useScrollReveal()
+  const [wordIndex, setWordIndex] = useState(0)
+
   useEffect(() => {
-    setMounted(true)
-  }, [])
+    if (isCustomTitle) return
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    if (reducedMotion) return
+
+    const timer = window.setInterval(() => {
+      setWordIndex((prev) => (prev + 1) % DEFAULT_ROTATING_WORDS.length)
+    }, 2800)
+    return () => window.clearInterval(timer)
+  }, [isCustomTitle])
 
   const words = title.split(' ')
   const lastWord = words.pop()
   const rest = words.join(' ')
+  const activeHighlightWord = isCustomTitle ? lastWord : DEFAULT_ROTATING_WORDS[wordIndex]
 
   return (
-    <section className={`relative min-h-screen flex flex-col items-center justify-center pt-20 overflow-hidden z-10 w-full ${config?.backgroundImageUrl ? 'bg-background' : 'bg-background'}`}>
+    <section
+      ref={ref}
+      className="relative min-h-screen flex flex-col items-center justify-center pt-20 overflow-hidden z-10 w-full bg-background"
+    >
       {/* Background Image & Gradient Overlay */}
       {config?.backgroundImageUrl && (
         <div className="absolute inset-0 z-0" style={{ transform: 'translateZ(0)' }}>
@@ -35,7 +55,6 @@ export function Hero({ config }: HeroProps) {
             alt="Hero Background"
             className="w-full h-full object-cover opacity-50"
             loading="eager"
-            //@ts-ignore
             fetchPriority="high"
           />
           {/* Layer 1: Horizontal Tint - no blend mode on mobile */}
@@ -49,43 +68,68 @@ export function Hero({ config }: HeroProps) {
         <div className="max-w-4xl mx-auto text-center">
           {/* Badge */}
           <div
-            className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-full border ${config?.backgroundImageUrl ? 'bg-background/10 border-white/20' : 'bg-primary/10 border-primary/20'} mb-8 reveal-hidden ${mounted ? 'reveal-visible' : ''}`}
+            data-delay="0"
+            className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-full border ${
+              config?.backgroundImageUrl ? 'bg-background/10 border-white/20 backdrop-blur-sm' : 'bg-primary/10 border-primary/20'
+            } mb-8 reveal`}
           >
             <Zap className={`size-4 ${config?.backgroundImageUrl ? 'text-white' : 'text-primary'}`} />
-            <span className={`text-[10px] md:text-xs font-bold tracking-wider uppercase ${config?.backgroundImageUrl ? 'text-white' : 'text-primary'}`}>{badge}</span>
+            <span
+              className={`text-[10px] md:text-xs font-bold tracking-wider uppercase ${
+                config?.backgroundImageUrl ? 'text-white' : 'text-primary'
+              }`}
+            >
+              {badge}
+            </span>
           </div>
 
           {/* Headline */}
           <h1
-            className={`text-5xl md:text-[88px] font-black mb-8 leading-[1] tracking-tight ${config?.backgroundImageUrl ? 'text-white' : 'text-foreground'} reveal-hidden delay-100 ${mounted ? 'reveal-visible' : ''}`}
+            data-delay="180"
+            className={`text-5xl md:text-[88px] font-black mb-8 leading-[1.05] tracking-tight ${
+              config?.backgroundImageUrl ? 'text-white' : 'text-foreground'
+            } reveal`}
           >
             <span>{rest}</span>{' '}
-            <span className="bg-clip-text text-transparent bg-gradient-to-br from-primary to-primary/80">
-              {lastWord}
+            <span className="inline-block align-baseline">
+              <span
+                key={activeHighlightWord}
+                className="hero-word-enter pb-[0.14em] -mb-[0.14em] leading-[1.15] bg-clip-text text-transparent bg-gradient-to-br from-primary to-primary/80"
+              >
+                {activeHighlightWord}
+              </span>
             </span>
           </h1>
 
           {/* Subheadline */}
           <p
-            className={`${config?.backgroundImageUrl ? 'text-slate-200' : 'text-muted-foreground'} text-lg md:text-xl max-w-2xl mx-auto mb-12 leading-relaxed font-medium reveal-hidden delay-200 ${mounted ? 'reveal-visible' : ''}`}
+            data-delay="360"
+            className={`${
+              config?.backgroundImageUrl ? 'text-slate-200' : 'text-muted-foreground'
+            } text-lg md:text-xl max-w-2xl mx-auto mb-12 leading-relaxed font-medium reveal`}
           >
             {subtitle}
           </p>
 
           {/* CTAs */}
           <div
-            className={`flex flex-col sm:flex-row items-center justify-center gap-5 reveal-hidden delay-300 ${mounted ? 'reveal-visible' : ''}`}
+            data-delay="540"
+            className="flex flex-col sm:flex-row items-center justify-center gap-5 reveal"
           >
             <Link
               href="/product"
-              className={`px-10 py-5 ${config?.backgroundImageUrl ? 'bg-primary hover:bg-primary/90' : 'bg-primary hover:bg-primary/90'} text-primary-foreground font-bold rounded-2xl flex items-center gap-3 w-full sm:w-auto justify-center text-lg shadow-xl hover:scale-110 active:scale-95 transition-all`}
+              className="motion-cta group px-10 py-5 bg-primary hover:bg-primary/90 text-primary-foreground font-bold rounded-full flex items-center gap-3 w-full sm:w-auto justify-center text-lg shadow-xl hover:shadow-primary/30"
             >
               {button1Text}
-              <ArrowRight className="size-5" />
+              <ArrowRight className="size-5 motion-arrow" />
             </Link>
             <Link
               href="/redeem"
-              className={`px-10 py-5 ${config?.backgroundImageUrl ? 'bg-background/10 border-white/20 text-white hover:bg-background/20' : 'bg-background text-foreground border-border hover:bg-muted/50'} font-bold rounded-2xl border hover:scale-110 active:scale-95 transition-all w-full sm:w-auto justify-center flex items-center text-lg shadow-sm`}
+              className={`motion-cta px-10 py-5 ${
+                config?.backgroundImageUrl
+                  ? 'bg-background/10 border-white/20 text-white hover:bg-background/20 backdrop-blur-sm'
+                  : 'bg-background text-foreground border-border hover:bg-muted/50'
+              } font-bold rounded-full border w-full sm:w-auto justify-center flex items-center text-lg shadow-sm`}
             >
               {button2Text}
             </Link>

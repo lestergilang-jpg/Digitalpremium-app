@@ -1,10 +1,10 @@
 'use client'
 
-import { motion } from 'framer-motion'
 import { Package, Zap, ArrowRight, Search, ShieldCheck, Loader2, Layers, Check, Star, X } from 'lucide-react'
 import { useProducts, useProductCategories } from '@/hooks/use-products'
 import { PublicBundle, useBundles } from '@/hooks/use-bundles'
 import { useTenant } from '@/hooks/use-tenant'
+import { useScrollReveal } from '@/hooks/use-scroll-reveal'
 import { formatCompactSoldCount, formatCurrency } from '@/lib/format'
 import { Navbar } from '@/components/navbar'
 import { Footer } from '@/components/footer'
@@ -119,33 +119,36 @@ function ProductCatalogContent() {
     })
   }, [mounted, bundles, selectedCategory, searchTerms])
 
+  const revealRef = useScrollReveal(
+    `${showLoading ? 0 : 1}-${selectedCategory}-${normalizedQuery}-${visibleBundles.length}-${filteredProducts.length}`,
+  )
+
   return (
     <main className="min-h-screen flex flex-col pt-40 pb-0 bg-muted/50">
       <Navbar />
 
-      <div className="flex-grow container mx-auto max-w-7xl px-6 mb-32">
+      <div ref={revealRef} className="flex-grow container mx-auto max-w-7xl px-6 mb-32">
         <div className="text-center mb-14">
-          <motion.div
-            initial={{ opacity: 0, scale: 0.9 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-primary/10 border border-primary/20 mb-6 shadow-sm"
+          <div
+            data-delay="0"
+            className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-primary/10 border border-primary/20 mb-6 shadow-sm reveal"
           >
             <ShieldCheck className="size-4 text-primary" />
             <span className="text-[10px] font-black tracking-widest uppercase text-primary">Katalog Layanan Resmi</span>
-          </motion.div>
-          <h1 className="text-4xl md:text-7xl font-black mb-6 text-foreground tracking-tight">
+          </div>
+          <h1 data-delay="100" className="text-4xl md:text-7xl font-black mb-6 text-foreground tracking-tight reveal">
             Semua{' '}
             <span className="bg-clip-text text-transparent bg-gradient-to-br from-primary to-primary/80">
               Paket Premium.
             </span>
           </h1>
-          <p className="text-muted-foreground text-lg max-w-2xl mx-auto font-medium">
+          <p data-delay="200" className="text-muted-foreground text-lg max-w-2xl mx-auto font-medium reveal">
             Temukan berbagai pilihan layanan hiburan terbaik dengan harga yang transparan dan proses instan.
           </p>
         </div>
 
         {/* Search Bar - Pill Style */}
-        <div className="max-w-2xl mx-auto mb-8 relative z-20">
+        <div data-delay="250" className="max-w-2xl mx-auto mb-8 relative z-20 reveal">
           <div className="relative group">
             <div className="absolute inset-0 bg-gradient-to-r from-primary/20 to-primary/10 blur-2xl group-focus-within:opacity-100 opacity-0 transition-all duration-500" />
             <div className="relative flex items-center bg-background border border-border rounded-full p-2 shadow-xl focus-within:border-primary transition-all">
@@ -263,12 +266,10 @@ function ProductCatalogContent() {
                       const bundleFlash = bundle.flash_sale
                       const effectiveBundlePrice = bundleFlash ? bundleFlash.flash_price : bundle.bundle_price
                       return (
-                        <motion.div
+                        <div
                           key={bundle.id}
-                          initial={{ opacity: 0, y: 20 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ delay: idx * 0.05 }}
-                          className="bg-background rounded-[40px] p-8 md:p-10 border-2 border-primary/20 shadow-sm hover:shadow-2xl hover:shadow-primary/10 transition-all duration-500 hover:-translate-y-4 flex flex-col group relative overflow-hidden h-full"
+                          data-delay={(idx % 3) * 100}
+                          className="reveal motion-card bg-background rounded-[32px] p-8 md:p-10 border-2 border-primary/20 shadow-sm flex flex-col group relative overflow-hidden h-full"
                         >
                           <div className="flex items-center justify-between mb-6 relative z-10 gap-2">
                             <div className="bg-primary/10 p-4 rounded-[24px] border border-primary/20">
@@ -353,13 +354,13 @@ function ProductCatalogContent() {
                                 setSelectedBundle(bundle)
                                 setIsBundleModalOpen(true)
                               }}
-                              className="w-full py-5 bg-primary text-primary-foreground rounded-2xl text-[11px] font-black uppercase tracking-[0.2em] hover:bg-gradient-to-br hover:from-primary hover:to-primary/80 transition-all flex items-center justify-center gap-3 shadow-lg disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                              className="motion-cta group/cta w-full py-5 bg-primary text-primary-foreground rounded-full text-[11px] font-black uppercase tracking-[0.2em] hover:bg-primary/90 flex items-center justify-center gap-3 shadow-lg disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                             >
                               {outOfStock ? 'Stok Bundle Habis' : 'Beli Bundle'}
-                              {!outOfStock && <ArrowRight className="size-4" />}
+                              {!outOfStock && <ArrowRight className="size-4 motion-arrow" />}
                             </button>
                           </div>
-                        </motion.div>
+                        </div>
                       )
                     })}
                   </div>
@@ -405,18 +406,16 @@ function ProductCatalogContent() {
                           : null
 
                       return (
-                        <motion.div
+                        <div
                           key={product.id}
-                          initial={{ opacity: 0, y: 20 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ delay: idx * 0.05 }}
-                          className="bg-background rounded-[40px] p-8 md:p-10 border border-border shadow-sm hover:shadow-2xl hover:shadow-primary/5 transition-all duration-500 hover:-translate-y-4 flex flex-col group relative overflow-hidden h-full"
+                          data-delay={(idx % 3) * 100}
+                          className="reveal motion-card bg-background rounded-[32px] p-8 md:p-10 border border-border shadow-sm flex flex-col group relative overflow-hidden h-full"
                         >
                           {/* Subtle Hover Pattern */}
                           <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] opacity-0 group-hover:opacity-[0.02] transition-opacity pointer-events-none" />
 
                           <div className="flex items-center justify-between mb-8 relative z-10 gap-2">
-                            <div className="bg-primary/10 p-4 rounded-[24px] border border-primary/20 group-hover:scale-110 group-hover:rotate-6 transition-all duration-500 shrink-0">
+                            <div className="bg-primary/10 p-4 rounded-[24px] border border-primary/20 transition-colors duration-300 group-hover:bg-primary/20 shrink-0">
                               <Package className="size-6 text-primary" />
                             </div>
                             {hasAnyFlashSale ? (
@@ -494,13 +493,13 @@ function ProductCatalogContent() {
                           <div className="pt-8 border-t border-border relative z-10 mt-auto">
                             <Link
                               href={`/product/${product.slug}`}
-                              className="w-full py-5 bg-primary text-primary-foreground rounded-2xl text-[11px] font-black uppercase tracking-[0.2em] hover:bg-gradient-to-br hover:from-primary hover:to-primary/80 transition-all flex items-center justify-center gap-3 shadow-lg"
+                              className="motion-cta group/cta w-full py-5 bg-primary text-primary-foreground rounded-full text-[11px] font-black uppercase tracking-[0.2em] hover:bg-primary/90 flex items-center justify-center gap-3 shadow-lg"
                             >
                               Lihat Paket Lain
-                              <ArrowRight className="size-4" />
+                              <ArrowRight className="size-4 motion-arrow" />
                             </Link>
                           </div>
-                        </motion.div>
+                        </div>
                       )
                     })}
                   </div>

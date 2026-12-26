@@ -1,18 +1,17 @@
 'use client'
 
 import { Package, Zap, ArrowRight, ShieldCheck, Star, Gift } from 'lucide-react'
-import { Product } from '@/hooks/use-products'
+import { Product, ProductVariant } from '@/hooks/use-products'
 import { useReviewRewardConfig } from '@/hooks/use-review-reward-config'
 import { useTenant } from '@/hooks/use-tenant'
 import { getMaxProductReviewReward } from '@/lib/review-reward'
 import { formatDuration, formatCurrency, formatCompactSoldCount } from '@/lib/format'
 import Link from 'next/link'
-import { motion } from 'framer-motion'
 import { useScrollReveal } from '@/hooks/use-scroll-reveal'
 
 interface ProductGridProps {
   products: Product[]
-  onSelectVariant: (variant: any, product: Product) => void
+  onSelectVariant: (variant: ProductVariant, product: Product) => void
 }
 
 export function ProductGrid({ products }: ProductGridProps) {
@@ -35,39 +34,39 @@ export function ProductGrid({ products }: ProductGridProps) {
     return [others[0], bestProduct, others[1]]
   })()
 
-  const ref = useScrollReveal()
+  const ref = useScrollReveal(orderedProducts.length)
 
   return (
     <section id="products" className="py-32 px-6 w-full flex justify-center bg-muted/50">
       <div ref={ref} className="w-full max-w-7xl">
         <div className="text-center mb-24">
-          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-background border border-border mb-6 shadow-sm reveal-hidden">
+          <div data-delay="0" className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-background border border-border mb-6 shadow-sm reveal">
             <ShieldCheck className="size-4 text-primary" />
             <span className="text-[10px] font-black tracking-widest uppercase text-muted-foreground">Katalog Terpercaya</span>
           </div>
-          <h2 className="text-4xl md:text-6xl font-black mb-6 text-foreground tracking-tight reveal-hidden delay-100">
+          <h2 data-delay="100" className="text-4xl md:text-6xl font-black mb-6 text-foreground tracking-tight reveal">
             Pilih Paket{' '}
             <span className="bg-clip-text text-transparent bg-gradient-to-br from-primary to-primary/80">
               Favoritmu.
             </span>
           </h2>
-          <p className="text-muted-foreground text-lg max-w-2xl mx-auto font-medium reveal-hidden delay-200">
+          <p data-delay="200" className="text-muted-foreground text-lg max-w-2xl mx-auto font-medium reveal">
             Layanan streaming premium dengan proses aktivasi tercepat dan garansi penuh.
           </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-          {orderedProducts.map((product) => {
+          {orderedProducts.map((product, index) => {
             const isFeatured = product.id === bestProduct?.id
             return (
               <div
                 key={product.id}
-                className={`group p-8 rounded-3xl flex flex-col h-full relative border transition-all duration-500 bg-background ${
+                data-delay={index * 100}
+                className={`reveal motion-card group p-8 rounded-3xl flex flex-col h-full relative border bg-background ${
                   isFeatured
-                  ? 'border-primary shadow-2xl scale-105 z-20 hover:shadow-primary/20 hover:-translate-y-4'
-                  : 'border-border shadow-sm hover:shadow-2xl hover:border-primary/30 hover:-translate-y-4'
+                  ? 'border-primary shadow-2xl md:-translate-y-2 z-20'
+                  : 'border-border shadow-sm'
                 }`}
-                style={{ willChange: 'transform' }}
               >
                 {isFeatured && (
                   <div className="absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-primary text-primary-foreground text-[10px] font-black px-4 py-1.5 rounded-full uppercase tracking-widest shadow-lg">
@@ -150,10 +149,10 @@ export function ProductGrid({ products }: ProductGridProps) {
                 <div className="pt-8 border-t mt-auto border-border">
                   <Link
                     href={`/product/${product.slug}`}
-                    className="w-full py-4 rounded-2xl text-xs font-black uppercase tracking-widest transition-all flex items-center justify-center gap-3 shadow-md bg-primary text-primary-foreground hover:bg-primary/90"
+                    className="motion-cta group/cta w-full py-4 rounded-full text-xs font-black uppercase tracking-widest flex items-center justify-center gap-3 shadow-md bg-primary text-primary-foreground hover:bg-primary/90 hover:shadow-primary/25"
                   >
                     Beli Sekarang
-                    <ArrowRight className="size-4" />
+                    <ArrowRight className="size-4 motion-arrow" />
                   </Link>
                 </div>
               </div>
@@ -161,13 +160,13 @@ export function ProductGrid({ products }: ProductGridProps) {
           })}
         </div>
 
-        <div className="mt-20 text-center reveal-hidden delay-500">
+        <div data-delay="200" className="mt-20 text-center reveal">
           <Link
             href="/product"
-            className="inline-flex items-center gap-3 px-10 py-5 bg-background border border-border text-foreground font-bold rounded-2xl hover:border-primary transition-all shadow-sm"
+            className="motion-cta group/cta inline-flex items-center gap-3 px-10 py-5 bg-background border border-border text-foreground font-bold rounded-full hover:border-primary shadow-sm"
           >
             Eksplor Semua Produk
-            <ArrowRight className="size-4" />
+            <ArrowRight className="size-4 motion-arrow" />
           </Link>
         </div>
       </div>

@@ -5,6 +5,7 @@ import { Crown, Instagram, Twitter, MessageCircle } from 'lucide-react'
 import Link from 'next/link'
 import { useTenant } from '@/hooks/use-tenant'
 import { useSettings } from '@/hooks/use-settings'
+import { useScrollReveal } from '@/hooks/use-scroll-reveal'
 import { sanitizeSvgMarkup } from '@/lib/sanitize'
 import { api } from '@/lib/api'
 import type { LandingFooterConfig, LandingNavbarConfig } from '@volvecapital/shared/types'
@@ -54,6 +55,7 @@ export function Footer({ config: initialConfig }: FooterProps) {
 
   const address = config?.address || 'Solusi hiburan premium terbaik dengan sistem otomatisasi voucher 24/7. Cepat, aman, dan terpercaya.'
   const email = config?.email || (tenantId ? `support@${tenantId}.com` : 'support@volvecapital.com')
+  const ref = useScrollReveal()
 
   const renderLogoIcon = () => {
     if (!logoIcon) {
@@ -108,9 +110,9 @@ export function Footer({ config: initialConfig }: FooterProps) {
 
   return (
     <footer className="py-24 px-6 w-full flex justify-center bg-muted/50 border-t border-border">
-      <div className="w-full max-w-7xl relative z-10">
+      <div ref={ref} className="w-full max-w-7xl relative z-10">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-8 md:gap-12 lg:gap-16 mb-20">
-          <div className="md:col-span-2 lg:col-span-2 space-y-8">
+          <div data-delay="0" className="md:col-span-2 lg:col-span-2 space-y-8 reveal">
             <Link href="/" className="flex items-center gap-3 group">
               {renderLogoIcon()}
               <span className="text-3xl font-black tracking-tighter text-foreground uppercase">
@@ -133,21 +135,21 @@ export function Footer({ config: initialConfig }: FooterProps) {
             </div>
           </div>
 
-          <div>
+          <div data-delay="100" className="reveal">
             <h4 className="text-foreground font-black uppercase tracking-[0.2em] text-xs mb-8">Navigasi</h4>
             <ul className="space-y-5">
-              <li><Link href="/" className="text-muted-foreground hover:text-primary transition-colors text-base font-bold">Beranda</Link></li>
-              <li><Link href="/product" className="text-muted-foreground hover:text-primary transition-colors text-base font-bold">Semua Produk</Link></li>
-              <li><Link href="/redeem" className="text-muted-foreground hover:text-primary transition-colors text-base font-bold">Tukar Voucher</Link></li>
+              <li><Link href="/" className="text-muted-foreground hover:text-primary transition-colors duration-[250ms] text-base font-bold">Beranda</Link></li>
+              <li><Link href="/product" className="text-muted-foreground hover:text-primary transition-colors duration-[250ms] text-base font-bold">Semua Produk</Link></li>
+              <li><Link href="/redeem" className="text-muted-foreground hover:text-primary transition-colors duration-[250ms] text-base font-bold">Tukar Voucher</Link></li>
             </ul>
           </div>
 
-          <div>
+          <div data-delay="200" className="reveal">
             <h4 className="text-foreground font-black uppercase tracking-[0.2em] text-xs mb-8">Bantuan</h4>
             <ul className="space-y-5">
-              <li><Link href="/refundkalkulator" className="text-muted-foreground hover:text-primary transition-colors text-base font-bold">Kalkulator Refund</Link></li>
-              <li><Link href="/terms" className="text-muted-foreground hover:text-primary transition-colors text-base font-bold">Syarat & Ketentuan</Link></li>
-              <li><Link href="/privacy" className="text-muted-foreground hover:text-primary transition-colors text-base font-bold">Kebijakan Privasi</Link></li>
+              <li><Link href="/refundkalkulator" className="text-muted-foreground hover:text-primary transition-colors duration-[250ms] text-base font-bold">Kalkulator Refund</Link></li>
+              <li><Link href="/terms" className="text-muted-foreground hover:text-primary transition-colors duration-[250ms] text-base font-bold">Syarat & Ketentuan</Link></li>
+              <li><Link href="/privacy" className="text-muted-foreground hover:text-primary transition-colors duration-[250ms] text-base font-bold">Kebijakan Privasi</Link></li>
             </ul>
           </div>
         </div>

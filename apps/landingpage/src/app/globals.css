@@ -73,6 +73,9 @@
 }
 
 @layer base {
+  html {
+    scroll-behavior: smooth;
+  }
   * {
     @apply border-border outline-ring/50;
   }
@@ -85,29 +88,141 @@
   }
 }
 
-/* Hardware accelerate sticky/fixed elements for smoother scrolling */
-nav, .fixed {
-  transform: translateZ(0);
-  will-change: transform;
+:root {
+  --ease-out-quart: cubic-bezier(0.22, 1, 0.36, 1);
+  --reveal-duration: 0.85s;
 }
 
-/* Reveal Animation System (Option A) */
-.reveal-hidden {
+/* Unified progressive-enhancement Reveal System (CSS + IntersectionObserver) */
+:where(html.reveal-ready) .reveal:not(.in-view),
+:where(html.reveal-ready) .reveal-hidden:not(.reveal-visible) {
   opacity: 0;
-  transform: translateY(30px);
-  transition: opacity 0.8s cubic-bezier(0.16, 1, 0.3, 1), 
-              transform 0.8s cubic-bezier(0.16, 1, 0.3, 1);
+  transform: translate3d(0, 32px, 0);
   will-change: opacity, transform;
 }
 
-.reveal-visible {
-  opacity: 1;
-  transform: translateY(0);
+:where(html.reveal-ready) .reveal:not(.reveal-settled),
+:where(html.reveal-ready) .reveal-hidden:not(.reveal-settled) {
+  transition:
+    opacity var(--reveal-duration) var(--ease-out-quart),
+    transform var(--reveal-duration) var(--ease-out-quart);
+  transition-delay: var(--reveal-delay, 0ms);
 }
 
-/* Stagger delays */
-.delay-100 { transition-delay: 100ms; }
-.delay-200 { transition-delay: 200ms; }
-.delay-300 { transition-delay: 300ms; }
-.delay-400 { transition-delay: 400ms; }
-.delay-500 { transition-delay: 500ms; }
+:where(html.reveal-ready .reveal.in-view),
+:where(html.reveal-ready .reveal-hidden.reveal-visible) {
+  opacity: 1;
+}
+
+:where(html.reveal-ready .reveal.reveal-settled),
+:where(html.reveal-ready .reveal-hidden.reveal-settled) {
+  will-change: auto;
+}
+
+/* Legacy delay helpers */
+.delay-100 { --reveal-delay: 100ms; transition-delay: 100ms; }
+.delay-200 { --reveal-delay: 200ms; transition-delay: 200ms; }
+.delay-300 { --reveal-delay: 300ms; transition-delay: 300ms; }
+.delay-400 { --reveal-delay: 400ms; transition-delay: 400ms; }
+.delay-500 { --reveal-delay: 500ms; transition-delay: 500ms; }
+
+/* Consistent Micro-Interactions (GPU-friendly transform/opacity/shadow only, no zoom/scale) */
+.motion-card {
+  transition:
+    transform 0.3s var(--ease-out-quart),
+    box-shadow 0.3s ease,
+    border-color 0.3s ease;
+}
+
+@media (hover: hover) {
+  .motion-card:hover {
+    transform: translate3d(0, -8px, 0);
+    box-shadow: 0 24px 48px rgba(10, 26, 58, 0.12);
+    border-color: color-mix(in oklab, var(--primary) 35%, var(--border));
+  }
+  .dark .motion-card:hover {
+    box-shadow: 0 24px 48px rgba(0, 0, 0, 0.4);
+  }
+}
+
+.motion-cta {
+  transition:
+    transform 0.28s var(--ease-out-quart),
+    box-shadow 0.28s ease,
+    background-color 0.25s ease,
+    border-color 0.25s ease;
+}
+
+.motion-cta .motion-arrow {
+  transition: transform 0.28s var(--ease-out-quart);
+}
+
+@media (hover: hover) {
+  .motion-cta:hover {
+    transform: translate3d(0, -2px, 0);
+  }
+  .motion-cta:hover .motion-arrow {
+    transform: translateX(4px);
+  }
+}
+
+.motion-cta:active {
+  transform: translate3d(0, 0, 0);
+}
+
+/* Hero rotating keyword fade + tiny vertical slide (0.4s ease-out-quart) */
+@keyframes heroWordEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.hero-word-enter {
+  display: inline-block;
+  animation: heroWordEnter 0.4s var(--ease-out-quart) both;
+}
+
+/* Native <details>/<summary> FAQ toggle without height calculation jitter */
+.faq-details summary {
+  list-style: none;
+}
+.faq-details summary::-webkit-details-marker {
+  display: none;
+}
+.faq-details .faq-icon-minus {
+  display: none;
+}
+.faq-details[open] .faq-icon-plus {
+  display: none;
+}
+.faq-details[open] .faq-icon-minus {
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  html.reveal-ready .reveal,
+  html.reveal-ready .reveal:not(.in-view),
+  html.reveal-ready .reveal-hidden,
+  html.reveal-ready .reveal-hidden:not(.reveal-visible) {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+    will-change: auto !important;
+  }
+  .motion-card,
+  .motion-cta,
+  .motion-cta .motion-arrow,
+  .hero-word-enter {
+    transition: none !important;
+    animation: none !important;
+    transform: none !important;
+  }
+}

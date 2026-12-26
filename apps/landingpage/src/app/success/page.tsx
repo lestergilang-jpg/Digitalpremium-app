@@ -40,6 +40,7 @@ function SuccessContent() {
     paid_at?: string | null
   } | null>(null)
   const [isChecking, setIsChecking] = useState(false)
+  const [statusError, setStatusError] = useState<string | null>(null)
   const [isClaiming, setIsClaiming] = useState(false)
   const [claimingItemCode, setClaimingItemCode] = useState<string | null>(null)
   const { addNotification, removePendingByOrderId, markVoucherAsClaimed } = useNotification()
@@ -88,10 +89,21 @@ function SuccessContent() {
               return true
             }
             setCode(res.data.voucher_code)
+            setStatusError(null)
             setIsChecking(false)
             return true
           }
-        } catch (err) {
+        } catch (err: unknown) {
+          const status = (err as { response?: { status?: number } })?.response?.status
+          const msg =
+            (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+            'Pesanan tidak ditemukan'
+          if (status === 404 || status === 400) {
+            if (!active) return true
+            setStatusError(msg)
+            setIsChecking(false)
+            return true
+          }
           console.error('Gagal mengecek status pembayaran:', err)
         }
         return false
@@ -408,6 +420,12 @@ function SuccessContent() {
                   <Check className="size-4" /> Lihat Semua Akun
                 </Link>
               )}
+            </div>
+          ) : statusError ? (
+            <div className="flex flex-col items-center justify-center py-8 mb-6 space-y-3">
+              <AlertCircle className="size-8 text-destructive" />
+              <p className="text-sm font-bold text-foreground">{statusError}</p>
+              {orderId && <p className="text-xs text-muted-foreground font-mono">{orderId}</p>}
             </div>
           ) : orderId?.startsWith('TOPUP-') && !topupData ? (
             <div className="flex flex-col items-center justify-center py-8 mb-6 space-y-3">

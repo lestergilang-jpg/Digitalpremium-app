@@ -91,8 +91,9 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
   }
 
   useEffect(() => {
-    const handleScroll = () => setScrolled(window.scrollY > 50)
-    window.addEventListener('scroll', handleScroll)
+    const handleScroll = () => setScrolled(window.scrollY > 40)
+    handleScroll()
+    window.addEventListener('scroll', handleScroll, { passive: true })
     return () => window.removeEventListener('scroll', handleScroll)
   }, [])
 
@@ -215,9 +216,9 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
   return (
     <>
     <nav 
-      className={`fixed top-0 left-0 right-0 z-[100] transition-all duration-500 ${
+      className={`fixed top-0 left-0 right-0 z-[100] transition-[background-color,color,box-shadow,border-color,padding,backdrop-filter] duration-[350ms] ease-out ${
         scrolled 
-        ? 'bg-background border-b border-border shadow-lg py-3' 
+        ? 'bg-background/85 backdrop-blur-md border-b border-border shadow-[0_8px_30px_rgba(10,26,58,0.08)] py-3' 
         : isTransparent
           ? 'bg-transparent py-6 border-b border-transparent'
           : 'bg-background border-b border-border/50 py-5'
@@ -239,7 +240,7 @@ export function Navbar({ config: initialConfig }: NavbarProps) {
               <Link
                 key={link.name}
                 href={link.href}
-                className={`text-xs font-black tracking-[0.2em] transition-all ${
+                className={`text-xs font-black tracking-[0.2em] transition-colors duration-[250ms] ease-out ${
                   pathname === link.href ? activeLinkClass : linkColorClass
                 }`}
               >

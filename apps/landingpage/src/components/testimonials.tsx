@@ -48,23 +48,24 @@ export function Testimonials({ items }: TestimonialsProps) {
       : items && items.length > 0
         ? items
         : defaultTestimonials
-  const ref = useScrollReveal()
+  const ref = useScrollReveal(displayItems.length)
 
   return (
     <section className="py-32 px-6 w-full flex justify-center bg-muted/50">
       <div ref={ref} className="w-full max-w-7xl">
         <div className="text-center mb-24">
-          <h2 className="text-4xl md:text-5xl font-black text-foreground mb-6 reveal-hidden">
+          <h2 data-delay="0" className="text-4xl md:text-5xl font-black text-foreground mb-6 reveal">
             Apa Kata <span className="bg-clip-text text-transparent bg-gradient-to-br from-primary to-primary/80">Mereka?</span>
           </h2>
-          <p className="text-muted-foreground text-lg font-medium reveal-hidden delay-100">Ribuan pelanggan telah mempercayakan hiburan mereka kepada kami.</p>
+          <p data-delay="100" className="text-muted-foreground text-lg font-medium reveal">Ribuan pelanggan telah mempercayakan hiburan mereka kepada kami.</p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
           {displayItems.map((item, index) => (
             <div
-              key={index}
-              className={`p-10 rounded-[40px] bg-background border border-border shadow-sm relative group hover:shadow-2xl transition-all duration-500 reveal-hidden delay-${((index % 3) + 2) * 100}`}
+              key={item.id || index}
+              data-delay={(index % 3) * 100}
+              className="reveal motion-card p-10 rounded-[32px] bg-background border border-border shadow-sm relative group"
             >
               <Quote className="absolute top-8 right-8 size-10 text-primary/20 group-hover:text-primary/30 transition-colors" />
 

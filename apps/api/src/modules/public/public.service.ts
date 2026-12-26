@@ -2815,15 +2815,15 @@ export class PublicService {
 
       if (orderId.startsWith('TOPUP-')) {
         const topupStatus = await this.storefrontService.getTopupStatus(tenantId, orderId, transaction);
-        await transaction.commit();
         if (!topupStatus) throw new NotFoundException('Top up tidak ditemukan');
+        await transaction.commit();
         return topupStatus;
       }
 
       if (orderId.startsWith('CART-')) {
         const cartStatus = await this.storefrontService.getCartOrderStatus(tenantId, orderId, transaction);
-        await transaction.commit();
         if (!cartStatus) throw new NotFoundException('Pesanan keranjang tidak ditemukan');
+        await transaction.commit();
         return cartStatus;
       }
 
@@ -2859,7 +2859,9 @@ export class PublicService {
       };
     }
     catch (error) {
-      await transaction.rollback();
+      if (!(transaction as any).finished) {
+        await transaction.rollback();
+      }
       throw error;
     }
   }
