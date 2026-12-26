@@ -1253,16 +1253,6 @@ export class PublicService {
         };
       }
 
-      this.sendInvoiceEmail(
-        buyerEmail,
-        buyerName,
-        paymentUrl!,
-        `Paket Bundle: ${bundle.name}`,
-        grossAmount,
-      ).catch((err) => {
-        this.logger.error(`[CreateBundlePayment] Failed to send invoice email: ${err.message}`);
-      });
-
       if (buyerWhatsapp) {
         this.crmSyncService
           .handleOrderEvent(tenantId, {
@@ -1806,17 +1796,6 @@ export class PublicService {
         await this.failPendingOrder(tenantId, orderId);
         throw err;
       }
-
-      // 7. Send invoice email (non-blocking)
-      this.sendInvoiceEmail(
-        buyerEmail,
-        buyerName,
-        paymentUrl,
-        `${(variant as any).product?.name ?? 'Produk'} - ${variant.name}`,
-        grossAmount,
-      ).catch((err) => {
-        this.logger.error(`[CreatePayment] Failed to send invoice email: ${err.message}`);
-      });
 
       if (buyerWhatsapp) {
         this.crmSyncService
@@ -4026,43 +4005,6 @@ export class PublicService {
           </div>
         </div>
       `,
-    });
-  }
-
-  private async sendInvoiceEmail(
-    email: string,
-    buyerName: string,
-    paymentUrl: string,
-    productName: string,
-    amount: number,
-  ): Promise<void> {
-    const amountFormatted = new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      maximumFractionDigits: 0,
-    }).format(amount);
-
-    await this.mailService.sendMail({
-      fromName: 'Digital Premium',
-      to: email,
-      toName: buyerName,
-      subject: `Invoice Pembayaran ${productName}`,
-      text: `Halo ${buyerName}! 👋\n\nTerima kasih telah memesan ${productName}.\n\nTotal Pembayaran: ${amountFormatted}\n\nSilakan selesaikan pembayaran melalui link berikut:\n${paymentUrl}\n\nLink ini akan kadaluarsa dalam 24 jam.\n\nTerima kasih! 🙏`,
-      html: `<div style="font-family: sans-serif; line-height: 1.6; color: #333;">
-        <h2 style="color: #2196F3;">Invoice Pembayaran 👋</h2>
-        <p>Halo <strong>${buyerName}</strong>,</p>
-        <p>Terima kasih telah melakukan pemesanan di Digital Premium. Berikut adalah detail pesanan Anda:</p>
-        <div style="background: #f4f4f4; padding: 20px; border-radius: 10px; margin: 20px 0;">
-          <p style="margin: 5px 0;">📦 <strong>Produk:</strong> ${productName}</p>
-          <p style="margin: 5px 0;">💰 <strong>Total:</strong> ${amountFormatted}</p>
-        </div>
-        <p>Silakan klik tombol di bawah ini untuk menyelesaikan pembayaran Anda:</p>
-        <div style="text-align: center; margin: 30px 0;">
-          <a href="${paymentUrl}" style="background: #2196F3; color: white; padding: 15px 30px; text-decoration: none; border-radius: 5px; font-weight: bold; display: inline-block;">Bayar Sekarang</a>
-        </div>
-        <p style="font-size: 13px; color: #777;">Atau salin link berikut ke browser Anda:<br><code>${paymentUrl}</code></p>
-        <p style="font-size: 12px; color: #777; margin-top: 30px;">Jika Anda sudah membayar, silakan abaikan email ini.</p>
-      </div>`,
     });
   }
 
