@@ -75,6 +75,7 @@
 @layer base {
   html {
     scroll-behavior: smooth;
+    overflow-x: clip;
   }
   * {
     @apply border-border outline-ring/50;
@@ -84,7 +85,7 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 }
 
@@ -93,25 +94,27 @@
   --reveal-duration: 0.85s;
 }
 
-/* Unified progressive-enhancement Reveal System (CSS + IntersectionObserver) */
+/* Unified progressive-enhancement Reveal System (CSS + IntersectionObserver, WebKit-safe) */
 :where(html.reveal-ready) .reveal:not(.in-view),
 :where(html.reveal-ready) .reveal-hidden:not(.reveal-visible) {
   opacity: 0;
   transform: translate3d(0, 32px, 0);
+  -webkit-transform: translate3d(0, 32px, 0);
   will-change: opacity, transform;
 }
 
 :where(html.reveal-ready) .reveal:not(.reveal-settled),
 :where(html.reveal-ready) .reveal-hidden:not(.reveal-settled) {
   transition:
-    opacity var(--reveal-duration) var(--ease-out-quart),
-    transform var(--reveal-duration) var(--ease-out-quart);
-  transition-delay: var(--reveal-delay, 0ms);
+    opacity 0.85s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.85s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 :where(html.reveal-ready .reveal.in-view),
 :where(html.reveal-ready .reveal-hidden.reveal-visible) {
   opacity: 1;
+  transform: translate3d(0, 0, 0);
+  -webkit-transform: translate3d(0, 0, 0);
 }
 
 :where(html.reveal-ready .reveal.reveal-settled),

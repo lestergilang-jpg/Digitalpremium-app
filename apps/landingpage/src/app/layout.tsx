@@ -59,7 +59,7 @@ export default async function RootLayout({
   const serverThemeCss = sanitizeThemeCss(settingsData.LANDING_THEME_CSS);
 
   return (
-    <html lang="id" className={`${plusJakartaSans.variable} h-full antialiased`} suppressHydrationWarning>
+    <html lang="id" className={`${plusJakartaSans.variable} antialiased`} suppressHydrationWarning>
       <head>
         {/*
           Blocking script: runs synchronously before first paint.

@@ -82,18 +82,46 @@ export function SocialProof({ config }: SocialProofProps) {
       return () => window.cancelAnimationFrame(rafId)
     }
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setCounterActive(true)
-          observer.disconnect()
-        }
-      },
-      { threshold: 0.15, rootMargin: '0px 0px -12% 0px' },
-    )
+    const activateIfVisible = () => {
+      const rect = el.getBoundingClientRect()
+      const vh = window.innerHeight || document.documentElement.clientHeight || 800
+      if (rect.top <= vh - 24 && rect.bottom >= 0) {
+        setCounterActive(true)
+        return true
+      }
+      return false
+    }
 
-    observer.observe(el)
-    return () => observer.disconnect()
+    let observer: IntersectionObserver | null = null
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            setCounterActive(true)
+            observer?.disconnect()
+          }
+        },
+        { threshold: 0.05, rootMargin: '0px 0px -24px 0px' },
+      )
+      observer.observe(el)
+    }
+
+    const onScroll = () => {
+      if (activateIfVisible()) {
+        window.removeEventListener('scroll', onScroll)
+        observer?.disconnect()
+      }
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    const rafCheck = window.requestAnimationFrame(() => {
+      activateIfVisible()
+    })
+
+    return () => {
+      window.cancelAnimationFrame(rafCheck)
+      window.removeEventListener('scroll', onScroll)
+      observer?.disconnect()
+    }
   }, [counterActive])
 
   if (config?.showSocialProof === false) return null
